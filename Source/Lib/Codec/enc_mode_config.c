@@ -7,6 +7,33 @@
 #include "coding_loop.h"
 #include "deblocking_filter.h"
 
+typedef struct SobelPartitionCtrls {
+    uint8_t  level, min_parent, max_shapes, recovery_mode;
+    uint16_t shape_mask;
+} SobelPartitionCtrls;
+
+static const SobelPartitionCtrls* get_sobel_partition_ctrls(EncMode mode, bool allintra) {
+    // Level 1 searches depth and shapes, level 2 searches shapes only
+    static const SobelPartitionCtrls levels[5] = {
+        {1, 16, 24, SOBEL_RECOVER_PARENT | SOBEL_RECOVER_DIFFUSE, SOBEL_PARTITION_NSQ_MASK}, // M4
+        {1, 16, 16, SOBEL_RECOVER_PARENT | SOBEL_RECOVER_DIFFUSE, SOBEL_PARTITION_NSQ_MASK}, // M5
+        {2, 16, 12, SOBEL_RECOVER_PARENT | SOBEL_RECOVER_DIFFUSE, SOBEL_PARTITION_NSQ_MASK}, // M6
+        {2, 16, 10, SOBEL_RECOVER_DIFFUSE, SOBEL_PARTITION_NSQ_MASK}, // M7
+        {2, 16, 8, 0, SOBEL_PARTITION_HV_MASK}, // M8
+    };
+    return mode >= (allintra ? ENC_M4 : ENC_M5) && mode <= ENC_M8 ? &levels[mode - ENC_M4] : NULL;
+}
+
+static bool sobel_can_omit_4x4(const SobelPartitionCtrls* sobel_ctrls, bool allintra) {
+    // A shape-only H/V search with parents at least 16x16 has no sub-8x8 candidates
+    return allintra && sobel_ctrls && sobel_ctrls->level == 2 && !sobel_ctrls->recovery_mode &&
+        sobel_ctrls->min_parent >= 16 && sobel_ctrls->shape_mask == SOBEL_PARTITION_HV_MASK;
+}
+
+static uint8_t get_sobel_nsq_geom_level(const SobelPartitionCtrls* sobel_ctrls, bool allintra) {
+    return CONFIG_ENABLE_HV4 && !sobel_can_omit_4x4(sobel_ctrls, allintra) ? 1 : 3;
+}
+
 #define LOW_8x8_DIST_VAR_TH 25000
 #define HIGH_8x8_DIST_VAR_TH 50000
 
@@ -1437,19 +1464,11 @@ static uint8_t svt_aom_get_wn_filter_level_rtc(uint8_t input_resolution) {
     return wn_filter_lvl;
 }
 
-static uint8_t svt_aom_get_wn_filter_level_allintra(EncMode enc_mode) {
-    uint8_t wn_filter_lvl;
-    if (enc_mode <= ENC_M0) {
-        wn_filter_lvl = 3;
-    } else if (enc_mode <= ENC_M3) {
-        wn_filter_lvl = 3;
-    } else if (enc_mode <= ENC_M6) {
-        wn_filter_lvl = 4;
-    } else {
-        wn_filter_lvl = 0;
+static uint8_t svt_aom_get_wn_filter_level_allintra(EncMode enc_mode, int8_t config_enable_restoration) {
+    if (enc_mode <= ENC_M3) {
+        return 3;
     }
-
-    return wn_filter_lvl;
+    return enc_mode <= ENC_M6 && config_enable_restoration == 1 ? 4 : 0;
 }
 
 // Returns the level for self-guided restoration filter
@@ -2612,15 +2631,7 @@ void svt_aom_sig_deriv_multi_processes_allintra(SequenceControlSet* scs, Picture
     uint8_t wn = 0, sg = 0;
     // If restoration filtering is enabled at the sequence level, derive the settings used for this frame
     if (scs->seq_header.enable_restoration) {
-        // As allocation has already happened based on the initial input resolution/QP, the resolution/QP
-        // changes should not impact enabling restoration. For some presets, restoration is off for 8K
-        // and above and memory allocation is not performed. So, if we switch to smaller resolution, we need
-        // to keep restoration off.
-        ResolutionRange init_input_resolution;
-        svt_aom_derive_input_resolution(&init_input_resolution,
-                                        scs->max_initial_input_luma_width * scs->max_initial_input_luma_height);
-
-        wn = svt_aom_get_wn_filter_level_allintra(enc_mode);
+        wn = svt_aom_get_wn_filter_level_allintra(enc_mode, scs->static_config.enable_restoration_filtering);
         sg = svt_aom_get_sg_filter_level_allintra(enc_mode);
     }
 
@@ -2899,19 +2910,9 @@ uint8_t svt_aom_get_enable_restoration_rtc(int8_t config_enable_restoration, uin
 }
 
 uint8_t svt_aom_get_enable_restoration_allintra(EncMode enc_mode, int8_t config_enable_restoration) {
-    if (config_enable_restoration != DEFAULT) {
-        return config_enable_restoration;
-    }
-
-    uint8_t wn = 0;
-    for (int is_ref = 0; is_ref < 2; is_ref++) {
-        wn = svt_aom_get_wn_filter_level_allintra(enc_mode);
-        if (wn) {
-            break;
-        }
-    }
-    uint8_t sg = svt_aom_get_enable_sg_allintra(enc_mode);
-    return (sg > 0 || wn > 0);
+    return config_enable_restoration != 0 &&
+        (svt_aom_get_wn_filter_level_allintra(enc_mode, config_enable_restoration) ||
+         svt_aom_get_enable_sg_allintra(enc_mode));
 }
 
 /******************************************************
@@ -3016,7 +3017,10 @@ void svt_aom_sig_deriv_pre_analysis_scs(SequenceControlSet* scs, int8_t enc_mode
         scs->seq_header.enable_intra_edge_filter = 1;
     }
 #if CONFIG_ENABLE_RESTORATION
-    if (scs->static_config.enable_restoration_filtering == DEFAULT) {
+    if (allintra) {
+        scs->seq_header.enable_restoration = svt_aom_get_enable_restoration_allintra(
+            enc_mode, scs->static_config.enable_restoration_filtering);
+    } else if (scs->static_config.enable_restoration_filtering == DEFAULT) {
         // As allocation has already happened based on the initial input resolution, the resolution
         // changes should not impact enabling restoration. For some presets, restoration is off for 8K
         // and above and memory allocation is not performed. So, if we switch to smaller resolution, we need
@@ -3024,23 +3028,21 @@ void svt_aom_sig_deriv_pre_analysis_scs(SequenceControlSet* scs, int8_t enc_mode
         ResolutionRange init_input_resolution;
         svt_aom_derive_input_resolution(&init_input_resolution,
                                         scs->max_initial_input_luma_width * scs->max_initial_input_luma_height);
-        scs->seq_header.enable_restoration = allintra
-            ? svt_aom_get_enable_restoration_allintra(enc_mode, scs->static_config.enable_restoration_filtering)
-            : rtc_tune ? svt_aom_get_enable_restoration_rtc(scs->static_config.enable_restoration_filtering,
-                                                            init_input_resolution,
-                                                            scs->static_config.fast_decode)
-                       : svt_aom_get_enable_restoration_default(enc_mode,
-                                                                scs->static_config.enable_restoration_filtering,
-                                                                init_input_resolution,
-                                                                scs->static_config.fast_decode);
+        scs->seq_header.enable_restoration = rtc_tune
+            ? svt_aom_get_enable_restoration_rtc(scs->static_config.enable_restoration_filtering,
+                                                 init_input_resolution,
+                                                 scs->static_config.fast_decode)
+            : svt_aom_get_enable_restoration_default(enc_mode,
+                                                     scs->static_config.enable_restoration_filtering,
+                                                     init_input_resolution,
+                                                     scs->static_config.fast_decode);
     } else {
         ResolutionRange fr_res;
         svt_aom_derive_input_resolution(&fr_res,
                                         scs->max_initial_input_luma_width * scs->max_initial_input_luma_height);
-        const uint8_t auto_en              = allintra ? svt_aom_get_enable_restoration_allintra(enc_mode, DEFAULT)
-            : rtc_tune
-            ? svt_aom_get_enable_restoration_rtc(DEFAULT, fr_res, scs->static_config.fast_decode)
-            : svt_aom_get_enable_restoration_default(enc_mode, DEFAULT, fr_res, scs->static_config.fast_decode);
+        const uint8_t auto_en              = rtc_tune
+                         ? svt_aom_get_enable_restoration_rtc(DEFAULT, fr_res, scs->static_config.fast_decode)
+                         : svt_aom_get_enable_restoration_default(enc_mode, DEFAULT, fr_res, scs->static_config.fast_decode);
         scs->seq_header.enable_restoration = (scs->static_config.enable_restoration_filtering && auto_en) ? 1 : 0;
     }
 #else
@@ -4047,6 +4049,14 @@ static void set_rdoq_controls(PictureControlSet* pcs, ModeDecisionContext* ctx, 
         assert(0);
         break;
     }
+
+    if (rdoq_ctrls->enabled && SVT_ALLINTRA(pcs->scs) && ctx->lpd1_ctrls.pd1_level == REGULAR_PD1) {
+        const EncMode enc_mode = SVT_ENC_MODE(pcs->enc_mode);
+        if (enc_mode >= ENC_M4 && enc_mode <= ENC_M9) {
+            rdoq_ctrls->cut_off_num   = 20;
+            rdoq_ctrls->cut_off_denum = 100;
+        }
+    }
 }
 
 /*
@@ -4714,8 +4724,6 @@ uint8_t svt_aom_get_nic_level_allintra(EncMode enc_mode) {
         nic_level = 5;
     } else if (enc_mode <= ENC_M6) {
         nic_level = 6;
-    } else if (enc_mode <= ENC_M7) {
-        nic_level = 7;
     } else {
         nic_level = 11;
     }
@@ -6617,7 +6625,7 @@ static void set_lpd1_tx_ctrls(ModeDecisionContext* ctx, uint8_t lpd1_tx_level) {
     }
 }
 
-static void set_cfl_ctrls(ModeDecisionContext* ctx, uint8_t cfl_level) {
+static void set_cfl_ctrls(const PictureControlSet* pcs, ModeDecisionContext* ctx, uint8_t cfl_level) {
     CflCtrls* ctrls = &ctx->cfl_ctrls;
 
     switch (cfl_level) {
@@ -6652,6 +6660,14 @@ static void set_cfl_ctrls(ModeDecisionContext* ctx, uint8_t cfl_level) {
     default:
         assert(0);
         break;
+    }
+
+    if (ctrls->enabled && SVT_ALLINTRA(pcs->scs)) {
+        const EncMode enc_mode = SVT_ENC_MODE(pcs->enc_mode);
+        if (enc_mode >= ENC_M4 && enc_mode <= ENC_M8) {
+            static const uint8_t cplx_th[] = {1, 1, 1, 15, 0};
+            ctrls->cplx_th                 = cplx_th[enc_mode - ENC_M4];
+        }
     }
 }
 
@@ -7072,6 +7088,7 @@ static void set_skip_sub_depth_ctrls(SkipSubDepthCtrls* skip_sub_depth_ctrls, ui
 
 void set_block_based_depth_refinement_controls(ModeDecisionContext* ctx, uint8_t block_based_depth_refinement_level) {
     DepthRefinementCtrls* depth_refinement_ctrls = &ctx->depth_refinement_ctrls;
+    depth_refinement_ctrls->refine_min_size      = 0;
 
     switch (block_based_depth_refinement_level) {
     case 0:
@@ -7347,6 +7364,10 @@ void svt_aom_sig_deriv_enc_dec_common(SequenceControlSet* scs, PictureControlSet
     const bool is_not_last_layer = !frame_is_leaf(pcs->ppcs);
     const bool is_base           = frame_is_boosted(pcs->ppcs);
     set_block_based_depth_refinement_controls(ctx, pcs->pic_block_based_depth_refinement_level);
+    if (allintra && enc_mode == ENC_M6 && ctx->depth_refinement_ctrls.mode == PD0_DEPTH_ADAPTIVE) {
+        ctx->depth_refinement_ctrls.refine_min_size     = 32;
+        ctx->depth_refinement_ctrls.max_cost_multiplier = 3000;
+    }
 
     // pic_pred_depth_only shouldn't be changed after this point
     ctx->pred_depth_only = ctx->pic_pred_depth_only = (ctx->depth_refinement_ctrls.mode == PD0_DEPTH_PRED_PART_ONLY);
@@ -7438,6 +7459,19 @@ void svt_aom_sig_deriv_enc_dec_common(SequenceControlSet* scs, PictureControlSet
         ctx->pd1_lvl_refinement = 0;
     }
     svt_aom_set_nsq_geom_ctrls(ctx, pcs->nsq_geom_level, NULL, NULL, NULL);
+    SobelPartitionPlan* plan = ctx->sobel_partition;
+    if (plan) {
+        const SobelPartitionCtrls* sobel_ctrls = get_sobel_partition_ctrls(enc_mode, allintra);
+        plan->level                            = sobel_ctrls ? sobel_ctrls->level : 0;
+        plan->ready = plan->has_nsq = 0;
+        if (sobel_ctrls) {
+            plan->nsq_geom_level = get_sobel_nsq_geom_level(sobel_ctrls, allintra);
+            plan->max_shapes     = sobel_ctrls->max_shapes;
+            plan->recovery_mode  = sobel_ctrls->recovery_mode;
+            plan->min_parent     = sobel_ctrls->min_parent;
+            plan->shape_mask     = CONFIG_ENABLE_HV4 ? sobel_ctrls->shape_mask : SOBEL_PARTITION_HV_MASK;
+        }
+    }
 
     if (scs->static_config.max_tx_size == 32) {
         // Ensure we allow at least 32x32 transforms
@@ -7835,7 +7869,7 @@ void svt_aom_sig_deriv_enc_dec_light_pd1_default(PictureControlSet* pcs, ModeDec
     ctx->shut_fast_rate   = false;
     ctx->uv_ctrls.enabled = 1;
     ctx->uv_ctrls.uv_mode = CHROMA_MODE_1;
-    set_cfl_ctrls(ctx, 0);
+    set_cfl_ctrls(pcs, ctx, 0);
     ctx->md_disallow_nsq_search                     = 1;
     ctx->new_nearest_injection                      = 1;
     ctx->blk_skip_decision                          = true;
@@ -8070,7 +8104,7 @@ void svt_aom_sig_deriv_enc_dec_light_pd1_rtc(PictureControlSet* pcs, ModeDecisio
     ctx->shut_fast_rate   = false;
     ctx->uv_ctrls.enabled = 1;
     ctx->uv_ctrls.uv_mode = CHROMA_MODE_1;
-    set_cfl_ctrls(ctx, 0);
+    set_cfl_ctrls(pcs, ctx, 0);
     ctx->md_disallow_nsq_search                     = 1;
     ctx->new_nearest_injection                      = 1;
     ctx->blk_skip_decision                          = true;
@@ -8078,6 +8112,16 @@ void svt_aom_sig_deriv_enc_dec_light_pd1_rtc(PictureControlSet* pcs, ModeDecisio
     ctx->rate_est_ctrls.update_skip_coeff_ctx       = 0;
     ctx->subres_ctrls.odd_to_even_deviation_th      = 0;
     set_inter_intra_ctrls(ctx, 0);
+}
+
+static void set_pd1_nsq_search_ctrls(PictureControlSet* pcs, ModeDecisionContext* ctx) {
+    const SobelPartitionPlan* plan = ctx->sobel_partition;
+    set_nsq_search_ctrls(pcs, ctx, plan && plan->ready ? 1 : pcs->nsq_search_level);
+    if (plan && plan->ready) {
+        svt_aom_set_nsq_geom_ctrls(ctx, plan->nsq_geom_level, NULL, NULL, NULL);
+        ctx->nsq_geom_ctrls.min_nsq_block_size = 0;
+        ctx->nsq_search_ctrls.enabled          = plan->has_nsq;
+    }
 }
 
 void svt_aom_sig_deriv_enc_dec_default(PictureControlSet* pcs, ModeDecisionContext* ctx) {
@@ -8089,7 +8133,7 @@ void svt_aom_sig_deriv_enc_dec_default(PictureControlSet* pcs, ModeDecisionConte
     uint8_t                  l0_was_skip = 0, l1_was_skip = 0;
     uint8_t                  ref_skip_perc = pcs->ref_skip_percentage;
 
-    set_nsq_search_ctrls(pcs, ctx, pcs->nsq_search_level);
+    set_pd1_nsq_search_ctrls(pcs, ctx);
     svt_aom_set_nic_controls(ctx, pcs->nic_level);
     set_cand_reduction_ctrls(pcs,
                              ctx,
@@ -8109,7 +8153,7 @@ void svt_aom_sig_deriv_enc_dec_default(PictureControlSet* pcs, ModeDecisionConte
 
     svt_aom_set_chroma_controls(ctx, pcs->chroma_level);
 
-    set_cfl_ctrls(ctx, pcs->cfl_level);
+    set_cfl_ctrls(pcs, ctx, pcs->cfl_level);
     // Update nsq settings based on the sb_class
     ctx->md_disallow_nsq_search          = !ctx->nsq_geom_ctrls.enabled || !ctx->nsq_search_ctrls.enabled;
     ctx->global_mv_injection             = ppcs->gm_ctrls.enabled;
@@ -8210,7 +8254,7 @@ void svt_aom_sig_deriv_enc_dec_rtc(PictureControlSet* pcs, ModeDecisionContext* 
     uint32_t                 me_64x64_distortion  = (uint32_t)~0;
     uint8_t                  l0_was_skip = 0, l1_was_skip = 0;
     uint8_t                  ref_skip_perc = pcs->ref_skip_percentage;
-    set_nsq_search_ctrls(pcs, ctx, pcs->nsq_search_level);
+    set_pd1_nsq_search_ctrls(pcs, ctx);
     svt_aom_set_nic_controls(ctx, pcs->nic_level);
     set_cand_reduction_ctrls(pcs,
                              ctx,
@@ -8230,7 +8274,7 @@ void svt_aom_sig_deriv_enc_dec_rtc(PictureControlSet* pcs, ModeDecisionContext* 
 
     svt_aom_set_chroma_controls(ctx, pcs->chroma_level);
 
-    set_cfl_ctrls(ctx, pcs->cfl_level);
+    set_cfl_ctrls(pcs, ctx, pcs->cfl_level);
     // Update nsq settings based on the sb_class
     ctx->md_disallow_nsq_search          = !ctx->nsq_geom_ctrls.enabled || !ctx->nsq_search_ctrls.enabled;
     ctx->global_mv_injection             = ppcs->gm_ctrls.enabled;
@@ -8322,8 +8366,11 @@ void svt_aom_sig_deriv_enc_dec_allintra(PictureControlSet* pcs, ModeDecisionCont
     uint8_t        l0_was_skip = 0, l1_was_skip = 0;
     uint8_t        ref_skip_perc = pcs->ref_skip_percentage;
 
-    set_nsq_search_ctrls(pcs, ctx, pcs->nsq_search_level);
+    set_pd1_nsq_search_ctrls(pcs, ctx);
     svt_aom_set_nic_controls(ctx, pcs->nic_level);
+    if (enc_mode == ENC_M6) {
+        ctx->nic_ctrls.pruning_ctrls.mds3_cand_base_th = 1;
+    }
     set_cand_reduction_ctrls(pcs,
                              ctx,
                              pcs->cand_reduction_level,
@@ -8342,7 +8389,7 @@ void svt_aom_sig_deriv_enc_dec_allintra(PictureControlSet* pcs, ModeDecisionCont
 
     svt_aom_set_chroma_controls(ctx, pcs->chroma_level);
 
-    set_cfl_ctrls(ctx, pcs->cfl_level);
+    set_cfl_ctrls(pcs, ctx, pcs->cfl_level);
     // Update nsq settings based on the sb_class
     ctx->md_disallow_nsq_search = !ctx->nsq_geom_ctrls.enabled || !ctx->nsq_search_ctrls.enabled;
 
@@ -8388,6 +8435,13 @@ void svt_aom_sig_deriv_enc_dec_allintra(PictureControlSet* pcs, ModeDecisionCont
         (pcs->txs_level == 0 && ctx->pd0_ctrls.pd0_level == PD0_LVL_6) ? MAX_TXS_LEVEL - 1 : pcs->txs_level;
 
     set_txs_controls(pcs, ctx, txs_level);
+    if (enc_mode == ENC_M6) {
+        ctx->txs_ctrls.prev_depth_coeff_exit_th = 4;
+    }
+    if (enc_mode == ENC_M7) {
+        ctx->txs_ctrls.prev_depth_coeff_exit_th    = 64;
+        ctx->txt_ctrls.txt_group_intra_gt_eq_16x16 = 3;
+    }
     set_filter_intra_ctrls(ctx, pcs->pic_filter_intra_level);
     // Set md_allow_intrabc @ MD
     ctx->md_allow_intrabc = pcs->ppcs->frm_hdr.allow_intrabc;
@@ -8460,6 +8514,16 @@ bool svt_aom_get_disallow_4x4_allintra(EncMode enc_mode) {
     }
 }
 
+bool svt_aom_get_disallow_4x4(EncMode enc_mode, bool allintra, bool rtc) {
+    const SobelPartitionCtrls* sobel_ctrls = get_sobel_partition_ctrls(enc_mode, allintra);
+    if (sobel_ctrls && !sobel_can_omit_4x4(sobel_ctrls, allintra)) {
+        return false;
+    }
+    return allintra ? svt_aom_get_disallow_4x4_allintra(enc_mode)
+        : rtc       ? svt_aom_get_disallow_4x4_rtc()
+                    : svt_aom_get_disallow_4x4_default(enc_mode);
+}
+
 /*
 * return the 8x8 level
 Used by svt_aom_sig_deriv_enc_dec and memory allocation
@@ -8515,7 +8579,12 @@ uint8_t svt_aom_get_nsq_geom_level_rtc() {
     return 3;
 }
 
-uint8_t svt_aom_get_nsq_geom_level_allintra(EncMode enc_mode) {
+uint8_t svt_aom_get_sobel_partition_level(EncMode enc_mode, bool allintra) {
+    const SobelPartitionCtrls* sobel_ctrls = get_sobel_partition_ctrls(enc_mode, allintra);
+    return sobel_ctrls ? sobel_ctrls->level : 0;
+}
+
+static uint8_t get_nsq_geom_level_allintra(EncMode enc_mode) {
     uint8_t nsq_geom_level;
     if (enc_mode <= ENC_MR) {
         nsq_geom_level = 1;
@@ -8527,6 +8596,17 @@ uint8_t svt_aom_get_nsq_geom_level_allintra(EncMode enc_mode) {
         nsq_geom_level = 0;
     }
     return nsq_geom_level;
+}
+
+uint8_t svt_aom_get_nsq_geom_level_for_alloc(EncMode enc_mode, InputCoeffLvl coeff_lvl, bool allintra, bool rtc,
+                                             bool sobel) {
+    const SobelPartitionCtrls* sobel_ctrls = sobel ? get_sobel_partition_ctrls(enc_mode, allintra) : NULL;
+    if (sobel_ctrls) {
+        return get_sobel_nsq_geom_level(sobel_ctrls, allintra);
+    }
+    return allintra ? get_nsq_geom_level_allintra(enc_mode)
+        : rtc       ? svt_aom_get_nsq_geom_level_rtc()
+                    : svt_aom_get_nsq_geom_level_default(enc_mode, coeff_lvl);
 }
 
 uint8_t svt_aom_get_nsq_search_level_default(PictureControlSet* pcs, EncMode enc_mode, InputCoeffLvl coeff_lvl,
@@ -10256,7 +10336,7 @@ void svt_aom_sig_deriv_mode_decision_config_allintra(SequenceControlSet* scs, Pi
         pcs->rdoq_level = 1;
     } else if (pcs->coeff_lvl == HIGH_LVL) {
         pcs->rdoq_level = 0;
-    } else if (pcs->coeff_lvl == NORMAL_LVL) {
+    } else if (enc_mode >= ENC_M7 && pcs->coeff_lvl == NORMAL_LVL) {
         pcs->rdoq_level = 3;
     } else {
         pcs->rdoq_level = 2;
@@ -10265,10 +10345,10 @@ void svt_aom_sig_deriv_mode_decision_config_allintra(SequenceControlSet* scs, Pi
     pcs->coeff_shaving_level = 0;
 
     // Set the rate estimation level
-    if (enc_mode <= ENC_M6) {
+    if (enc_mode <= ENC_M5) {
         pcs->rate_est_level = 1;
     } else if (enc_mode <= ENC_M8) {
-        pcs->rate_est_level = 4;
+        pcs->rate_est_level = 2;
     } else {
         pcs->rate_est_level = 0;
     }
@@ -10319,8 +10399,8 @@ void svt_aom_sig_deriv_mode_decision_config_allintra(SequenceControlSet* scs, Pi
     } else if (enc_mode <= ENC_M5) {
         pcs->txt_level = 3;
     } else if (enc_mode <= ENC_M6) {
-        pcs->txt_level = 8;
-    } else if (enc_mode <= ENC_M8) {
+        pcs->txt_level = 7;
+    } else if (enc_mode <= ENC_M7) {
         pcs->txt_level = 10;
     } else {
         pcs->txt_level = 0;
@@ -10341,8 +10421,8 @@ void svt_aom_sig_deriv_mode_decision_config_allintra(SequenceControlSet* scs, Pi
     // Set the level for cfl
     if (enc_mode <= ENC_M0) {
         pcs->cfl_level = 1;
-    } else if (enc_mode <= ENC_M6) {
-        pcs->cfl_level = 4;
+    } else if (enc_mode <= ENC_M7) {
+        pcs->cfl_level = 3;
     } else {
         pcs->cfl_level = 0;
     }
@@ -10366,7 +10446,10 @@ void svt_aom_sig_deriv_mode_decision_config_allintra(SequenceControlSet* scs, Pi
     pcs->spatial_sse_full_loop_level = 3;
 
     //set the nsq_level
-    pcs->nsq_geom_level   = svt_aom_get_nsq_geom_level_allintra(enc_mode);
+    const SobelPartitionCtrls* sobel_ctrls = pcs->sobel_partition_enabled ? get_sobel_partition_ctrls(enc_mode, true)
+                                                                          : NULL;
+    pcs->nsq_geom_level                    = sobel_ctrls ? get_sobel_nsq_geom_level(sobel_ctrls, true)
+                                                         : get_nsq_geom_level_allintra(enc_mode);
     pcs->nsq_search_level = svt_aom_get_nsq_search_level_allintra(pcs, enc_mode, scs->static_config.qp);
 
     //set the txs level
@@ -10374,7 +10457,7 @@ void svt_aom_sig_deriv_mode_decision_config_allintra(SequenceControlSet* scs, Pi
         pcs->txs_level = 1;
     } else if (enc_mode <= ENC_M3) {
         pcs->txs_level = 2;
-    } else if (enc_mode <= ENC_M7) {
+    } else if (enc_mode <= ENC_M6) {
         pcs->txs_level = 3;
     } else {
         pcs->txs_level = 0;
@@ -10434,7 +10517,7 @@ void svt_aom_sig_deriv_mode_decision_config_allintra(SequenceControlSet* scs, Pi
             pcs->pic_block_based_depth_refinement_level = 5;
         } else if (enc_mode <= ENC_M4) {
             pcs->pic_block_based_depth_refinement_level = 6;
-        } else if (enc_mode <= ENC_M5) {
+        } else if (enc_mode <= ENC_M6) {
             pcs->pic_block_based_depth_refinement_level = 9;
         } else {
             pcs->pic_block_based_depth_refinement_level = 10;
@@ -10444,7 +10527,7 @@ void svt_aom_sig_deriv_mode_decision_config_allintra(SequenceControlSet* scs, Pi
             pcs->pic_block_based_depth_refinement_level = 3;
         } else if (enc_mode <= ENC_M4) {
             pcs->pic_block_based_depth_refinement_level = 6;
-        } else if (enc_mode <= ENC_M5) {
+        } else if (enc_mode <= ENC_M6) {
             pcs->pic_block_based_depth_refinement_level = 9;
         } else {
             pcs->pic_block_based_depth_refinement_level = 10;
@@ -10489,6 +10572,9 @@ void svt_aom_sig_deriv_mode_decision_config_allintra(SequenceControlSet* scs, Pi
             dlf_enc_mode = AOMMAX(ENC_MR, enc_mode - 3);
         }
         dlf_level = get_dlf_level_allintra(dlf_enc_mode, fast_decode, input_resolution);
+        if (pcs->scs->static_config.enable_dlf_flag == 1) {
+            dlf_level = 5;
+        }
     }
     svt_aom_set_dlf_controls(pcs->ppcs, dlf_level);
 }

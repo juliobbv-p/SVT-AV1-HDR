@@ -21,6 +21,7 @@
 #include "object.h"
 #include "enc_inter_prediction.h"
 #include "intra_classifier.h"
+#include "sobel_partition.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -274,6 +275,8 @@ typedef struct DepthRefinementCtrls {
     // 1 - cap s_depth and e_depth to -1 and 1
     // 2 - set s_depth and e_depth to 0
     uint32_t pd0_unavail_mode_depth;
+    // Minimum size for all-intra adaptive refinement, or zero for the preset default
+    uint8_t refine_min_size;
 } DepthRefinementCtrls;
 
 typedef struct SubresCtrls {
@@ -865,6 +868,9 @@ typedef struct CompoundPredictionStore {
     Mv       pred1_mv[4];
 } CompoundPredictionStore;
 
+static const Part sobel_encoder_shape[SOBEL_SPLIT] = {
+    PART_N, PART_H, PART_V, PART_H4, PART_V4, PART_HA, PART_HB, PART_VA, PART_VB};
+
 // struct that specifies which blocks should be tested during MD
 typedef struct MdScan {
     // array containing all shapes to be tested for the current SQ block
@@ -1385,6 +1391,7 @@ typedef struct ModeDecisionContext {
     SrcVarCtx src_var;
     bool      src_var_on;
     DECLARE_ALIGNED(16, int8_t, md_coeff_contexts[MAX_TX_SQUARE]);
+    SobelPartitionPlan* sobel_partition;
 } ModeDecisionContext;
 
 // Returns the VLPD0 full-pel variance/SSE of the current block if VLPD0 evaluated the same reference and MV.

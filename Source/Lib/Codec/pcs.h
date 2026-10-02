@@ -308,13 +308,12 @@ typedef struct PictureControlSet {
     MbModeInfo** mi_grid_base;
     MbModeInfo*  mip;
 
-    int32_t mi_stride;
-    // true if 4x4 blocks are disallowed for all frames, and NSQ is disabled (since granularity is
-    // needed for 8x8 NSQ blocks).  Used to compute the offset for mip.
-    uint8_t  disallow_4x4_all_frames;
-    uint8_t  disallow_8x8_all_frames;
+    int32_t  mi_stride;
+    uint8_t  mi_alloc_shift; // Default MI storage granularity for the preset
+    uint8_t  mi_shift; // Active granularity for this picture
     uint8_t  wm_level; // warped motion level
     uint8_t  cand_reduction_level;
+    bool     sobel_partition_enabled;
     uint8_t  nsq_geom_level;
     uint8_t  nsq_search_level;
     uint8_t  txt_level;
@@ -1294,6 +1293,7 @@ EbErrorType svt_aom_me_creator(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr
 EbErrorType svt_aom_me_sb_results_ctor(MeSbResults* obj_ptr, PictureControlSetInitData* init_data_ptr,
                                        MotionEstimationData* me_data, uint16_t sb_index, uint16_t all_sb);
 EbErrorType ppcs_update_param(PictureParentControlSet* ppcs);
+EbErrorType svt_aom_setup_mi_grid(PictureControlSet* pcs, uint32_t sb_size);
 EbErrorType pcs_update_param(PictureControlSet* pcs, int8_t enc_mode);
 EbErrorType me_update_param(MotionEstimationData* me_data, struct SequenceControlSet* scs);
 void        me_reset_carryover(MotionEstimationData* me_data);

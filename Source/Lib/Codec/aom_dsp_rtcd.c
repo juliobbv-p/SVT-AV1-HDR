@@ -257,6 +257,7 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
     SET_ONLY_C(svt_aom_intra_satd_8x8, svt_aom_intra_satd_8x8_c);
     SET_ONLY_C(svt_aom_intra_axis_satd_8x8, svt_aom_intra_axis_satd_8x8_c);
     SET_ONLY_C(svt_aom_intra_pd0_satd_4x4, svt_aom_intra_pd0_satd_4x4_c);
+    SET_ONLY_C(svt_aom_sobel_partition_build, svt_aom_sobel_partition_build_c);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_AVX2(svt_aom_highbd_sse, svt_aom_highbd_sse_c, svt_aom_highbd_sse_avx2);
 #endif
@@ -685,6 +686,7 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
     SET_NEON(svt_aom_intra_satd_8x8, svt_aom_intra_satd_8x8_c, svt_aom_intra_satd_8x8_neon);
     SET_NEON(svt_aom_intra_axis_satd_8x8, svt_aom_intra_axis_satd_8x8_c, svt_aom_intra_axis_satd_8x8_neon);
     SET_NEON(svt_aom_intra_pd0_satd_4x4, svt_aom_intra_pd0_satd_4x4_c, svt_aom_intra_pd0_satd_4x4_neon);
+    SET_NEON(svt_aom_sobel_partition_build, svt_aom_sobel_partition_build_c, svt_aom_sobel_partition_build_neon);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_NEON_SVE(svt_aom_highbd_sse, svt_aom_highbd_sse_c, svt_aom_highbd_sse_neon, svt_aom_highbd_sse_sve);
 #endif
@@ -1155,6 +1157,7 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
     SET_ONLY_C(svt_aom_intra_satd_8x8, svt_aom_intra_satd_8x8_c);
     SET_ONLY_C(svt_aom_intra_axis_satd_8x8, svt_aom_intra_axis_satd_8x8_c);
     SET_ONLY_C(svt_aom_intra_pd0_satd_4x4, svt_aom_intra_pd0_satd_4x4_c);
+    SET_ONLY_C(svt_aom_sobel_partition_build, svt_aom_sobel_partition_build_c);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_ONLY_C(svt_aom_highbd_sse, svt_aom_highbd_sse_c);
 #endif

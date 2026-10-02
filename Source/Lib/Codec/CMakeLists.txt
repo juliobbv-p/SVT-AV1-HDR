@@ -161,6 +161,10 @@ set(all_files
         initial_rc_results.h
         inter_prediction.c
         inter_prediction.h
+        sobel_partition.c
+        sobel_partition.h
+        sobel_partition_common.h
+        postsq_partition_rules.h
         intra_classifier.c
         intra_classifier.h
         intra_prediction.c

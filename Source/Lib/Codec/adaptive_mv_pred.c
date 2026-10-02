@@ -897,9 +897,7 @@ void svt_aom_init_xd(PictureControlSet* pcs, ModeDecisionContext* ctx) {
     xd->mi_stride        = pcs->mi_stride;
     const int32_t offset = mi_row * xd->mi_stride + mi_col;
     // mip offset may be different from grid offset when 4x4 blocks are disallowed
-    const int32_t mip_offset = (mi_row >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames)) *
-            (xd->mi_stride >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames)) +
-        (mi_col >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames));
+    const int32_t mip_offset = (mi_row >> pcs->mi_shift) * (xd->mi_stride >> pcs->mi_shift) + (mi_col >> pcs->mi_shift);
     pcs->mi_grid_base[offset] = pcs->mip + mip_offset;
     xd->mi                    = pcs->mi_grid_base + offset;
 
@@ -1086,9 +1084,7 @@ MbModeInfo* get_mbmi(PictureControlSet* pcs, uint32_t blk_org_x, uint32_t blk_or
 
     // Reset the mi_grid (needs to be done here in case it was changed for NSQ blocks during MD - svt_aom_init_xd())
     // mip offset may be different from grid offset when 4x4 blocks are disallowed
-    const int32_t mip_offset = (mi_row >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames)) *
-            (mi_stride >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames)) +
-        (mi_col >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames));
+    const int32_t mip_offset  = (mi_row >> pcs->mi_shift) * (mi_stride >> pcs->mi_shift) + (mi_col >> pcs->mi_shift);
     pcs->mi_grid_base[offset] = pcs->mip + mip_offset;
 
     MbModeInfo* mbmi = *(pcs->mi_grid_base + offset);
@@ -1109,9 +1105,7 @@ void svt_aom_update_mi_map(PictureControlSet* pcs, ModeDecisionContext* ctx, con
 
     // Reset the mi_grid (needs to be done here in case it was changed for NSQ blocks during MD - svt_aom_init_xd())
     // mip offset may be different from grid offset when 4x4 blocks are disallowed
-    const int32_t mip_offset = (mi_row >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames)) *
-            (mi_stride >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames)) +
-        (mi_col >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames));
+    const int32_t mip_offset  = (mi_row >> pcs->mi_shift) * (mi_stride >> pcs->mi_shift) + (mi_col >> pcs->mi_shift);
     pcs->mi_grid_base[offset] = pcs->mip + mip_offset;
 
     MbModeInfo*    mbmi     = *(pcs->mi_grid_base + offset);

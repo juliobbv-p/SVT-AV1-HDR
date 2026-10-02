@@ -76,6 +76,7 @@ target_sources(
   PUBLIC restoration_pick_neon.c
   PUBLIC sad_neon.c
   PUBLIC selfguided_neon.c
+  PUBLIC sobel_partition_neon.c
   PUBLIC sse_neon.c
   PUBLIC subtract_block_neon.c
   PUBLIC temporal_filtering_neon.c

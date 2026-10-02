@@ -378,6 +378,28 @@ uint32_t svt_aom_get_out_buffer_size(uint32_t picture_width, uint32_t picture_he
     return picture_width * picture_height * 3 / 2 / 4; // raw 4:2:0 frame size / 4
 }
 
+// The grid addresses 4x4 units even when multiple units share one mode info entry
+EbErrorType svt_aom_setup_mi_grid(PictureControlSet* pcs, uint32_t sb_size) {
+    const uint8_t  shift     = pcs->sobel_partition_enabled ? 0 : pcs->mi_alloc_shift;
+    const uint32_t mi_per_sb = sb_size >> MI_SIZE_LOG2;
+    if (!pcs->mip || pcs->mi_shift != shift) {
+        EB_FREE_ARRAY(pcs->mip);
+        EB_CALLOC_ARRAY(pcs->mip, pcs->sb_total_count_unscaled * (mi_per_sb >> shift) * (mi_per_sb >> shift));
+        pcs->mi_shift = shift;
+    }
+
+    const uint32_t stride = DIVIDE_AND_CEIL(pcs->frame_width, sb_size) * mi_per_sb;
+    const uint32_t rows   = DIVIDE_AND_CEIL(pcs->frame_height, sb_size) * mi_per_sb;
+    for (uint32_t y = 0; y < rows; y++) {
+        MbModeInfo* row = pcs->mip + (y >> shift) * (stride >> shift);
+        for (uint32_t x = 0; x < stride; x++) {
+            pcs->mi_grid_base[y * stride + x] = row + (x >> shift);
+        }
+    }
+    pcs->mi_stride = stride;
+    return EB_ErrorNone;
+}
+
 /*
 pcs_update_param: update the parameters in PictureParentControlSet for changing the resolution on the fly
 */
@@ -441,24 +463,14 @@ EbErrorType pcs_update_param(PictureControlSet* pcs, int8_t enc_mode) {
         sb_origin_x = (sb_origin_x == picture_sb_w - 1) ? 0 : sb_origin_x + 1;
     }
 
-    uint32_t mi_stride = picture_sb_w * (scs->sb_size >> MI_SIZE_LOG2);
-    for (uint16_t mi_h = 0; mi_h < picture_sb_h * (scs->sb_size >> MI_SIZE_LOG2); mi_h++) {
-        for (uint16_t mi_w = 0; mi_w < picture_sb_w * (scs->sb_size >> MI_SIZE_LOG2); mi_w++) {
-            uint16_t mi_grid_idx = mi_h * mi_stride + mi_w;
-            uint16_t mip_idx     = (mi_h >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames)) *
-                    (mi_stride >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames)) +
-                (mi_w >> (pcs->disallow_4x4_all_frames + pcs->disallow_8x8_all_frames));
-            pcs->mi_grid_base[mi_grid_idx] = pcs->mip + mip_idx;
-        }
-    }
-    pcs->mi_stride = picture_sb_w * (scs->sb_size >> MI_SIZE_LOG2);
-    return EB_ErrorNone;
+    return svt_aom_setup_mi_grid(pcs, scs->sb_size);
 }
 
 static EbErrorType picture_control_set_ctor(PictureControlSet* object_ptr, EbPtr object_init_data_ptr) {
     PictureControlSetInitData* init_data_ptr = (PictureControlSetInitData*)object_init_data_ptr;
 
-    const bool                  allintra = init_data_ptr->allintra;
+    const bool allintra                  = init_data_ptr->allintra;
+    object_ptr->sobel_partition_enabled  = allintra && svt_aom_get_sobel_partition_level(init_data_ptr->enc_mode, true);
     const bool                  rtc_tune = init_data_ptr->rtc_tune;
     EbPictureBufferDescInitData coeff_buffer_desc_init_data;
 
@@ -1039,9 +1051,8 @@ static EbErrorType picture_control_set_ctor(PictureControlSet* object_ptr, EbPtr
         if (!disallow_4x4 && !disallow_8x8) {
             break;
         }
-        uint8_t nsq_geom_lvl = allintra ? svt_aom_get_nsq_geom_level_allintra(init_data_ptr->enc_mode)
-            : rtc_tune                  ? svt_aom_get_nsq_geom_level_rtc()
-                                        : svt_aom_get_nsq_geom_level_default(init_data_ptr->enc_mode, coeff_lvl);
+        uint8_t nsq_geom_lvl = svt_aom_get_nsq_geom_level_for_alloc(
+            init_data_ptr->enc_mode, coeff_lvl, allintra, rtc_tune, object_ptr->sobel_partition_enabled);
         // nsq_geom_lvl level 0 means NSQ shapes are disallowed so don't adjust based on the level
         if (nsq_geom_lvl) {
             uint8_t allow_HVA_HVB, allow_HV4, min_nsq_bsize;
@@ -1059,36 +1070,22 @@ static EbErrorType picture_control_set_ctor(PictureControlSet* object_ptr, EbPtr
         : rtc_tune          ? MIN(disallow_4x4, svt_aom_get_disallow_4x4_rtc())
                             : MIN(disallow_4x4, svt_aom_get_disallow_4x4_default(init_data_ptr->enc_mode));
 
-    if (init_data_ptr->color_format == EB_YUV444) {
+    if (init_data_ptr->color_format == EB_YUV444 || object_ptr->sobel_partition_enabled) {
         disallow_4x4 = false;
     }
-    object_ptr->disallow_4x4_all_frames = disallow_4x4;
-    disallow_8x8                        = allintra ? MIN(disallow_8x8, svt_aom_get_disallow_8x8_allintra())
-                               : rtc_tune          ? MIN(disallow_8x8,
+    disallow_8x8 = allintra ? MIN(disallow_8x8, svt_aom_get_disallow_8x8_allintra())
+        : rtc_tune          ? MIN(disallow_8x8,
                          svt_aom_get_disallow_8x8_rtc(
                              init_data_ptr->enc_mode, init_data_ptr->picture_width, init_data_ptr->picture_height))
-                                                   : MIN(disallow_8x8, svt_aom_get_disallow_8x8_default());
+                            : MIN(disallow_8x8, svt_aom_get_disallow_8x8_default());
     if (init_data_ptr->color_format == EB_YUV444) {
         disallow_8x8 = false;
     }
-    object_ptr->disallow_8x8_all_frames = disallow_8x8;
-    /* If 4x4 blocks are disallowed for all frames, the the MI blocks only need to be allocated for
-    8x8 blocks.  The mi_grid will still be 4x4 so that the data can be accessed the same way throughout
-    the code. */
-    EB_CALLOC_ARRAY(object_ptr->mip,
-                    all_sb * (init_data_ptr->sb_size >> (MI_SIZE_LOG2 + disallow_4x4 + disallow_8x8)) *
-                        (init_data_ptr->sb_size >> (MI_SIZE_LOG2 + disallow_4x4 + disallow_8x8)));
-
-    uint32_t mi_stride = picture_sb_w * (init_data_ptr->sb_size >> MI_SIZE_LOG2);
-    for (uint32_t mi_h = 0; mi_h < picture_sb_h * (init_data_ptr->sb_size >> MI_SIZE_LOG2); mi_h++) {
-        for (uint32_t mi_w = 0; mi_w < picture_sb_w * (init_data_ptr->sb_size >> MI_SIZE_LOG2); mi_w++) {
-            uint32_t mi_grid_idx = mi_h * mi_stride + mi_w;
-            uint32_t mip_idx = (mi_h >> (disallow_4x4 + disallow_8x8)) * (mi_stride >> (disallow_4x4 + disallow_8x8)) +
-                (mi_w >> (disallow_4x4 + disallow_8x8));
-            object_ptr->mi_grid_base[mi_grid_idx] = object_ptr->mip + mip_idx;
-        }
+    object_ptr->mi_alloc_shift = disallow_4x4 + disallow_8x8;
+    return_error               = svt_aom_setup_mi_grid(object_ptr, init_data_ptr->sb_size);
+    if (return_error != EB_ErrorNone) {
+        return return_error;
     }
-    object_ptr->mi_stride = picture_sb_w * (init_data_ptr->sb_size >> MI_SIZE_LOG2);
     if (init_data_ptr->mfmv) {
         //MFMV: map is 8x8 based.
         uint32_t  mi_rows  = init_data_ptr->picture_height >> MI_SIZE_LOG2;

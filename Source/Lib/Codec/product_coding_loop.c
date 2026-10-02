@@ -7683,6 +7683,7 @@ static void move_blk_data_redund(PictureControlSet* pcs, ModeDecisionContext* ct
     dst->drl_ctx_near[1] = src->drl_ctx_near[1];
     dst->cnt_nz_coeff    = src->cnt_nz_coeff;
     dst->full_dist       = src->full_dist;
+    dst->total_rate      = src->total_rate;
     dst->cost            = src->cost;
     // only for MD
     uint16_t bwidth     = ctx->blk_geom->bwidth;
@@ -10907,8 +10908,89 @@ static bool update_redundant(PictureControlSet* pcs, ModeDecisionContext* ctx, P
     return 1;
 }
 
+#include "postsq_partition_rules.h"
+
+// A zero mask leaves all proposed shapes eligible when the square has no usable RD result
+static uint16_t get_postsq_skip_mask(PictureControlSet* pcs, ModeDecisionContext* ctx, const MdScan* node,
+                                     const PC_TREE* tree, int mi_row, int mi_col, int64_t sq_part_rate) {
+    SobelPartitionPlan* p = ctx->sobel_partition;
+    if (!p || !p->ready || ctx->pd_pass != PD_PASS_1) {
+        return 0;
+    }
+
+    const ptrdiff_t index  = node - ctx->mds;
+    const uint16_t  shapes = p->shapes[index];
+    if (!shapes) {
+        return 0;
+    }
+    const int size = block_size_wide[node->bsize], gx = mi_col * 4, gy = mi_row * 4;
+    if (size < 8 || size > 32 || !tree->tested_blk[PART_N][0] || gx + size > pcs->ppcs->aligned_width ||
+        gy + size > pcs->ppcs->aligned_height) {
+        return 0;
+    }
+    const BlkStruct* sq = tree->block_data[PART_N][0];
+    if (!sq || !sq->cost || sq->cost == UINT64_MAX) {
+        return 0;
+    }
+    const int            x = gx - ctx->sb_origin_x, y = gy - ctx->sb_origin_y, area = size * size;
+    const int            qstep = svt_aom_get_intra_qstep(ctx->qp_index, pcs->scs->encoder_bit_depth);
+    const int            noise = MAX(1, qstep / 8);
+    const SobelStructure a     = svt_aom_sobel_partition_structure_cached(&p->map, x, y, size);
+    const SobelSpatial   b     = svt_aom_sobel_partition_spatial(&p->map, x, y, size);
+
+    PostSqFeatures f = {
+        .size               = size,
+        .qstep              = qstep,
+        .global             = a.global,
+        .local              = a.local,
+        .peaks              = a.peaks,
+        .concentration      = a.concentration,
+        .energy_q8          = MIN(4096, 256 * (uint64_t)a.energy / (noise * noise)),
+        .quadrant_coherence = b.quadrant_coherence,
+        .energy_imbalance   = b.energy_imbalance,
+        .quiet_fraction     = b.quiet_fraction,
+        .axis               = b.axis,
+        .sq_rate_q8         = MIN(32767, (sq->total_rate + sq_part_rate) / (2 * (uint64_t)area)),
+        .nz_fraction_q8     = MIN(256, 256 * (uint64_t)sq->cnt_nz_coeff / area),
+        .local_global_gap   = (int)a.local - (int)a.global,
+        .sq_angular         = sq->block_mi.mode >= V_PRED && sq->block_mi.mode <= D67_PRED,
+    };
+    uint16_t       skip_mask = 0;
+    uint64_t       cost[SOBEL_SHAPES];
+    const unsigned hv_mask = (1u << PART_H) | (1u << PART_V);
+    const unsigned flags   = (p->recovered_index == index ? SOBEL_COST_RELAX_CONFIDENCE : 0) |
+        (shapes & ~hv_mask ? 0 : SOBEL_COST_HV_ONLY);
+    svt_aom_sobel_partition_costs(&p->map, x, y, size, qstep, flags, cost);
+    for (int shape = SOBEL_H2; shape < SOBEL_SPLIT; ++shape) {
+        const Part encoder_shape = sobel_encoder_shape[shape];
+        if (!(shapes & (1u << encoder_shape))) {
+            continue;
+        }
+        f.shape          = shape;
+        f.proxy_gain_q10 = 0;
+        if (cost[SOBEL_SQ] && cost[SOBEL_SQ] != UINT64_MAX && cost[shape] != UINT64_MAX) {
+            f.proxy_gain_q10 = CLIP3(
+                -1024, 1024, 1024 * ((int64_t)cost[SOBEL_SQ] - (int64_t)cost[shape]) / (int64_t)cost[SOBEL_SQ]);
+        }
+        const bool vertical = shape == SOBEL_V2 || shape == SOBEL_V4 || shape == SOBEL_VA || shape == SOBEL_VB;
+        f.shape_axis        = vertical ? b.axis : -b.axis;
+        const bool keep     = node->split_flag ? postsq_nsq(&f) : postsq_nsq_unsplit(&f);
+        if (!keep) {
+            skip_mask |= 1u << encoder_shape;
+        }
+    }
+    return skip_mask;
+}
+
 static bool get_skip_processing_nsq_block(PictureControlSet* pcs, ModeDecisionContext* ctx,
-                                          const PC_TREE* const pc_tree, const MdScan* const mds) {
+                                          const PC_TREE* const pc_tree, const MdScan* const mds,
+                                          uint16_t postsq_skip_mask) {
+    const SobelPartitionPlan* plan  = ctx->sobel_partition;
+    const ptrdiff_t           index = mds - ctx->mds;
+    if (plan && plan->ready && (plan->shapes[index] & (1u << ctx->shape))) {
+        return (postsq_skip_mask & (1u << ctx->shape)) != 0;
+    }
+
     int skip_processing_block = false;
     if (update_skip_nsq_based_on_split_rate(pcs, ctx, pc_tree, mds)) {
         return true;
@@ -11447,6 +11529,7 @@ static bool test_depth(SequenceControlSet* scs, PictureControlSet* pcs, ModeDeci
     const uint32_t full_lambda        = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) || used_10bit_at_mds3
                ? ctx->full_sb_lambda_md[EB_10_BIT_MD]
                : ctx->full_sb_lambda_md[EB_8_BIT_MD];
+    uint16_t       postsq_skip_mask   = 0;
     // Loop over all shapes set to be tested at the current depth
     for (uint32_t shape_idx = 0; shape_idx < mds->tot_shapes; shape_idx++) {
         const Part shape           = mds->shapes[shape_idx];
@@ -11496,7 +11579,7 @@ static bool test_depth(SequenceControlSet* scs, PictureControlSet* pcs, ModeDeci
                 }
 
                 // call nsq-reduction func if NSQ is on
-                if (get_skip_processing_nsq_block(pcs, ctx, pc_tree, mds)) {
+                if (get_skip_processing_nsq_block(pcs, ctx, pc_tree, mds, postsq_skip_mask)) {
                     valid_part = false;
                     break;
                 }
@@ -11554,6 +11637,9 @@ static bool test_depth(SequenceControlSet* scs, PictureControlSet* pcs, ModeDeci
                 pc_tree->rdc.valid   = 1;
             }
         }
+        if (shape == PART_N && valid_part) {
+            postsq_skip_mask = get_postsq_skip_mask(pcs, ctx, mds, pc_tree, mi_row, mi_col, part_rate);
+        }
     }
 
     return pc_tree->rdc.valid;
@@ -11582,7 +11668,9 @@ bool svt_aom_pick_partition(SequenceControlSet* scs, PictureControlSet* pcs, Mod
     if (mds->tot_shapes) {
         test_depth(scs, pcs, ctx, mds, pc_tree, mi_row, mi_col);
 
-        if (ctx->skip_sub_depth_ctrls.enabled && ctx->blk_geom->sq_size <= ctx->skip_sub_depth_ctrls.max_size &&
+        if (!(ctx->sobel_partition && ctx->sobel_partition->ready &&
+              ctx->sobel_partition->preserve_split[mds - ctx->mds]) &&
+            ctx->skip_sub_depth_ctrls.enabled && ctx->blk_geom->sq_size <= ctx->skip_sub_depth_ctrls.max_size &&
             mds->split_flag && // could be further splitted
             pc_tree->tested_blk[PART_N][0] && // valid block
             eval_sub_depth_skip_cond1(ctx, pc_tree)) {
