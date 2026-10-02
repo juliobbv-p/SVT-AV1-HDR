@@ -4301,6 +4301,7 @@ static void set_param_based_on_input(SequenceControlSet* scs) {
             scs->static_config.noise_size = -1;
         }
     }
+
     bool    disallow_nsq  = true;
     uint8_t allow_HVA_HVB = 0;
     uint8_t allow_HV4     = 0;
@@ -4309,14 +4310,8 @@ static void set_param_based_on_input(SequenceControlSet* scs) {
     uint8_t no_8x4_4x8    = 1;
     uint8_t no_16x8_8x16  = 1;
     for (uint8_t coeff_lvl = 0; coeff_lvl <= HIGH_LVL + 1; coeff_lvl++) {
-        uint8_t nsq_geom_level;
-        if (scs->allintra) {
-            nsq_geom_level = svt_aom_get_nsq_geom_level_allintra(scs->static_config.enc_mode);
-        } else if (scs->static_config.rtc) {
-            nsq_geom_level = svt_aom_get_nsq_geom_level_rtc();
-        } else {
-            nsq_geom_level = svt_aom_get_nsq_geom_level_default(scs->static_config.enc_mode, coeff_lvl);
-        }
+        uint8_t nsq_geom_level = svt_aom_get_nsq_geom_level_for_alloc(
+            scs->static_config.enc_mode, coeff_lvl, scs->allintra, scs->static_config.rtc, true);
         disallow_nsq               = MIN(disallow_nsq, nsq_geom_level == 0);
         uint8_t temp_allow_HVA_HVB = 0, temp_allow_HV4 = 0;
         svt_aom_set_nsq_geom_ctrls(NULL, nsq_geom_level, &temp_allow_HVA_HVB, &temp_allow_HV4, &min_nsq_bsize);
@@ -4328,16 +4323,13 @@ static void set_param_based_on_input(SequenceControlSet* scs) {
     }
 
     bool disallow_8x8;
-    bool disallow_4x4;
+    bool disallow_4x4 = svt_aom_get_disallow_4x4(scs->static_config.enc_mode, scs->allintra, scs->static_config.rtc);
     if (scs->allintra) {
-        disallow_4x4 = svt_aom_get_disallow_4x4_allintra(scs->static_config.enc_mode);
         disallow_8x8 = svt_aom_get_disallow_8x8_allintra();
     } else if (scs->static_config.rtc) {
-        disallow_4x4 = svt_aom_get_disallow_4x4_rtc();
         disallow_8x8 = svt_aom_get_disallow_8x8_rtc(
             scs->static_config.enc_mode, scs->max_input_luma_width, scs->max_input_luma_height);
     } else {
-        disallow_4x4 = svt_aom_get_disallow_4x4_default(scs->static_config.enc_mode);
         disallow_8x8 = svt_aom_get_disallow_8x8_default();
     }
     if (scs->static_config.encoder_color_format == EB_YUV444) {

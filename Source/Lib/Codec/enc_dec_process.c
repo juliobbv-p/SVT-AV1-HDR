@@ -20,9 +20,11 @@
 #include "coding_loop.h"
 #include "EbSvtAv1ErrorCodes.h"
 #include "utility.h"
+#include "aom_dsp_rtcd.h"
 //To fix warning C4013: 'svt_convert_16bit_to_8bit' undefined; assuming extern returning int
 #include "common_dsp_rtcd.h"
 #include "rd_cost.h"
+#include "inv_transforms.h"
 #include "pd_process.h"
 #include "firstpass.h"
 #include "pic_analysis_process.h"
@@ -1468,6 +1470,14 @@ static void set_blocks_to_test(PictureControlSet* pcs, ModeDecisionContext* ctx,
         if (!ctx->nsq_geom_ctrls.allow_HV4 && (part == PART_H4 || part == PART_V4)) {
             continue;
         }
+        if (ctx->sobel_partition && ctx->sobel_partition->ready && ctx->pd_pass == PD_PASS_1 && !inj_hv_incomp &&
+            part != PART_N) {
+            const ptrdiff_t index = mds - ctx->mds;
+            assert(index >= 0 && index < SOBEL_PARTITION_NODES);
+            if (!(ctx->sobel_partition->shapes[index] & (1u << part))) {
+                continue;
+            }
+        }
         shapes[shapes_idx++] = part;
     }
     *tot_shapes = shapes_idx;
@@ -1812,6 +1822,10 @@ static void is_child_to_current_deviation_small(PictureControlSet* pcs, ModeDeci
 static void set_start_end_depth(PictureControlSet* pcs, ModeDecisionContext* ctx, PC_TREE* pc_tree,
                                 const int max_pd0_size, const int min_pd0_size, int* s_depth_ret, int* e_depth_ret) {
     const int sq_size = block_size_wide[pc_tree->bsize];
+    if (ctx->depth_refinement_ctrls.refine_min_size && sq_size < ctx->depth_refinement_ctrls.refine_min_size) {
+        *s_depth_ret = *e_depth_ret = 0;
+        return;
+    }
 
     int s_depth = ctx->depth_refinement_ctrls.mode == PD0_DEPTH_PRED_PART_ONLY ? 0 : -2;
     int e_depth = ctx->depth_refinement_ctrls.mode == PD0_DEPTH_PRED_PART_ONLY ? 0 : 2;
@@ -2019,6 +2033,273 @@ static void perform_pred_depth_refinement(PictureControlSet* pcs, ModeDecisionCo
     ctx->pred_depth_only = true;
 
     refine_depth(pcs, ctx, pc_tree, mds, mi_row, mi_col, max_pd0_size, min_pd0_size);
+}
+
+typedef struct SobelPartitionCandidate {
+    MdScan*  node;
+    uint64_t gain;
+    uint16_t work;
+    uint8_t  shape;
+} SobelPartitionCandidate;
+
+static bool sobel_complete_block(PictureControlSet* pcs, ModeDecisionContext* ctx, int x, int y, int size) {
+    return size <= ctx->max_block_size && size <= 64 && ctx->sb_origin_x + x + size <= pcs->ppcs->aligned_width &&
+        ctx->sb_origin_y + y + size <= pcs->ppcs->aligned_height;
+}
+
+static void sobel_add_candidate(SobelPartitionCandidate candidates[SOBEL_PARTITION_CANDIDATES], int* count,
+                                MdScan* node, uint64_t old_cost, uint64_t new_cost, int work, int shape) {
+    if (*count >= SOBEL_PARTITION_CANDIDATES || new_cost == UINT64_MAX || new_cost >= old_cost ||
+        100 * new_cost >= (100 - SOBEL_PARTITION_GAIN_MARGIN) * old_cost) {
+        return;
+    }
+    candidates[(*count)++] = (SobelPartitionCandidate){node, old_cost - new_cost, (uint16_t)work, (uint8_t)shape};
+}
+
+static uint64_t sobel_depth_candidates(PictureControlSet* pcs, ModeDecisionContext* ctx, PC_TREE* tree, MdScan* node,
+                                       int x, int y, int qstep,
+                                       SobelPartitionCandidate candidates[SOBEL_PARTITION_CANDIDATES], int* count) {
+    const int size = block_size_wide[node->bsize], half = size / 2;
+    if (ctx->sb_origin_x + x >= pcs->ppcs->aligned_width || ctx->sb_origin_y + y >= pcs->ppcs->aligned_height) {
+        return 0;
+    }
+    uint64_t cost[SOBEL_SHAPES];
+    svt_aom_sobel_partition_costs(&ctx->sobel_partition->map, x, y, size, qstep, 0, cost);
+    if (tree->partition != PARTITION_SPLIT || size == 4) {
+        uint64_t best = cost[SOBEL_SQ];
+        for (int shape = SOBEL_H2; shape < SOBEL_SPLIT; ++shape) {
+            if (cost[shape] < best) {
+                best = cost[shape];
+            }
+        }
+        if (size >= 8 && !node->split_flag && sobel_complete_block(pcs, ctx, x, y, size)) {
+            sobel_add_candidate(candidates, count, node, best, cost[SOBEL_SPLIT], size * size / 64 + 8, SOBEL_SPLIT);
+        }
+        return cost[SOBEL_SQ];
+    }
+    uint64_t children = 256;
+    for (int i = 0; i < 4; ++i) {
+        children += sobel_depth_candidates(pcs,
+                                           ctx,
+                                           tree->split[i],
+                                           node->split[i],
+                                           x + (i & 1) * half,
+                                           y + (i >> 1) * half,
+                                           qstep,
+                                           candidates,
+                                           count);
+    }
+    if (!node->tot_shapes && sobel_complete_block(pcs, ctx, x, y, size) &&
+        svt_aom_sobel_partition_confident(&ctx->sobel_partition->map, x, y, size)) {
+        sobel_add_candidate(candidates, count, node, children, cost[SOBEL_SQ], size * size / 64 + 2, SOBEL_SQ);
+    }
+    return children;
+}
+
+static void sobel_shape_candidates(PictureControlSet* pcs, ModeDecisionContext* ctx, MdScan* node, int x, int y,
+                                   int qstep, SobelPartitionCandidate candidates[SOBEL_PARTITION_CANDIDATES],
+                                   int* count) {
+    const int size = block_size_wide[node->bsize], half = size / 2;
+    if (ctx->sb_origin_x + x >= pcs->ppcs->aligned_width || ctx->sb_origin_y + y >= pcs->ppcs->aligned_height) {
+        return;
+    }
+    if (node->tot_shapes && size >= ctx->sobel_partition->min_parent && sobel_complete_block(pcs, ctx, x, y, size)) {
+        uint64_t       cost[SOBEL_SHAPES];
+        const unsigned flags = ctx->sobel_partition->shape_mask == SOBEL_PARTITION_HV_MASK ? SOBEL_COST_HV_ONLY : 0;
+        svt_aom_sobel_partition_costs(&ctx->sobel_partition->map, x, y, size, qstep, flags, cost);
+        for (int shape = SOBEL_H2; shape < SOBEL_SPLIT; ++shape) {
+            if (!(ctx->sobel_partition->shape_mask & (1u << shape))) {
+                cost[shape] = UINT64_MAX;
+            }
+        }
+        /* At most two competing layouts per node enter the global budget. */
+        for (int rank = 0; rank < 2; ++rank) {
+            int best = SOBEL_H2;
+            for (int shape = SOBEL_H2 + 1; shape < SOBEL_SPLIT; ++shape) {
+                if (cost[shape] < cost[best]) {
+                    best = shape;
+                }
+            }
+            const int blocks = best <= SOBEL_V2 ? 2 : best <= SOBEL_V4 ? 4 : 3;
+            sobel_add_candidate(
+                candidates, count, node, cost[SOBEL_SQ], cost[best], size * size / 64 + 2 * blocks, best);
+            cost[best] = UINT64_MAX;
+        }
+    }
+    if (node->split_flag && size > 4) {
+        for (int i = 0; i < 4; ++i) {
+            sobel_shape_candidates(
+                pcs, ctx, node->split[i], x + (i & 1) * half, y + (i >> 1) * half, qstep, candidates, count);
+        }
+    }
+}
+
+static bool sobel_recover_parent(const uint64_t cost[SOBEL_SHAPES], int shape, uint16_t local) {
+    // Allow a competitive square or a strongly favored four-way partition
+    return 10 * cost[SOBEL_SQ] <= 11 * cost[SOBEL_SPLIT] ||
+        (local >= 224 && (shape == SOBEL_H4 || shape == SOBEL_V4) && 10 * cost[shape] <= 7 * cost[SOBEL_SPLIT]);
+}
+
+static void sobel_recovery_candidates(PictureControlSet* pcs, ModeDecisionContext* ctx, MdScan* node, int x, int y,
+                                      int qstep, SobelPartitionCandidate candidates[SOBEL_PARTITION_CANDIDATES],
+                                      int* count) {
+    SobelPartitionPlan* p    = ctx->sobel_partition;
+    const int           size = block_size_wide[node->bsize], half = size / 2;
+    if (ctx->sb_origin_x + x >= pcs->ppcs->aligned_width || ctx->sb_origin_y + y >= pcs->ppcs->aligned_height) {
+        return;
+    }
+    /* Reject structurally ineligible nodes before the local-coherence walk. */
+    const bool parent_node = (p->recovery_mode & SOBEL_RECOVER_PARENT) && !node->tot_shapes && node->split_flag &&
+        size == 32;
+    const bool diffuse_node = (p->recovery_mode & SOBEL_RECOVER_DIFFUSE) && node->tot_shapes;
+    if ((parent_node || diffuse_node) && size >= 16 && size <= 32 && sobel_complete_block(pcs, ctx, x, y, size) &&
+        (parent_node || !svt_aom_sobel_partition_confident(&p->map, x, y, size))) {
+        const SobelStructure a      = svt_aom_sobel_partition_structure_cached(&p->map, x, y, size);
+        const int            noise  = MAX(1, qstep / 8);
+        const bool           detail = a.energy >= 16 && 4 * (uint64_t)a.energy >= (uint64_t)noise * noise;
+        if (detail && (parent_node ? a.local >= 128 : a.local < 128)) {
+            uint64_t       cost[SOBEL_SHAPES];
+            const unsigned flags = SOBEL_COST_RELAX_CONFIDENCE | (parent_node ? 0 : SOBEL_COST_HV_ONLY);
+            svt_aom_sobel_partition_costs(&p->map, x, y, size, qstep, flags, cost);
+            const ptrdiff_t index = node - ctx->mds;
+            int             best  = 0;
+            for (int shape = SOBEL_H2; shape < (parent_node ? SOBEL_SPLIT : SOBEL_H4); ++shape) {
+                if (!(p->shape_mask & (1u << shape)) || (p->shapes[index] & (1u << sobel_encoder_shape[shape]))) {
+                    continue;
+                }
+                if (!best || cost[shape] < cost[best]) {
+                    best = shape;
+                }
+            }
+            if (best && (!parent_node || sobel_recover_parent(cost, best, a.local))) {
+                const int blocks = best <= SOBEL_V2 ? 2 : best <= SOBEL_V4 ? 4 : 3;
+                sobel_add_candidate(candidates,
+                                    count,
+                                    node,
+                                    cost[parent_node ? SOBEL_SPLIT : SOBEL_SQ],
+                                    cost[best],
+                                    size * size / 64 + 2 * blocks + (parent_node ? size * size / 64 + 2 : 0),
+                                    best);
+            }
+        }
+    }
+    if (node->split_flag && size > 16) {
+        for (int i = 0; i < 4; ++i) {
+            sobel_recovery_candidates(
+                pcs, ctx, node->split[i], x + (i & 1) * half, y + (i >> 1) * half, qstep, candidates, count);
+        }
+    }
+}
+
+static int sobel_best_candidate(SobelPartitionCandidate* candidates, int count, int budget) {
+    int best = -1;
+    for (int i = 0; i < count; ++i) {
+        if (!candidates[i].gain || candidates[i].work > budget) {
+            continue;
+        }
+        if (best < 0 || candidates[i].gain * candidates[best].work > candidates[best].gain * candidates[i].work) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+static bool sobel_protect_descendants(ModeDecisionContext* ctx, const MdScan* node) {
+    SobelPartitionPlan* p     = ctx->sobel_partition;
+    const ptrdiff_t     index = node - ctx->mds;
+    bool                below = false;
+    if (node->split_flag) {
+        for (int i = 0; i < 4; ++i) {
+            below |= sobel_protect_descendants(ctx, node->split[i]);
+        }
+    }
+    p->preserve_split[index] |= below;
+    return below || p->preserve_split[index] || p->shapes[index];
+}
+
+static void prepare_sobel_partitions(PictureControlSet* pcs, ModeDecisionContext* ctx, bool have_pd0) {
+    SobelPartitionPlan* plan = ctx->sobel_partition;
+    if (!plan || !plan->level) {
+        return;
+    }
+    if (pcs->mimic_only_tx_4x4 || !have_pd0 || ctx->lpd1_ctrls.pd1_level != REGULAR_PD1 ||
+        ctx->sb_size > SOBEL_PARTITION_MAX_SIZE) {
+        plan->level = 0;
+        return;
+    }
+    memset(plan->shapes, 0, sizeof(plan->shapes));
+    plan->recovered_index = -1;
+    memset(plan->preserve_split, 0, sizeof(plan->preserve_split));
+    plan->ready = 1;
+
+    const EbPictureBufferDesc* input = pcs->ppcs->enhanced_pic;
+    svt_aom_sobel_partition_build(&plan->map,
+                                  input->y_buffer,
+                                  input->y_stride,
+                                  pcs->ppcs->aligned_width,
+                                  pcs->ppcs->aligned_height,
+                                  ctx->sb_origin_x,
+                                  ctx->sb_origin_y,
+                                  ctx->sb_size);
+    const int qstep = svt_aom_get_intra_qstep(ctx->qp_index, pcs->scs->encoder_bit_depth);
+
+    SobelPartitionCandidate candidates[SOBEL_PARTITION_CANDIDATES];
+    int                     count = 0, budget = SOBEL_PARTITION_WORK_BUDGET;
+    if (plan->level == 1) {
+        sobel_depth_candidates(pcs, ctx, ctx->pc_tree, ctx->mds, 0, 0, qstep, candidates, &count);
+        const int i = sobel_best_candidate(candidates, count, budget);
+        if (i >= 0) {
+            MdScan* node = candidates[i].node;
+            if (candidates[i].shape == SOBEL_SPLIT) {
+                plan->preserve_split[node - ctx->mds] = 1;
+                ctx->disallow_4x4                     = false;
+                set_child_to_be_tested(pcs, ctx, node, 1, 0, 0);
+            } else {
+                node->tot_shapes = 1;
+            }
+            ctx->pred_depth_only = false;
+            budget -= candidates[i].work;
+        }
+    }
+    count = 0;
+    if (plan->max_shapes) {
+        sobel_shape_candidates(pcs, ctx, ctx->mds, 0, 0, qstep, candidates, &count);
+        for (int chosen = 0; chosen < plan->max_shapes; ++chosen) {
+            const int i = sobel_best_candidate(candidates, count, budget);
+            if (i < 0) {
+                break;
+            }
+            const ptrdiff_t index = candidates[i].node - ctx->mds;
+            assert(index >= 0 && index < SOBEL_PARTITION_NODES);
+            plan->shapes[index] |= 1u << sobel_encoder_shape[candidates[i].shape];
+            plan->has_nsq = 1;
+            budget -= candidates[i].work;
+            candidates[i].gain = 0;
+        }
+    }
+    if (plan->recovery_mode && budget > 0) {
+        count = 0;
+        sobel_recovery_candidates(pcs, ctx, ctx->mds, 0, 0, qstep, candidates, &count);
+        const int i = sobel_best_candidate(candidates, count, budget);
+        if (i >= 0) {
+            MdScan*         node  = candidates[i].node;
+            const ptrdiff_t index = node - ctx->mds;
+            assert(index >= 0 && index < SOBEL_PARTITION_NODES);
+            const bool parent = !node->tot_shapes;
+            if (parent) {
+                node->tot_shapes            = 1;
+                plan->preserve_split[index] = 1;
+                ctx->pred_depth_only        = false;
+            }
+            plan->shapes[index] |= 1u << sobel_encoder_shape[candidates[i].shape];
+            plan->recovered_index = (int16_t)index;
+            plan->has_nsq         = 1;
+        }
+    }
+
+    if (!ctx->pred_depth_only) {
+        sobel_protect_descendants(ctx, ctx->mds);
+    }
 }
 
 void mdc_init_qp_update(PictureControlSet* pcs);
@@ -2831,6 +3112,13 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
             return EB_ErrorNone;
         }
 
+        if (pcs->sobel_partition_enabled && !md_ctx->sobel_partition) {
+            EB_MALLOC_ARRAY_NO_CHECK(md_ctx->sobel_partition, 1);
+            CHECK_REPORT_ERROR(md_ctx->sobel_partition, scs->enc_ctx->app_callback_ptr, EB_ErrorInsufficientResources);
+        } else if (!pcs->sobel_partition_enabled && md_ctx->sobel_partition) {
+            EB_FREE_ARRAY(md_ctx->sobel_partition);
+        }
+
         if (pcs->cdf_ctrl.enabled) {
             if (!pcs->cdf_ctrl.update_mv) {
                 copy_mv_rate(pcs, ed_ctx->md_ctx->rate_est_table);
@@ -3053,6 +3341,8 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                                                       md_ctx->sb_origin_y >> 2,
                                                       md_ctx->sb_origin_x >> 2);
                     }
+                    prepare_sobel_partitions(
+                        pcs, md_ctx, !skip_pd_pass_0 && pcs->ppcs->multi_pass_pd_level == MULTI_PASS_PD_ON);
                     // [PD_PASS_1] Signal(s) derivation
                     ed_ctx->md_ctx->pd_pass = PD_PASS_1;
                     // This classifier is used for the case PD0 is bypassed and for pd0_level 2

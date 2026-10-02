@@ -19,6 +19,7 @@
 #include "definitions.h"
 #include "coding_unit.h"
 #include "intra_classifier.h"
+#include "sobel_partition.h"
 
 #include "noise_model.h"
 
@@ -81,6 +82,12 @@ RTCD_EXTERN void(*svt_aom_intra_axis_satd_8x8)(const uint8_t* src, ptrdiff_t str
     const uint8_t* left, int width, int height, uint8_t dc, bool include_dc, uint32_t costs[3]);
 RTCD_EXTERN void(*svt_aom_intra_pd0_satd_4x4)(const uint8_t* src, ptrdiff_t stride, const uint8_t* top,
     const uint8_t* left, int width, int height, uint8_t dc, uint32_t costs[7]);
+
+// Build the two-pixel Sobel lattice from upper-eight-bit luma with clamped frame edges
+void svt_aom_sobel_partition_build_c(SobelPartitionMap* map, const uint8_t* src, ptrdiff_t stride, int frame_width,
+                                    int frame_height, int x, int y, int size);
+RTCD_EXTERN void (*svt_aom_sobel_partition_build)(SobelPartitionMap* map, const uint8_t* src, ptrdiff_t stride,
+                                                 int frame_width, int frame_height, int x, int y, int size);
 
 int64_t svt_aom_sse_c(const uint8_t *a, int a_stride, const uint8_t *b, int b_stride, int width, int height);
 RTCD_EXTERN int64_t(*svt_aom_sse)(const uint8_t *a, int a_stride, const uint8_t *b, int b_stride, int width, int height);
@@ -1055,6 +1062,8 @@ double svt_ssim_4x4_hbd_neon(const uint16_t* s, uint32_t sp, const uint16_t* r, 
 #ifdef ARCH_AARCH64
 void svt_aom_intra_sample_grid_neon(const uint8_t* src, ptrdiff_t stride, uint8_t* dst, int width, int height,
     int step, int phase);
+void svt_aom_sobel_partition_build_neon(SobelPartitionMap* map, const uint8_t* src, ptrdiff_t stride, int frame_width,
+                                       int frame_height, int x, int y, int size);
 void svt_aom_intra_gradients_neon(const uint8_t* src, ptrdiff_t stride, int width, int height,
     IntraGradients* gradients);
 void svt_aom_intra_prune_gradients_neon(const uint8_t* src, ptrdiff_t stride, int width, int height,
