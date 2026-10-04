@@ -17,6 +17,8 @@
 #include "enc_handle.h"
 #include "enc_dec_tasks.h"
 #include "enc_dec_results.h"
+#include "ec_process.h"
+#include "enc_cdef.h"
 #include "coding_loop.h"
 #include "EbSvtAv1ErrorCodes.h"
 #include "utility.h"
@@ -122,6 +124,11 @@ EbErrorType svt_aom_enc_dec_context_ctor(EbThreadContext* thread_ctx, const EbEn
         enc_handle_ptr->enc_dec_results_resource_ptr, index);
     ed_ctx->enc_dec_feedback_fifo_ptr = svt_system_resource_get_producer_fifo(
         enc_handle_ptr->enc_dec_tasks_resource_ptr, tasks_index);
+
+    if (svt_aom_use_avif_row_fifos(scs)) {
+        ed_ctx->row_entropy_fifo_ptr = svt_system_resource_get_producer_fifo(enc_handle_ptr->rest_results_resource_ptr,
+                                                                             scs->rest_process_init_count + index);
+    }
 
     // Prediction Buffer
     ed_ctx->input_sample16bit_buffer = NULL;
@@ -3055,8 +3062,12 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
     SequenceControlSet*      scs           = pcs->scs;
     ModeDecisionContext*     md_ctx        = ed_ctx->md_ctx;
     PictureParentControlSet* ppcs          = pcs->ppcs;
-    md_ctx->encoder_bit_depth              = (uint8_t)scs->static_config.encoder_bit_depth;
-    md_ctx->corrupted_mv_check             = (pcs->ppcs->aligned_width >= (1 << (MV_IN_USE_BITS - 3))) ||
+    const bool               can_overlap   = ed_ctx->row_entropy_fifo_ptr && svt_aom_avif_ec_can_overlap(ppcs);
+    const bool               search_cdef   = can_overlap && scs->seq_header.cdef_level && ppcs->cdef_level &&
+        svt_aom_cdef_requires_search(&ppcs->cdef_search_ctrls);
+    const bool stream_ec       = can_overlap && !search_cdef;
+    md_ctx->encoder_bit_depth  = (uint8_t)scs->static_config.encoder_bit_depth;
+    md_ctx->corrupted_mv_check = (pcs->ppcs->aligned_width >= (1 << (MV_IN_USE_BITS - 3))) ||
         (pcs->ppcs->aligned_height >= (1 << (MV_IN_USE_BITS - 3)));
     ed_ctx->tile_group_index = enc_dec_tasks->tile_group_index;
     ed_ctx->coded_sb_count   = 0;
@@ -3488,6 +3499,18 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         }
                     }
 
+                    if (stream_ec && x_sb_index + 1 == tile_group_width_in_sb) {
+                        /* Publishing precedes dependency release: subsequent row
+                         * notifications cannot overtake this completed row. */
+                        EbObjectWrapper* row_wrapper;
+                        svt_get_empty_object(ed_ctx->row_entropy_fifo_ptr, &row_wrapper);
+                        RestResults* row       = row_wrapper->object_ptr;
+                        row->pcs_wrapper       = enc_dec_tasks->pcs_wrapper;
+                        row->tile_index        = 0;
+                        row->row_end           = y_sb_index + 1;
+                        row->cdef_syntax_ready = pcs->use_source_cdef;
+                        svt_post_full_object(row_wrapper);
+                    }
                     ed_ctx->coded_sb_count++;
                 }
                 x_sb_start_index = (x_sb_start_index > 0) ? x_sb_start_index - 1 : 0;
