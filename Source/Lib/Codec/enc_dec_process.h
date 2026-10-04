@@ -37,6 +37,7 @@ typedef struct EncDecContext {
     EbFifo*              enc_dec_output_fifo_ptr;
     EbFifo*              enc_dec_feedback_fifo_ptr;
     EbFifo*              row_entropy_fifo_ptr;
+    EbFifo*              row_cdef_fifo_ptr;
     EbFifo*              picture_demux_output_fifo_ptr; // to picture-manager
     ModeDecisionContext* md_ctx;
     const BlockGeom*     blk_geom;

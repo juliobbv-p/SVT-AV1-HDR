@@ -148,7 +148,7 @@ EbErrorType svt_aom_dlf_kernel_iter(void* context) {
             svt_av1_loop_restoration_save_boundary_lines(cm->frame_to_show, cm, 0);
         }
 
-        if (scs->seq_header.cdef_level && pcs->ppcs->cdef_level) {
+        if (scs->seq_header.cdef_level && pcs->ppcs->cdef_level && !pcs->row_based_cdef_search) {
             pcs->cdef_input_recon[0] = recon_pic->y_buffer;
             pcs->cdef_input_recon[1] = recon_pic->u_buffer;
             pcs->cdef_input_recon[2] = recon_pic->v_buffer;
@@ -160,13 +160,15 @@ EbErrorType svt_aom_dlf_kernel_iter(void* context) {
         }
     }
 
-    pcs->cdef_segments_column_count = scs->cdef_segment_column_count;
-    pcs->cdef_segments_row_count    = scs->cdef_segment_row_count;
-    pcs->cdef_segments_total_count  = (uint16_t)(pcs->cdef_segments_column_count * pcs->cdef_segments_row_count);
-    pcs->tot_seg_searched_cdef      = 0;
-    uint32_t segment_index;
-
-    for (segment_index = 0; segment_index < pcs->cdef_segments_total_count; ++segment_index) {
+    if (!pcs->row_based_cdef_search) {
+        pcs->cdef_segments_column_count = scs->cdef_segment_column_count;
+        pcs->cdef_segments_row_count    = scs->cdef_segment_row_count;
+        pcs->cdef_segments_total_count  = (uint16_t)(pcs->cdef_segments_column_count * pcs->cdef_segments_row_count);
+        pcs->tot_seg_searched_cdef      = 0;
+    }
+    // With row overlap, MD has already posted every segment except the last row
+    const uint32_t first_segment = pcs->row_based_cdef_search ? pcs->cdef_segments_total_count - 1 : 0;
+    for (uint32_t segment_index = first_segment; segment_index < pcs->cdef_segments_total_count; ++segment_index) {
         // Get Empty DLF Results to Cdef
         svt_get_empty_object(context_ptr->dlf_output_fifo_ptr, &dlf_results_wrapper);
         struct DlfResults* dlf_results = (struct DlfResults*)dlf_results_wrapper->object_ptr;

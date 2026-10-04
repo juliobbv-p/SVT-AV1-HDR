@@ -200,6 +200,7 @@ typedef struct PictureControlSet {
     uint64_t          avg_cnt_zeromv;
     SourceCdefContext source_cdef;
     bool              use_source_cdef;
+    bool              row_based_cdef_search;
     uint32_t          tot_seg_searched_cdef;
     EbHandle          cdef_search_mutex;
 
