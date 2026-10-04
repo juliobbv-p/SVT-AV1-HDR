@@ -370,10 +370,9 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
     CdefList*      dlist;
     uint8_t *      row_cdef, *prev_row_cdef, *curr_row_cdef;
     int32_t        cdef_count;
-    const uint32_t sb_size = scs->super_block_size;
-    // Reuse the dlist/count computed by the search (SB=64 and the frame was actually searched).
-    const bool use_dlist_cache = sb_size == 64 && !ppcs->cdef_search_ctrls.use_reference_cdef_fs &&
-        ppcs->cdef_search_ctrls.qp_strength_level < CDEF_QP_STRENGTH_YUV;
+    const uint32_t sb_size         = scs->super_block_size;
+    const bool     searched        = svt_aom_cdef_requires_search(&ppcs->cdef_search_ctrls);
+    const bool     use_dlist_cache = sb_size == 64 && searched;
     int32_t        mi_wide_l2[3];
     int32_t        mi_high_l2[3];
     int32_t        xdec[3];
@@ -489,8 +488,7 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
             const int32_t frame_bottom = (fbr == nvfb - 1);
             const int32_t frame_right  = (fbc == nhfb - 1);
 
-            int dirinit = !(ppcs->cdef_search_ctrls.use_reference_cdef_fs ||
-                            ppcs->cdef_search_ctrls.qp_strength_level == CDEF_QP_STRENGTH_YUV);
+            int dirinit = searched;
             // When SB 128 is used, the search for certain blocks is skipped, so dir/var info is not generated
             // In those cases, must generate info here
             if (sb_size == 128) {

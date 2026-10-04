@@ -31,6 +31,11 @@ uint64_t compute_cdef_dist_sad_mse_16bit(uint16_t* dst, int32_t dstride, uint16_
                                          int32_t cdef_count, int32_t coeff_shift);
 uint64_t compute_cdef_dist_sad_mse_8bit(const uint8_t* dst8, int32_t dstride, const uint8_t* src8,
                                         const CdefList* dlist, int32_t cdef_count);
+
+static INLINE bool svt_aom_cdef_requires_search(const CdefSearchControls* ctrls) {
+    return !ctrls->use_reference_cdef_fs && ctrls->qp_strength_level != CDEF_QP_STRENGTH_YUV;
+}
+
 #ifdef __cplusplus
 }
 #endif

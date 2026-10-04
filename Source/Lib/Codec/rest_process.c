@@ -487,9 +487,11 @@ EbErrorType svt_aom_rest_kernel_iter(void* context) {
                 const int        tile_idx = tile_row_idx * tile_cols + tile_col_idx;
                 EbObjectWrapper* rest_results_wrapper;
                 svt_get_empty_object(context_ptr->rest_output_fifo_ptr, &rest_results_wrapper);
-                RestResults* rest_results = (RestResults*)rest_results_wrapper->object_ptr;
-                rest_results->pcs_wrapper = cdef_results->pcs_wrapper;
-                rest_results->tile_index  = tile_idx;
+                RestResults* rest_results       = (RestResults*)rest_results_wrapper->object_ptr;
+                rest_results->pcs_wrapper       = cdef_results->pcs_wrapper;
+                rest_results->tile_index        = tile_idx;
+                rest_results->row_end           = 0;
+                rest_results->cdef_syntax_ready = false;
                 // Post Rest Results
                 svt_post_full_object(rest_results_wrapper);
             }
