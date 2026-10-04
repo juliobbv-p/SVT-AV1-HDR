@@ -17,6 +17,7 @@
 #include "cdef_process.h"
 #include "cdef_copy.h"
 #include "enc_dec_results.h"
+#include "ec_process.h"
 #include "svt_threads.h"
 #include "reference_object.h"
 #include "enc_cdef.h"
@@ -212,6 +213,7 @@ static void svt_av1_superres_upscale_frame(struct Av1Common* cm, PictureControlS
 typedef struct CdefContext {
     EbFifo* cdef_input_fifo_ptr;
     EbFifo* cdef_output_fifo_ptr;
+    EbFifo* syntax_entropy_fifo_ptr;
     // Hoisted per-thread CDEF search scratch (were large on-stack arrays).
     uint16_t* tmp_dst; // 1 << (MAX_SB_SIZE_LOG2 * 2)
 #if !CDEF_8BITS_PATH || CONFIG_ENABLE_HIGH_BIT_DEPTH
@@ -251,6 +253,12 @@ EbErrorType svt_aom_cdef_context_ctor(EbThreadContext* thread_ctx, const EbEncHa
                                                                            index);
 
     const SequenceControlSet* scs = enc_handle_ptr->scs_instance->scs;
+    if (svt_aom_use_avif_row_fifos(scs)) {
+        cdef_ctx->syntax_entropy_fifo_ptr = svt_system_resource_get_producer_fifo(
+            enc_handle_ptr->rest_results_resource_ptr,
+            scs->rest_process_init_count + scs->enc_dec_process_init_count + index);
+    }
+
     if (!svt_aom_cdef_search_possible(&scs->static_config)) {
         return EB_ErrorNone;
     }
@@ -321,6 +329,7 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
     const uint32_t x_b64_end_idx   = SEGMENT_END_IDX(x_seg_idx, b64_pic_width, pcs->cdef_segments_column_count);
     const uint32_t y_b64_start_idx = SEGMENT_START_IDX(y_seg_idx, b64_pic_height, pcs->cdef_segments_row_count);
     const uint32_t y_b64_end_idx   = SEGMENT_END_IDX(y_seg_idx, b64_pic_height, pcs->cdef_segments_row_count);
+    assert(y_b64_end_idx <= b64_pic_height);
 
     const int32_t       mi_rows                    = cm->mi_rows;
     const int32_t       mi_cols                    = cm->mi_cols;
@@ -769,58 +778,58 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
  * CDEF Kernel
  ******************************************************/
 EbErrorType svt_aom_cdef_kernel_iter(void* context) {
-    // Context & SCS & PCS
-    CdefContext*        context_ptr = (CdefContext*)context;
-    PictureControlSet*  pcs;
-    SequenceControlSet* scs;
-
-    //// Input
+    CdefContext*     context_ptr = (CdefContext*)context;
     EbObjectWrapper* dlf_results_wrapper;
-    DlfResults*      dlf_results;
-
-    //// Output
-    EbObjectWrapper* cdef_results_wrapper;
-
-    FrameHeader* frm_hdr;
-
-    // Get DLF Results
     EB_GET_FULL_OBJECT(context_ptr->cdef_input_fifo_ptr, &dlf_results_wrapper);
 
-    dlf_results                   = (DlfResults*)dlf_results_wrapper->object_ptr;
-    pcs                           = (PictureControlSet*)dlf_results->pcs_wrapper->object_ptr;
-    PictureParentControlSet* ppcs = pcs->ppcs;
-    scs                           = pcs->scs;
+    DlfResults*              dlf_results = dlf_results_wrapper->object_ptr;
+    PictureControlSet*       pcs         = dlf_results->pcs_wrapper->object_ptr;
+    PictureParentControlSet* ppcs        = pcs->ppcs;
+    SequenceControlSet*      scs         = pcs->scs;
+    Av1Common*               cm          = ppcs->av1_cm;
+    FrameHeader*             frm_hdr     = &ppcs->frm_hdr;
 
-    bool       is_16bit                   = SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline);
-    Av1Common* cm                         = pcs->ppcs->av1_cm;
-    frm_hdr                               = &pcs->ppcs->frm_hdr;
-    CdefSearchControls* cdef_search_ctrls = &pcs->ppcs->cdef_search_ctrls;
-    if (!cdef_search_ctrls->use_reference_cdef_fs && cdef_search_ctrls->qp_strength_level != CDEF_QP_STRENGTH_YUV) {
-        if (scs->seq_header.cdef_level && pcs->ppcs->cdef_level) {
-            cdef_seg_search(context_ptr, pcs, scs, dlf_results->segment_index);
-        }
+    const bool is_16bit     = SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline);
+    const bool cdef_enabled = scs->seq_header.cdef_level && ppcs->cdef_level;
+    const bool search_cdef  = cdef_enabled && svt_aom_cdef_requires_search(&ppcs->cdef_search_ctrls);
+    if (search_cdef) {
+        cdef_seg_search(context_ptr, pcs, scs, dlf_results->segment_index);
     }
-    //all seg based search is done. update total processed segments. if all done, finish the search and perfrom application.
+
     svt_block_on_mutex(pcs->cdef_search_mutex);
 
     pcs->tot_seg_searched_cdef++;
     if (pcs->tot_seg_searched_cdef == pcs->cdef_segments_total_count) {
         pcs->cdef_dist_dev = -1;
-        if (scs->seq_header.cdef_level && pcs->ppcs->cdef_level) {
+        if (cdef_enabled) {
             finish_cdef_search(pcs);
-            if (ppcs->enable_restoration || pcs->ppcs->is_ref || scs->static_config.recon_enabled ||
-                scs->static_config.stat_report) {
-                // Do application iff there are non-zero filters
-                if (frm_hdr->cdef_params.cdef_y_strength[0] != 0 || frm_hdr->cdef_params.cdef_uv_strength[0] != 0 ||
-                    pcs->ppcs->nb_cdef_strengths != 1) {
-                    svt_av1_cdef_frame(scs, pcs);
-                }
-            }
         } else {
             frm_hdr->cdef_params.cdef_bits           = 0;
             frm_hdr->cdef_params.cdef_y_strength[0]  = 0;
-            pcs->ppcs->nb_cdef_strengths             = 1;
+            ppcs->nb_cdef_strengths                  = 1;
             frm_hdr->cdef_params.cdef_uv_strength[0] = 0;
+        }
+
+        if (search_cdef && context_ptr->syntax_entropy_fifo_ptr && svt_aom_avif_ec_can_overlap(ppcs)) {
+            /* Finalized syntax can be coded while CDEF is applied. The
+             * ordinary REST completion still owns output and lifetimes. */
+            EbObjectWrapper* syntax_wrapper;
+            svt_get_empty_object(context_ptr->syntax_entropy_fifo_ptr, &syntax_wrapper);
+            RestResults* syntax       = syntax_wrapper->object_ptr;
+            syntax->pcs_wrapper       = dlf_results->pcs_wrapper;
+            syntax->tile_index        = 0;
+            syntax->row_end           = (ppcs->aligned_height + scs->sb_size - 1) / scs->sb_size;
+            syntax->cdef_syntax_ready = true;
+            svt_post_full_object(syntax_wrapper);
+        }
+
+        if (ppcs->enable_restoration || pcs->ppcs->is_ref || scs->static_config.recon_enabled ||
+            scs->static_config.stat_report) {
+            // Do application iff there are non-zero filters
+            if (frm_hdr->cdef_params.cdef_y_strength[0] != 0 || frm_hdr->cdef_params.cdef_uv_strength[0] != 0 ||
+                pcs->ppcs->nb_cdef_strengths != 1) {
+                svt_av1_cdef_frame(scs, pcs);
+            }
         }
 
         if (pcs->ppcs->nb_cdef_strengths == 1 && frm_hdr->cdef_params.cdef_y_strength[0] == 0 &&
@@ -880,14 +889,12 @@ EbErrorType svt_aom_cdef_kernel_iter(void* context) {
         pcs->rest_extend_flag[1]                         = false;
         pcs->rest_extend_flag[2]                         = false;
 
-        uint32_t segment_index;
-        for (segment_index = 0; segment_index < pcs->rest_segments_total_count; ++segment_index) {
-            // Get Empty Cdef Results to Rest
+        for (uint32_t segment_index = 0; segment_index < pcs->rest_segments_total_count; ++segment_index) {
+            EbObjectWrapper* cdef_results_wrapper;
             svt_get_empty_object(context_ptr->cdef_output_fifo_ptr, &cdef_results_wrapper);
-            CdefResults* cdef_results   = (struct CdefResults*)cdef_results_wrapper->object_ptr;
+            CdefResults* cdef_results   = cdef_results_wrapper->object_ptr;
             cdef_results->pcs_wrapper   = dlf_results->pcs_wrapper;
             cdef_results->segment_index = segment_index;
-            // Post Cdef Results
             svt_post_full_object(cdef_results_wrapper);
         }
     }

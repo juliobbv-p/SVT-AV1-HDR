@@ -1921,7 +1921,7 @@ EB_API EbErrorType svt_av1_enc_init(EbComponentType* svt_enc_component) {
         EB_NEW(enc_handle_ptr->dlf_results_resource_ptr,
                svt_system_resource_ctor,
                scs->dlf_fifo_init_count,
-               scs->dlf_process_init_count,
+               scs->dlf_process_init_count + (avif_row_fifos ? scs->enc_dec_process_init_count : 0),
                scs->cdef_process_init_count,
                dlf_results_creator,
                &delf_result_init_data,
@@ -1947,7 +1947,8 @@ EB_API EbErrorType svt_av1_enc_init(EbComponentType* svt_enc_component) {
         EB_NEW(enc_handle_ptr->rest_results_resource_ptr,
                svt_system_resource_ctor,
                scs->rest_fifo_init_count,
-               scs->rest_process_init_count + (avif_row_fifos ? scs->enc_dec_process_init_count : 0),
+               scs->rest_process_init_count +
+                   (avif_row_fifos ? scs->enc_dec_process_init_count + scs->cdef_process_init_count : 0),
                scs->entropy_coding_process_init_count,
                rest_results_creator,
                &rest_result_init_data,

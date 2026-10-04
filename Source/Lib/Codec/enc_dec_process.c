@@ -128,6 +128,8 @@ EbErrorType svt_aom_enc_dec_context_ctor(EbThreadContext* thread_ctx, const EbEn
     if (svt_aom_use_avif_row_fifos(scs)) {
         ed_ctx->row_entropy_fifo_ptr = svt_system_resource_get_producer_fifo(enc_handle_ptr->rest_results_resource_ptr,
                                                                              scs->rest_process_init_count + index);
+        ed_ctx->row_cdef_fifo_ptr    = svt_system_resource_get_producer_fifo(enc_handle_ptr->dlf_results_resource_ptr,
+                                                                          scs->dlf_process_init_count + index);
     }
 
     // Prediction Buffer
@@ -3065,7 +3067,10 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
     const bool               can_overlap   = ed_ctx->row_entropy_fifo_ptr && svt_aom_avif_ec_can_overlap(ppcs);
     const bool               search_cdef   = can_overlap && scs->seq_header.cdef_level && ppcs->cdef_level &&
         svt_aom_cdef_requires_search(&ppcs->cdef_search_ctrls);
-    const bool stream_ec       = can_overlap && !search_cdef;
+    const bool stream_ec   = can_overlap && !search_cdef;
+    const bool stream_cdef = search_cdef && ed_ctx->row_cdef_fifo_ptr && scs->sb_size == 64 &&
+        !SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline) &&
+        (!ppcs->dlf_ctrls.enabled || ppcs->dlf_ctrls.sb_based_dlf);
     md_ctx->encoder_bit_depth  = (uint8_t)scs->static_config.encoder_bit_depth;
     md_ctx->corrupted_mv_check = (pcs->ppcs->aligned_width >= (1 << (MV_IN_USE_BITS - 3))) ||
         (pcs->ppcs->aligned_height >= (1 << (MV_IN_USE_BITS - 3)));
@@ -3467,6 +3472,22 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         }
                     }
 
+                    if (sb_index == 0) {
+                        pcs->row_based_cdef_search = stream_cdef;
+                        if (stream_cdef) {
+                            pcs->cdef_segments_column_count = 1;
+                            pcs->cdef_segments_row_count    = DIVIDE_AND_CEIL(ppcs->aligned_height, scs->sb_size);
+                            pcs->cdef_segments_total_count  = pcs->cdef_segments_row_count;
+                            pcs->tot_seg_searched_cdef      = 0;
+                            EbPictureBufferDesc* recon;
+                            svt_aom_get_recon_pic(pcs, &recon, false);
+                            for (int plane = 0; plane < 3; ++plane) {
+                                pcs->cdef_input_recon[plane]  = recon->buffer[plane];
+                                pcs->cdef_input_source[plane] = ppcs->enhanced_pic->buffer[plane];
+                            }
+                        }
+                    }
+
                     // When DLF filters are derived without a frame-level search, we can apply the filters here
                     // to take advantage of the MD multi-threading.
                     // TODO: Add segments to DLF so this can be moved to that process (where is belongs) without
@@ -3499,6 +3520,15 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         }
                     }
 
+                    // The completed row fixes the bottom border of the preceding CDEF segment
+                    if (stream_cdef && y_sb_index && x_sb_index + 1 == tile_group_width_in_sb) {
+                        EbObjectWrapper* row_wrapper;
+                        svt_get_empty_object(ed_ctx->row_cdef_fifo_ptr, &row_wrapper);
+                        DlfResults* row    = row_wrapper->object_ptr;
+                        row->pcs_wrapper   = enc_dec_tasks->pcs_wrapper;
+                        row->segment_index = y_sb_index - 1;
+                        svt_post_full_object(row_wrapper);
+                    }
                     if (stream_ec && x_sb_index + 1 == tile_group_width_in_sb) {
                         /* Publishing precedes dependency release: subsequent row
                          * notifications cannot overtake this completed row. */
