@@ -29,6 +29,7 @@
 #include "resize.h"
 #include "inv_transforms.h"
 #include "enc_mode_config.h"
+#include "perceptual_cdef/perceptual_cdef.h"
 #include "global_me.h"
 #include "aom_dsp_rtcd.h"
 #define MAX_OFFSET_WIDTH 64
@@ -1163,6 +1164,12 @@ EbErrorType svt_aom_mode_decision_configuration_kernel_iter(void* context) {
             ? 0
             : pcs->pic_bypass_encdec;
     }
+    pcs->use_source_cdef = svt_aom_use_source_cdef(&scs->static_config) && scs->seq_header.cdef_level &&
+        !frm_hdr->allow_intrabc && !frm_hdr->coded_lossless && pcs->ppcs->cdef_level && cdef_ctrls->enabled;
+    if (pcs->use_source_cdef) {
+        svt_aom_source_cdef_frame_init(pcs);
+    }
+
     // Post the results to the MD processes
     uint16_t tg_count = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows;
     for (uint16_t tile_group_idx = 0; tile_group_idx < tg_count; tile_group_idx++) {

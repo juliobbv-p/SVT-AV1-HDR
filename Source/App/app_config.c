@@ -1157,7 +1157,7 @@ ConfigDescription config_entry_psychovisual[] = {
     {CDEF_SCALING_TOKEN,
      "Controls scaling of the CDEF strength computation, default is 15 (1x scaling) [1: minimum, 8: ~0.5x, 30: 2x]"},
     // Alt CDEF
-    {ALT_CDEF_TOKEN, "Enable alternative CDEF biases. Default is 0 [0-3]."},
+    {ALT_CDEF_TOKEN, "Select alternative CDEF mode [-1: automatic, 0-4, 4: perceptual CDEF]"},
     // Termination
     {NULL, NULL}};
 

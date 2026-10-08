@@ -25,6 +25,7 @@
 #include "sequence_control_set.h"
 #include "utility.h"
 #include "pcs.h"
+#include "perceptual_cdef/perceptual_cdef.h"
 #include "resize.h"
 #include "super_res.h"
 
@@ -249,7 +250,10 @@ EbErrorType svt_aom_cdef_context_ctor(EbThreadContext* thread_ctx, const EbEncHa
     cdef_ctx->cdef_output_fifo_ptr = svt_system_resource_get_producer_fifo(enc_handle_ptr->cdef_results_resource_ptr,
                                                                            index);
 
-    // Hoisted per-thread CDEF search scratch (previously large on-stack arrays).
+    const SequenceControlSet* scs = enc_handle_ptr->scs_instance->scs;
+    if (!svt_aom_cdef_search_possible(&scs->static_config)) {
+        return EB_ErrorNone;
+    }
     EB_MALLOC_ALIGNED_ARRAY(cdef_ctx->tmp_dst, 1 << (MAX_SB_SIZE_LOG2 * 2));
 #if !CDEF_8BITS_PATH || CONFIG_ENABLE_HIGH_BIT_DEPTH
     EB_MALLOC_ALIGNED_ARRAY(cdef_ctx->inbuf, CDEF_INBUF_SIZE);
@@ -338,7 +342,7 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
     const int32_t       nhfb        = (mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
     const uint8_t       base_qindex = frm_hdr->quantization_params.base_q_idx;
     const int32_t       damping     = 3 + (base_qindex >> 6);
-    const bool          alt_cdef    = scs->static_config.alt_cdef != 0;
+    const bool          alt_cdef    = scs->static_config.alt_cdef && scs->static_config.alt_cdef < ALT_CDEF_SOURCE_ONLY;
 
     // Set the cost of ineligible chroma strengths above the maximum distortion of both planes in a 128x128 block
     const uint64_t disabled_chroma_cost = alt_cdef ? UINT32_MAX : default_mse_uv * 64;

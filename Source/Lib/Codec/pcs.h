@@ -13,6 +13,7 @@
 #define EbPictureControlSet_h
 
 #include "EbSvtAv1Enc.h"
+#include "perceptual_cdef/source_cdef.h"
 #include "definitions.h"
 #include "sys_resource_manager.h"
 #include "pic_buffer_desc.h"
@@ -197,6 +198,8 @@ typedef struct PictureControlSet {
     uint64_t          skip_coded_area;
     uint64_t          hp_coded_area;
     uint64_t          avg_cnt_zeromv;
+    SourceCdefContext source_cdef;
+    bool              use_source_cdef;
     uint32_t          tot_seg_searched_cdef;
     EbHandle          cdef_search_mutex;
 
@@ -810,6 +813,7 @@ typedef struct PictureParentControlSet {
     int8_t    transition_present; // -1: not computed
     bool      end_of_sequence_flag;
     uint8_t   picture_qp;
+    uint8_t   base_q_idx_before_aq;
     uint32_t  tot_qindex;
     uint32_t  valid_qindex_area;
     uint8_t   avg_qp;

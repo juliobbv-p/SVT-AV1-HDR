@@ -658,6 +658,7 @@ void svt_av1_rc_init_sb_qindex(PictureControlSet* pcs, SequenceControlSet* scs) 
     PictureParentControlSet* ppcs    = pcs->ppcs;
     FrameHeader*             frm_hdr = &ppcs->frm_hdr;
 
+    ppcs->base_q_idx_before_aq              = frm_hdr->quantization_params.base_q_idx;
     frm_hdr->delta_q_params.delta_q_present = 0;
 
     if (frm_hdr->quantization_params.base_q_idx == 0) {

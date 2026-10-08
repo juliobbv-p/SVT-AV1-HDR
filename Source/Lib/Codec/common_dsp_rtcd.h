@@ -16,6 +16,7 @@
 #define COMMON_DSP_RTCD_H_
 
 #include "definitions.h"
+#include "perceptual_cdef/analysis.h"
 
 #ifdef RTCD_C
 #define RTCD_EXTERN                //CHKN RTCD call in effect. declare the function pointers in  encHandle.
@@ -3310,6 +3311,13 @@ void svt_aom_highbd_hadamard_8x8_avx2(const int16_t *src_diff, ptrdiff_t src_str
 void svt_aom_highbd_hadamard_8x8_sse4_1(const int16_t *src_diff, ptrdiff_t src_stride, int32_t *coeff);
 #endif
 #endif
+
+int svt_aom_source_cdef_cell_c(const uint8_t*, ptrdiff_t, SourceCdefCell*);
+int svt_aom_source_cdef_cell_neon(const uint8_t*, ptrdiff_t, SourceCdefCell*);
+RTCD_EXTERN int (*svt_aom_source_cdef_cell)(const uint8_t*, ptrdiff_t, SourceCdefCell*);
+void svt_aom_source_cdef_accumulate_luma_c(const uint8_t*, int, int, int, SourceCdefRegion*);
+void svt_aom_source_cdef_accumulate_luma_neon(const uint8_t*, int, int, int, SourceCdefRegion*);
+RTCD_EXTERN void (*svt_aom_source_cdef_accumulate_luma)(const uint8_t*, int, int, int, SourceCdefRegion*);
 
 #if defined(SVT_COMMON_DSP_RTCD_DEVIRT_H) && CONFIG_ARM_NEON_IS_GUARANTEED && !defined(RTCD_C)
 #include SVT_STRINGIFY(SVT_COMMON_DSP_RTCD_DEVIRT_H)

@@ -20,6 +20,7 @@
 #include "svt_log.h"
 #include "rd_cost.h"
 #include "rc_process.h"
+#include "perceptual_cdef/perceptual_cdef.h"
 
 static INLINE uint64_t mse_8xn_16bit_c(const uint16_t* src, const uint16_t* dst, const int32_t dstride,
                                        const int32_t height, uint8_t subsampling_factor) {
@@ -941,6 +942,9 @@ static INLINE void propagate_cdef_strength(PictureControlSet* pcs, int32_t sb_in
 #define CDEF_DAMPING_FROM_QP(base_q_idx) (3 + ((base_q_idx) >> 6))
 
 void finish_cdef_search(PictureControlSet* pcs) {
+    if (pcs->use_source_cdef) {
+        return;
+    }
     PictureParentControlSet* ppcs    = pcs->ppcs;
     FrameHeader*             frm_hdr = &ppcs->frm_hdr;
     Av1Common*               cm      = ppcs->av1_cm;
@@ -1088,9 +1092,10 @@ void finish_cdef_search(PictureControlSet* pcs) {
     uint64_t zero_cost = RDCOST(lambda, av1_cost_literal(CDEF_STRENGTH_BITS * 2), zero_dist << 4);
 
     // Use the signalling bias to choose the number of strengths
-    const int min_index_bits   = pcs->scs->static_config.alt_cdef ? (ppcs->is_ref ? 3 : 1) : 0;
-    uint64_t  best_cost        = UINT64_MAX;
-    uint64_t  selected_rd_cost = zero_cost;
+    const uint8_t alt_cdef         = pcs->scs->static_config.alt_cdef;
+    const int     min_index_bits   = alt_cdef && alt_cdef < ALT_CDEF_SOURCE_ONLY ? (ppcs->is_ref ? 3 : 1) : 0;
+    uint64_t      best_cost        = UINT64_MAX;
+    uint64_t      selected_rd_cost = zero_cost;
     for (i = 0; i <= 3; i++) {
         int32_t best_lev0[CDEF_MAX_STRENGTHS] = {0};
         int32_t best_lev1[CDEF_MAX_STRENGTHS] = {0};

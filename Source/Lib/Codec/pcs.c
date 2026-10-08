@@ -14,6 +14,7 @@
 
 #include "definitions.h"
 #include "pcs.h"
+#include "perceptual_cdef/perceptual_cdef.h"
 #include "sequence_control_set.h"
 #include "pic_buffer_desc.h"
 #include "utility.h"
@@ -1030,14 +1031,16 @@ static EbErrorType picture_control_set_ctor(PictureControlSet* object_ptr, EbPtr
 
     EB_CREATE_MUTEX(object_ptr->cdef_search_mutex);
 
-    EB_MALLOC_ARRAY(object_ptr->mse_seg[0], object_ptr->b64_total_count);
-    EB_MALLOC_ARRAY(object_ptr->mse_seg[1], object_ptr->b64_total_count);
-    EB_MALLOC_ARRAY(object_ptr->skip_cdef_seg, object_ptr->b64_total_count);
     EB_MALLOC_ARRAY(object_ptr->cdef_dir_data, object_ptr->b64_total_count);
-    EB_MALLOC_ARRAY(object_ptr->cdef_fb_list, object_ptr->b64_total_count);
-    EB_MALLOC_ARRAY(object_ptr->cdef_sb_index, object_ptr->b64_total_count);
-    EB_MALLOC_ARRAY(object_ptr->cdef_mse_ptr[0], object_ptr->b64_total_count);
-    EB_MALLOC_ARRAY(object_ptr->cdef_mse_ptr[1], object_ptr->b64_total_count);
+    if (svt_aom_cdef_search_possible(&init_data_ptr->static_config)) {
+        EB_MALLOC_ARRAY(object_ptr->mse_seg[0], object_ptr->b64_total_count);
+        EB_MALLOC_ARRAY(object_ptr->mse_seg[1], object_ptr->b64_total_count);
+        EB_MALLOC_ARRAY(object_ptr->skip_cdef_seg, object_ptr->b64_total_count);
+        EB_MALLOC_ARRAY(object_ptr->cdef_fb_list, object_ptr->b64_total_count);
+        EB_MALLOC_ARRAY(object_ptr->cdef_sb_index, object_ptr->b64_total_count);
+        EB_MALLOC_ARRAY(object_ptr->cdef_mse_ptr[0], object_ptr->b64_total_count);
+        EB_MALLOC_ARRAY(object_ptr->cdef_mse_ptr[1], object_ptr->b64_total_count);
+    }
     EB_CREATE_MUTEX(object_ptr->rest_search_mutex);
 
     //the granularity is 4x4
@@ -1271,7 +1274,8 @@ static EbErrorType picture_parent_control_set_ctor(PictureParentControlSet* obje
 
     if (init_data_ptr->calculate_variance) {
         uint8_t block_count;
-        if (init_data_ptr->allintra || init_data_ptr->aq_mode == 1 || init_data_ptr->variance_octile) {
+        if (init_data_ptr->allintra || init_data_ptr->aq_mode == 1 || init_data_ptr->variance_octile ||
+            svt_aom_use_source_cdef(&init_data_ptr->static_config)) {
             block_count = 85;
         } else {
             block_count = 1;
