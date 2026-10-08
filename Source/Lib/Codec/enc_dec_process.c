@@ -3441,6 +3441,9 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         pcs->sb_final_blk_arr_used += sb_ptr->final_blk_cnt;
                     }
                     svt_aom_update_intrabc_reference(pcs, sb_origin_x, sb_origin_y);
+                    if (pcs->use_source_cdef) {
+                        svt_aom_source_cdef_sb(pcs, sb_origin_x, sb_origin_y);
+                    }
                     // free MD palette info buffer
                     if (pcs->ppcs->palette_level) {
                         for (uint16_t i = 0; i < md_ctx->md_blk_count; ++i) {
@@ -3526,6 +3529,10 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                 pcs->sb_final_blk_arr_used  = 0;
                 // re-init mode decision configuration for qp update for re-encode frame
                 mdc_init_qp_update(pcs);
+                if (pcs->use_source_cdef) {
+                    ppcs->base_q_idx_before_aq = ppcs->frm_hdr.quantization_params.base_q_idx;
+                    svt_aom_source_cdef_frame_init(pcs);
+                }
                 // init segment for re-encode frame
                 svt_aom_init_enc_dec_segement(pcs->ppcs);
                 EbObjectWrapper* enc_dec_re_encode_tasks_wrapper;

@@ -1,4 +1,5 @@
 #include "enc_mode_config.h"
+#include "perceptual_cdef/perceptual_cdef.h"
 #include <stdlib.h>
 
 #include "rd_cost.h"
@@ -963,12 +964,18 @@ static void set_alt_cdef_search_controls(CdefSearchControls* cdef_ctrls, uint8_t
     }
 }
 
-static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_search_level) {
+static uint8_t set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_search_level) {
     CdefSearchControls* cdef_ctrls = &pcs->cdef_search_ctrls;
     const uint8_t       alt_cdef   = pcs->scs->static_config.alt_cdef;
-    if (cdef_search_level && alt_cdef) {
+    if (svt_aom_use_source_cdef(&pcs->scs->static_config) && pcs->scs->seq_header.cdef_level &&
+        !pcs->frm_hdr.allow_intrabc) {
+        // Reuse the no-search path for the precomputed Y/UV strengths
+        *cdef_ctrls = (CdefSearchControls){.enabled = 1, .qp_strength_level = CDEF_QP_STRENGTH_YUV};
+        return 10;
+    }
+    if (cdef_search_level && alt_cdef && alt_cdef < ALT_CDEF_SOURCE_ONLY) {
         set_alt_cdef_search_controls(cdef_ctrls, alt_cdef);
-        return;
+        return cdef_search_level;
     }
 
     const bool is_base              = frame_is_boosted(pcs);
@@ -1276,6 +1283,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
             cdef_ctrls->default_second_pass_fs_uv[fs_idx] = -1;
         }
     }
+    return cdef_search_level;
 }
 
 static void set_cdef_recon_controls(PictureParentControlSet* pcs, uint8_t cdef_recon_level) {
@@ -2241,8 +2249,7 @@ void svt_aom_sig_deriv_multi_processes_default(SequenceControlSet* scs, PictureP
     } else {
         cdef_search_level = 7;
     }
-    set_cdef_search_controls(pcs, cdef_search_level);
-    pcs->cdef_level = cdef_search_level;
+    pcs->cdef_level = set_cdef_search_controls(pcs, cdef_search_level);
 
     uint8_t cdef_recon_level = 0;
     if (fast_decode == 0 || input_resolution <= INPUT_SIZE_360p_RANGE) {
@@ -2461,8 +2468,7 @@ void svt_aom_sig_deriv_multi_processes_rtc(SequenceControlSet* scs, PictureParen
         }
     }
 
-    set_cdef_search_controls(pcs, cdef_search_level);
-    pcs->cdef_level = cdef_search_level;
+    pcs->cdef_level = set_cdef_search_controls(pcs, cdef_search_level);
 
     uint8_t cdef_recon_level = 0;
     set_cdef_recon_controls(pcs, cdef_recon_level);
@@ -2607,8 +2613,7 @@ void svt_aom_sig_deriv_multi_processes_allintra(SequenceControlSet* scs, Picture
             }
         }
     }
-    set_cdef_search_controls(pcs, cdef_search_level);
-    pcs->cdef_level = cdef_search_level;
+    pcs->cdef_level = set_cdef_search_controls(pcs, cdef_search_level);
 
     uint8_t cdef_recon_level = 0;
     if ((fast_decode == 0 || input_resolution <= INPUT_SIZE_360p_RANGE)) {

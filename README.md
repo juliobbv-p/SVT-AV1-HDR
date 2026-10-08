@@ -80,6 +80,10 @@ Apply noise to chroma planes based on the luma plane. When enabled, chroma noise
 
 Set grain size for generated noise table, default is -1 (auto, based on input resolution).
 
+- `--enable-alt-cdef 4`
+
+Predicts the frame's CDEF strength palette, damping and regional strength indices from source analysis and frame quantizer. Tune IQ uses it by default.
+
 ### From SVT-AV1-Essential
 
 - `--enable-alt-cdef` *0 to 3*

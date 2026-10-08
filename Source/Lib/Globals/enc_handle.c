@@ -61,6 +61,7 @@
 
 #include "pack_unpack_c.h"
 #include "enc_mode_config.h"
+#include "perceptual_cdef/perceptual_cdef.h"
 #include "hash.h"
 
 #ifdef ARCH_X86_64
@@ -4437,7 +4438,8 @@ static void set_param_based_on_input(SequenceControlSet* scs) {
     // set to 1 if multipass and less than 200 frames in resourcecordination
     scs->is_short_clip = scs->static_config.gop_constraint_rc ? 1 : 0;
     if (allintra || scs->static_config.aq_mode == 1 || scs->static_config.scene_change_detection == 1 ||
-        scs->vq_ctrls.sharpness_ctrls.tf == 1 || scs->static_config.enable_variance_boost || scs->static_config.rtc) {
+        scs->vq_ctrls.sharpness_ctrls.tf == 1 || scs->static_config.enable_variance_boost || scs->static_config.rtc ||
+        svt_aom_use_source_cdef(&scs->static_config)) {
         scs->calculate_variance = 1;
     } else {
         scs->calculate_variance = 0;
@@ -5063,8 +5065,10 @@ static void copy_api_from_app(SequenceControlSet* scs, EbSvtAv1EncConfiguration*
     // Noise adaptive filtering
     scs->static_config.noise_adaptive_filtering = config_struct->noise_adaptive_filtering;
 
-    // Alternative CDEF biases
-    scs->static_config.alt_cdef = config_struct->alt_cdef;
+    // Resolve the default after tune selection
+    scs->static_config.alt_cdef = config_struct->alt_cdef == DEFAULT
+        ? (scs->static_config.tune == TUNE_IQ ? ALT_CDEF_SOURCE_ONLY : 0)
+        : config_struct->alt_cdef;
 
     // CDEF scaling
     scs->static_config.cdef_scaling = config_struct->cdef_scaling;

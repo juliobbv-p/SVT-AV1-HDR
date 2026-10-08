@@ -214,6 +214,10 @@ set(all_files
         noise_generation.c
         noise_generation.h
         pic_analysis_process.c
+        perceptual_cdef/analysis.c
+        perceptual_cdef/source_cdef.c
+        perceptual_cdef/palette.c
+        perceptual_cdef/strength.c
         pic_analysis_process.h
         pic_analysis_results.c
         pic_analysis_results.h

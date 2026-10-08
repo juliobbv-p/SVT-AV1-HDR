@@ -21,6 +21,7 @@
 #include "EbVersion.h"
 #include "definitions.h"
 #include "EbSvtAv1Enc.h"
+#include "perceptual_cdef/perceptual_cdef.h"
 #include "EbSvtAv1Metadata.h"
 #include "enc_settings.h"
 #include "entropy_coding.h"
@@ -1079,8 +1080,8 @@ EbErrorType svt_av1_verify_settings(SequenceControlSet* scs) {
         return_error = EB_ErrorBadParameter;
     }
 
-    if (config->alt_cdef > 3) {
-        SVT_ERROR("enable-alt-cdef must be between 0 and 3\n");
+    if (config->alt_cdef < DEFAULT || config->alt_cdef > ALT_CDEF_SOURCE_ONLY) {
+        SVT_ERROR("enable-alt-cdef must be -1 (automatic) or between 0 and %d\n", ALT_CDEF_SOURCE_ONLY);
         return_error = EB_ErrorBadParameter;
     }
 
@@ -1277,7 +1278,7 @@ EbErrorType svt_av1_set_default_params(EbSvtAv1EncConfiguration* config_ptr) {
     config_ptr->enable_qmpsnr            = -1;
     config_ptr->noise_adaptive_filtering = 2;
     config_ptr->cdef_scaling             = 15;
-    config_ptr->alt_cdef                 = 0;
+    config_ptr->alt_cdef                 = DEFAULT;
     return return_error;
 }
 
@@ -2579,7 +2580,6 @@ EB_API EbErrorType svt_av1_enc_parse_parameter(EbSvtAv1EncConfiguration* config_
         {"complex-hvs", &config_struct->complex_hvs},
         {"noise-adaptive-filtering", &config_struct->noise_adaptive_filtering},
         {"cdef-scaling", &config_struct->cdef_scaling},
-        {"enable-alt-cdef", &config_struct->alt_cdef},
     };
 
     const size_t uint8_opts_size = sizeof(uint8_opts) / sizeof(uint8_opts[0]);
@@ -2676,6 +2676,7 @@ EB_API EbErrorType svt_av1_enc_parse_parameter(EbSvtAv1EncConfiguration* config_
         {"startup-qp-offset", &config_struct->startup_qp_offset},
         {"noise-size", &config_struct->noise_size},
         {"enable-qmpsnr", &config_struct->enable_qmpsnr},
+        {"enable-alt-cdef", &config_struct->alt_cdef},
     };
 
     const size_t int8_opts_size = sizeof(int8_opts) / sizeof(int8_opts[0]);

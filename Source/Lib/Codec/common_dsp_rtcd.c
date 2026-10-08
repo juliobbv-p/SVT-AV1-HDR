@@ -502,6 +502,14 @@ void svt_aom_setup_common_rtcd_internal(EbCpuFlags flags) {
     //to use C: flags=0
 #endif
 
+#ifdef ARCH_AARCH64
+    SET_NEON(svt_aom_source_cdef_cell, svt_aom_source_cdef_cell_c, svt_aom_source_cdef_cell_neon);
+    SET_NEON(svt_aom_source_cdef_accumulate_luma, svt_aom_source_cdef_accumulate_luma_c, svt_aom_source_cdef_accumulate_luma_neon);
+#else
+    SET_ONLY_C(svt_aom_source_cdef_cell, svt_aom_source_cdef_cell_c);
+    SET_ONLY_C(svt_aom_source_cdef_accumulate_luma, svt_aom_source_cdef_accumulate_luma_c);
+#endif
+
 #ifdef ARCH_X86_64
     SET_SSE41_AVX2(svt_aom_blend_a64_mask, svt_aom_blend_a64_mask_c, svt_aom_blend_a64_mask_sse4_1, svt_aom_blend_a64_mask_avx2);
     SET_SSE41_AVX2(svt_aom_blend_a64_hmask, svt_aom_blend_a64_hmask_c, svt_aom_blend_a64_hmask_sse4_1, svt_av1_blend_a64_hmask_avx2);
