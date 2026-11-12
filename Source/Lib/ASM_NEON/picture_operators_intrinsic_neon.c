@@ -175,14 +175,24 @@ static inline void full_distortion_hbd_neon(const int32_t* coeff, const int32_t*
                                             uint32_t width, uint32_t height, uint64_t* distortion) {
     int64x2_t p0 = vdupq_n_s64(0), p1 = vdupq_n_s64(0);
     int64x2_t r0 = vdupq_n_s64(0), r1 = vdupq_n_s64(0);
+    // a second set of chains for every other vector
+    int64x2_t p2 = vdupq_n_s64(0), p3 = vdupq_n_s64(0);
+    int64x2_t r2 = vdupq_n_s64(0), r3 = vdupq_n_s64(0);
     for (uint32_t y = 0; y < height; ++y) {
-        for (uint32_t x = 0; x < width; x += 4) {
+        uint32_t x = 0;
+        for (; x + 8 <= width; x += 8) {
+            full_dist_sqacc_hbd_neon(coeff + x, recon_coeff + x, &p0, &p1, &r0, &r1);
+            full_dist_sqacc_hbd_neon(coeff + x + 4, recon_coeff + x + 4, &p2, &p3, &r2, &r3);
+        }
+        if (x < width) {
             full_dist_sqacc_hbd_neon(coeff + x, recon_coeff + x, &p0, &p1, &r0, &r1);
         }
         coeff += stride;
         recon_coeff += stride;
     }
-    vst1q_s64((int64_t*)distortion, vpaddq_s64(vaddq_s64(r0, r1), vaddq_s64(p0, p1)));
+    p0 = vaddq_s64(vaddq_s64(p0, p1), vaddq_s64(p2, p3));
+    r0 = vaddq_s64(vaddq_s64(r0, r1), vaddq_s64(r2, r3));
+    vst1q_s64((int64_t*)distortion, vpaddq_s64(r0, p0));
 }
 
 void svt_full_distortion_kernel32_bits_neon(int32_t* coeff, int32_t* recon_coeff, uint32_t stride, uint32_t area_width,
