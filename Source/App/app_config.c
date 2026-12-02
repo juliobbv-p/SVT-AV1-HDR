@@ -234,6 +234,7 @@
 #define ENABLE_QMPSNR_TOKEN "--enable-qmpsnr"
 #define NOISE_ADAPTIVE_FILTERING_TOKEN "--noise-adaptive-filtering"
 #define CDEF_SCALING_TOKEN "--cdef-scaling"
+#define ALT_CDEF_TOKEN "--enable-alt-cdef"
 
 static EbErrorType validate_error(EbErrorType err, const char* token, const char* value) {
     switch (err) {
@@ -1154,6 +1155,8 @@ ConfigDescription config_entry_psychovisual[] = {
      "on 2: default tune behavior, 3: CDEF only, 4: restoration only)]"},
     {CDEF_SCALING_TOKEN,
      "Controls scaling of the CDEF strength computation, default is 15 (1x scaling) [1: minimum, 8: ~0.5x, 30: 2x]"},
+    // Alt CDEF
+    {ALT_CDEF_TOKEN, "Enable alternative CDEF biases. Default is 0 [0-3]."},
     // Termination
     {NULL, NULL}};
 
@@ -1409,6 +1412,9 @@ ConfigEntry config_entry[] = {
 
     // CDEF scaling
     {CDEF_SCALING_TOKEN, "CDEFScaling", set_cfg_generic_token},
+
+    // Alt CDEF
+    {ALT_CDEF_TOKEN, "AltCDEF", set_cfg_generic_token},
 
     // Termination
     {NULL, NULL, NULL}};
