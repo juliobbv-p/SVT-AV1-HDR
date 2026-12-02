@@ -284,6 +284,43 @@ static uint64_t compute_cdef_dist(const EbByte dst, int32_t doffset, int32_t dst
     return curr_mse;
 }
 
+static INLINE uint64_t compute_cdef_dist_sad_mse(EbByte dst, int32_t doffset, int32_t dstride, uint8_t* src,
+                                                 CdefList* dlist, int32_t cdef_count, BlockSize bsize,
+                                                 int32_t coeff_shift, uint8_t subsampling_factor, bool is_16bit) {
+    if (is_16bit) {
+        return compute_cdef_dist_sad_mse_16bit(((uint16_t*)dst) + doffset,
+                                               dstride,
+                                               (uint16_t*)src,
+                                               dlist,
+                                               cdef_count,
+                                               bsize,
+                                               coeff_shift,
+                                               subsampling_factor);
+
+    } else {
+        return compute_cdef_dist_sad_mse_8bit(
+            dst + doffset, dstride, src, dlist, cdef_count, bsize, coeff_shift, subsampling_factor);
+    }
+}
+
+static INLINE uint64_t compute_cdef_dist_facade(PictureControlSet* pcs, SequenceControlSet* scs, EbByte dst,
+                                                int32_t doffset, int32_t dstride, uint8_t* src, CdefList* dlist,
+                                                int32_t cdef_count, BlockSize bsize, int32_t coeff_shift, int32_t pli,
+                                                uint8_t subsampling_factor, bool is_16bit) {
+    if (scs->static_config.alt_cdef) {
+        if (pli == 0 && pcs->ppcs->frm_hdr.quantization_params.base_q_idx >> 6 == 0 &&
+            bsize == BLOCK_8X8 && // Safety check; Always true with pli == 0
+            subsampling_factor == 1) // Safety check; Always true with `--enable-alt-cdef`
+            return compute_cdef_dist_sad_mse(
+                dst, doffset, dstride, src, dlist, cdef_count, bsize, coeff_shift, subsampling_factor, is_16bit);
+        else
+            return compute_cdef_dist(
+                dst, doffset, dstride, src, dlist, cdef_count, bsize, coeff_shift, subsampling_factor, is_16bit);
+    } else
+        return compute_cdef_dist(
+            dst, doffset, dstride, src, dlist, cdef_count, bsize, coeff_shift, subsampling_factor, is_16bit);
+}
+
 /* Search for the best filter strength pair for each 64x64 filter block.
  *
  * For each 64x64 filter block and each plane, search the allowable filter strength pairs.
@@ -356,9 +393,12 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
     // grids with sparse, arbitrary combined strengths even in the first pass.
     CdefSearchPlan search_plan[2];
     const int      search_count = first_pass_fs_num + default_second_pass_fs_num;
-    bool           use_grid     = is_16bit && coeff_shift == 2 && svt_cdef_search_block_10bit &&
-        svt_cdef_search_block_10bit != svt_cdef_search_block_10bit_c && first_pass_fs_num >= 0 &&
-        default_second_pass_fs_num >= 0 && search_count <= TOTAL_STRENGTHS;
+    // The alternative CDEF search biases are applied per strength, so the
+    // 10-bit grid fast path (which evaluates all strengths in one pass) cannot
+    // be used when alt-cdef is enabled.
+    bool use_grid = is_16bit && coeff_shift == 2 && svt_cdef_search_block_10bit &&
+        svt_cdef_search_block_10bit != svt_cdef_search_block_10bit_c && !scs->static_config.alt_cdef &&
+        first_pass_fs_num >= 0 && default_second_pass_fs_num >= 0 && search_count <= TOTAL_STRENGTHS;
     if (use_grid) {
         uint8_t strengths[TOTAL_STRENGTHS];
         int8_t  enabled[TOTAL_STRENGTHS];
@@ -542,6 +582,30 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                     break;
                 }
 
+                // Restrict the CDEF strength search to the alternative CDEF bias limits.
+                int alt_cdef1 = 0, alt_cdef2 = 0, alt_cdef3 = 0, alt_cdef4 = 0;
+                switch (scs->static_config.alt_cdef) {
+                case 3:
+                    alt_cdef1 = 1;
+                    alt_cdef2 = 0;
+                    alt_cdef3 = 0;
+                    alt_cdef4 = 0;
+                    break;
+                case 2:
+                    alt_cdef1 = 4;
+                    alt_cdef2 = 0;
+                    alt_cdef3 = 2;
+                    alt_cdef4 = 0;
+                    break;
+                case 1:
+                    alt_cdef1 = 4;
+                    alt_cdef2 = 1;
+                    alt_cdef3 = 2;
+                    alt_cdef4 = 0;
+                    break;
+                default: break;
+                }
+
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
                 const CdefSearchPlan* plan = &search_plan[pli != 0];
                 // With at most two primary-only trials and two sampled rows,
@@ -590,6 +654,25 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                         continue;
                     }
 
+                    int32_t pri_strength = cdef_ctrls->default_first_pass_fs[gi] / CDEF_SEC_STRENGTHS;
+                    int32_t sec_strength = cdef_ctrls->default_first_pass_fs[gi] % CDEF_SEC_STRENGTHS;
+
+                    if (scs->static_config.alt_cdef) {
+                        if (pli == 0) {
+                            if (pri_strength > alt_cdef1 || pri_strength < 0 || sec_strength > alt_cdef2 ||
+                                sec_strength < 0 || (sec_strength == 3 ? 4 : sec_strength) > pri_strength) {
+                                pcs->mse_seg[0][fb_idx][gi] = default_mse_uv * 64;
+                                continue;
+                            }
+                        } else {
+                            if (pri_strength > alt_cdef3 || pri_strength < 0 || sec_strength > alt_cdef4 ||
+                                sec_strength < 0 || (sec_strength == 3 ? 4 : sec_strength) > pri_strength) {
+                                pcs->mse_seg[1][fb_idx][gi] = default_mse_uv * 64;
+                                continue;
+                            }
+                        }
+                    }
+
 #if CDEF_8BITS_PATH
                     if (native_8bit) {
                         svt_cdef_filter_fb_lbd((uint8_t*)tmp_dst,
@@ -636,7 +719,9 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                                            coeff_shift,
                                            subsampling_factor);
 #endif
-                    uint64_t curr_mse = compute_cdef_dist(
+                    uint64_t curr_mse = compute_cdef_dist_facade(
+                        pcs,
+                        scs,
                         ref[pli],
                         (lr << mi_high_l2[pli]) * stride_ref[pli] + (lc << mi_wide_l2[pli]),
                         stride_ref[pli],
@@ -645,6 +730,7 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                         cdef_count,
                         (BlockSize)plane_bsize[pli],
                         coeff_shift,
+                        pli,
                         subsampling_factor,
                         is_16bit);
 
@@ -663,6 +749,27 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                     if (pli && (cdef_ctrls->default_second_pass_fs_uv[gi - first_pass_fs_num] == -1)) {
                         pcs->mse_seg[1][fb_idx][gi] = default_mse_uv * 64;
                         continue;
+                    }
+
+                    int32_t pri_strength = cdef_ctrls->default_second_pass_fs[gi - first_pass_fs_num] /
+                        CDEF_SEC_STRENGTHS;
+                    int32_t sec_strength = cdef_ctrls->default_second_pass_fs[gi - first_pass_fs_num] %
+                        CDEF_SEC_STRENGTHS;
+
+                    if (scs->static_config.alt_cdef) {
+                        if (pli == 0) {
+                            if (pri_strength > alt_cdef1 || pri_strength < 0 || sec_strength > alt_cdef2 ||
+                                sec_strength < 0 || (sec_strength == 3 ? 4 : sec_strength) > pri_strength) {
+                                pcs->mse_seg[0][fb_idx][gi] = default_mse_uv * 64;
+                                continue;
+                            }
+                        } else {
+                            if (pri_strength > alt_cdef3 || pri_strength < 0 || sec_strength > alt_cdef4 ||
+                                sec_strength < 0 || (sec_strength == 3 ? 4 : sec_strength) > pri_strength) {
+                                pcs->mse_seg[1][fb_idx][gi] = default_mse_uv * 64;
+                                continue;
+                            }
+                        }
                     }
 
 #if CDEF_8BITS_PATH
@@ -711,7 +818,9 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                                            coeff_shift,
                                            subsampling_factor);
 #endif
-                    uint64_t curr_mse = compute_cdef_dist(
+                    uint64_t curr_mse = compute_cdef_dist_facade(
+                        pcs,
+                        scs,
                         ref[pli],
                         (lr << mi_high_l2[pli]) * stride_ref[pli] + (lc << mi_wide_l2[pli]),
                         stride_ref[pli],
@@ -720,6 +829,7 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                         cdef_count,
                         (BlockSize)plane_bsize[pli],
                         coeff_shift,
+                        pli,
                         subsampling_factor,
                         is_16bit);
 

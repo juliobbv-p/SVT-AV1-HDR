@@ -1277,6 +1277,7 @@ typedef struct PictureControlSetInitData {
     bool    alt_ssim_tuning;
     uint8_t tx_bias;
     uint8_t complex_hvs;
+    uint8_t alt_cdef;
 } PictureControlSetInitData;
 
 /**************************************
