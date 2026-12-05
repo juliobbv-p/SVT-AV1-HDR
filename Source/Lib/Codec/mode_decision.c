@@ -2360,11 +2360,12 @@ static void inject_new_candidates_pd0(PictureControlSet* pcs, ModeDecisionContex
                 (me_results->me_mv_array[me_block_offset * max_refs + (inter_direction ? max_l0 : 0) + ref_idx].y) * 8;
             const uint8_t to_inject_ref_type = svt_get_ref_frame_type(list_idx, ref_idx);
 
-            ModeDecisionCandidate* cand = &cand_array[cand_total_cnt];
-            cand->block_mi.mode         = NEWMV;
-            cand->block_mi.mv[0]        = (Mv){{to_inject_mv_x, to_inject_mv_y}};
-            cand->block_mi.ref_frame[0] = to_inject_ref_type;
-            cand->block_mi.ref_frame[1] = NONE_FRAME;
+            ModeDecisionCandidate* cand       = &cand_array[cand_total_cnt];
+            cand->block_mi.mode               = NEWMV;
+            cand->block_mi.mv[0]              = (Mv){{to_inject_mv_x, to_inject_mv_y}};
+            cand->block_mi.ref_frame[0]       = to_inject_ref_type;
+            cand->block_mi.ref_frame[1]       = NONE_FRAME;
+            cand->block_mi.is_interintra_used = 0;
             INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
             if (cand_total_cnt > 2) {
                 break;
@@ -2387,12 +2388,13 @@ static void inject_new_candidates_pd0(PictureControlSet* pcs, ModeDecisionContex
                                       svt_get_ref_frame_type(me_block_results_ptr->ref1_list, list1_ref_index)};
 
             // Inject AVG candidate only
-            ModeDecisionCandidate* cand   = &cand_array[cand_total_cnt];
-            cand->block_mi.mv[REF_LIST_0] = (Mv){{to_inject_mv_x_l0, to_inject_mv_y_l0}};
-            cand->block_mi.mv[REF_LIST_1] = (Mv){{to_inject_mv_x_l1, to_inject_mv_y_l1}};
-            cand->block_mi.mode           = NEW_NEWMV;
-            cand->block_mi.ref_frame[0]   = rf[0];
-            cand->block_mi.ref_frame[1]   = rf[1];
+            ModeDecisionCandidate* cand       = &cand_array[cand_total_cnt];
+            cand->block_mi.mv[REF_LIST_0]     = (Mv){{to_inject_mv_x_l0, to_inject_mv_y_l0}};
+            cand->block_mi.mv[REF_LIST_1]     = (Mv){{to_inject_mv_x_l1, to_inject_mv_y_l1}};
+            cand->block_mi.mode               = NEW_NEWMV;
+            cand->block_mi.ref_frame[0]       = rf[0];
+            cand->block_mi.ref_frame[1]       = rf[1];
+            cand->block_mi.is_interintra_used = 0;
             determine_compound_mode(pcs, ctx, cand, MD_COMP_AVG);
             INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
             if (cand_total_cnt > 2) {
