@@ -233,23 +233,21 @@ void svt_aom_picture_full_distortion32_bits_single_facade(int32_t* coeff, int32_
                     8;
             }
 
+        } else if (block_mi->is_interintra_used) {
+            // Medium bias against interintra modes
+            distortion[DIST_CALC_RESIDUAL]   = (distortion[DIST_CALC_RESIDUAL] * 5) / 4;
+            distortion[DIST_CALC_PREDICTION] = (distortion[DIST_CALC_PREDICTION] * 5) / 4;
         } else if (is_inter_compound_mode(mode)) {
-            if (block_mi->is_interintra_used) {
-                // Medium bias against interintra modes
+            CompoundType compound_type = block_mi->interinter_comp.type;
+
+            if (compound_type == COMPOUND_AVERAGE || compound_type == COMPOUND_DISTWTD) {
+                // Medium bias against "visually blurry" compound inter prediction modes
                 distortion[DIST_CALC_RESIDUAL]   = (distortion[DIST_CALC_RESIDUAL] * 5) / 4;
                 distortion[DIST_CALC_PREDICTION] = (distortion[DIST_CALC_PREDICTION] * 5) / 4;
-            } else {
-                CompoundType compound_type = block_mi->interinter_comp.type;
-
-                if (compound_type == COMPOUND_AVERAGE || compound_type == COMPOUND_DISTWTD) {
-                    // Medium bias against "visually blurry" compound inter prediction modes
-                    distortion[DIST_CALC_RESIDUAL]   = (distortion[DIST_CALC_RESIDUAL] * 5) / 4;
-                    distortion[DIST_CALC_PREDICTION] = (distortion[DIST_CALC_PREDICTION] * 5) / 4;
-                } else if (compound_type == COMPOUND_DIFFWTD) {
-                    // Mild bias against difference-weighted inter prediction mode
-                    distortion[DIST_CALC_RESIDUAL]   = (distortion[DIST_CALC_RESIDUAL] * 9) / 8;
-                    distortion[DIST_CALC_PREDICTION] = (distortion[DIST_CALC_PREDICTION] * 9) / 8;
-                }
+            } else if (compound_type == COMPOUND_DIFFWTD) {
+                // Mild bias against difference-weighted inter prediction mode
+                distortion[DIST_CALC_RESIDUAL]   = (distortion[DIST_CALC_RESIDUAL] * 9) / 8;
+                distortion[DIST_CALC_PREDICTION] = (distortion[DIST_CALC_PREDICTION] * 9) / 8;
             }
         }
     }
@@ -315,20 +313,18 @@ uint64_t svt_spatial_full_distortion_kernel_facade(uint8_t* input, uint32_t inpu
 
                 spatial_distortion = (spatial_distortion * weights[temporal_layer_index]) / 8;
             }
+        } else if (block_mi->is_interintra_used) {
+            // Medium bias against interintra modes
+            spatial_distortion = (spatial_distortion * 5) / 4;
         } else if (is_inter_compound_mode(mode)) {
-            if (block_mi->is_interintra_used) {
-                // Medium bias against interintra modes
-                spatial_distortion = (spatial_distortion * 5) / 4;
-            } else {
-                CompoundType compound_type = block_mi->interinter_comp.type;
+            CompoundType compound_type = block_mi->interinter_comp.type;
 
-                if (compound_type == COMPOUND_AVERAGE || compound_type == COMPOUND_DISTWTD) {
-                    // Medium bias against "visually blurry" compound inter prediction modes
-                    spatial_distortion = (spatial_distortion * 5) / 4;
-                } else if (compound_type == COMPOUND_DIFFWTD) {
-                    // Mild bias against difference-weighted inter prediction mode
-                    spatial_distortion = (spatial_distortion * 9) / 8;
-                }
+            if (compound_type == COMPOUND_AVERAGE || compound_type == COMPOUND_DISTWTD) {
+                // Medium bias against "visually blurry" compound inter prediction modes
+                spatial_distortion = (spatial_distortion * 5) / 4;
+            } else if (compound_type == COMPOUND_DIFFWTD) {
+                // Mild bias against difference-weighted inter prediction mode
+                spatial_distortion = (spatial_distortion * 9) / 8;
             }
         }
     }
