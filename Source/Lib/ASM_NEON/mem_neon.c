@@ -14,9 +14,16 @@
 #include "common_dsp_rtcd.h"
 
 static inline void copy_4xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height) {
-    assert(height % 2 == 0);
+    if (height & 1) {
+        *(uint32_t*)dst = *(uint32_t*)src;
+        src += src_stride;
+        dst += dst_stride;
+    }
     height >>= 1;
 
+    if (height == 0) {
+        return;
+    }
     do {
         *(uint32_t*)dst                = *(uint32_t*)src;
         *(uint32_t*)(dst + dst_stride) = *(uint32_t*)(src + src_stride);
@@ -27,9 +34,16 @@ static inline void copy_4xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uin
 }
 
 static inline void copy_8xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height) {
-    assert(height % 2 == 0);
+    if (height & 1) {
+        vst1_u8(dst, vld1_u8(src));
+        src += src_stride;
+        dst += dst_stride;
+    }
     height >>= 1;
 
+    if (height == 0) {
+        return;
+    }
     do {
         vst1_u8(dst, vld1_u8(src));
         vst1_u8(dst + dst_stride, vld1_u8(src + src_stride));
@@ -40,9 +54,16 @@ static inline void copy_8xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uin
 }
 
 static inline void copy_16xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height) {
-    assert(height % 2 == 0);
+    if (height & 1) {
+        vst1q_u8(dst, vld1q_u8(src));
+        src += src_stride;
+        dst += dst_stride;
+    }
     height >>= 1;
 
+    if (height == 0) {
+        return;
+    }
     do {
         vst1q_u8(dst, vld1q_u8(src));
         vst1q_u8(dst + dst_stride, vld1q_u8(src + src_stride));
