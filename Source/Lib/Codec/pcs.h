@@ -1037,15 +1037,16 @@ typedef struct PictureParentControlSet {
     AtomicVarU32 pa_me_done; // set when PA ME is done.
     CondVar      me_ready;
 
-    int16_t     tf_segments_total_count;
-    uint8_t     tf_segments_column_count;
-    uint8_t     tf_segments_row_count;
-    uint8_t     past_altref_nframes;
-    uint8_t     future_altref_nframes;
-    bool        do_tf;
-    FrameHeader frm_hdr;
-    uint16_t*   altref_buffer_highbd[3];
-    uint8_t     pic_obmc_level;
+    int16_t              tf_segments_total_count;
+    uint8_t              tf_segments_column_count;
+    uint8_t              tf_segments_row_count;
+    uint8_t              past_altref_nframes;
+    uint8_t              future_altref_nframes;
+    bool                 do_tf;
+    FrameHeader          frm_hdr;
+    uint16_t*            altref_buffer_highbd[3];
+    struct TfChromaGrid* tf_chroma_grids;
+    uint8_t              pic_obmc_level;
 
     bool is_pcs_sb_params;
     // Contains info for 64x64 blocks, NOT SB info.  Should not be used in MD; use sb_geom instead.

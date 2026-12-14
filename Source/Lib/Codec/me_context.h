@@ -448,6 +448,7 @@ typedef struct MeContext {
     int16_t  tf_64x64_mv_x;
     int16_t  tf_64x64_mv_y;
     uint64_t tf_64x64_block_error;
+    uint64_t tf_64_on_32, tf_32_on_16[4], tf_32_on_8[4], tf_16_on_8[4];
     int16_t  tf_16x16_mv_x[16];
     int16_t  tf_16x16_mv_y[16];
     uint64_t tf_16x16_block_error[16];

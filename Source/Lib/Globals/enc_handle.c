@@ -5141,6 +5141,10 @@ EB_API EbErrorType svt_av1_enc_set_parameter(EbComponentType*          svt_enc_c
     if (svt_enc_component == NULL || config_struct == NULL) {
         return EB_ErrorBadParameter;
     }
+    if (config_struct->enable_tf > 2) {
+        SVT_ERROR("Temporal filtering mode must be 0 (off), 1 (manual), or 2 (adaptive)\n");
+        return EB_ErrorBadParameter;
+    }
 
     EbEncHandle*        enc_handle = (EbEncHandle*)svt_enc_component->p_component_private;
     SequenceControlSet* scs        = enc_handle->scs_instance->scs;
