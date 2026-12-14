@@ -3745,6 +3745,96 @@ static int ref_pics_modulation(PictureParentControlSet* pcs, int32_t noise_level
 #endif // CONFIG_ENABLE_TEMPORAL_FILTERING
 
 #if CONFIG_ENABLE_TEMPORAL_FILTERING
+static int tf_frame_change(const EbPictureBufferDesc* a, const EbPictureBufferDesc* b) {
+    const int sx = (a->width + 31) / 32, sy = (a->height + 31) / 32;
+    int16_t   delta[32 * 32];
+    int       count = 0, sum = 0;
+    for (int y = sy / 2; y < a->height; y += sy) {
+        for (int x = sx / 2; x < a->width; x += sx) {
+            const int d    = a->y_buffer[y * a->y_stride + x] - b->y_buffer[y * b->y_stride + x];
+            delta[count++] = d;
+            sum += d;
+        }
+    }
+    if (!count) {
+        return 0;
+    }
+    // A flash can shift the mean while leaving the scene intact.
+    const int mean = (sum + (sum < 0 ? -count : count) / 2) / count;
+    int       sad = 0, active = 0;
+    for (int i = 0; i < count; ++i) {
+        const int d = abs(delta[i] - mean);
+        sad += d;
+        active += d > 12;
+    }
+    // Local motion contributes to the background level, but is weak evidence of a cut.
+    const int score = (sad * 16) / count;
+    return 10 * active < count ? AOMMIN(score, 5 * 16) : score;
+}
+
+static void tf_trim_window(PictureParentControlSet* pcs) {
+    PictureParentControlSet**  list   = pcs->temp_filt_pcs_list;
+    const int                  center = pcs->past_altref_nframes, last = center + pcs->future_altref_nframes;
+    const EbPictureBufferDesc* frames[ALTREF_MAX_NFRAMES];
+    int                        change[ALTREF_MAX_NFRAMES + 1] = {0};
+    if (!last) {
+        return;
+    }
+    for (int i = 0; i <= last; ++i) {
+        frames[i] = ((EbPaReferenceObject*)list[i]->pa_ref_pic_wrapper->object_ptr)->sixteenth_downsampled_picture_ptr;
+        if (!frames[i] || frames[i]->width != frames[0]->width || frames[i]->height != frames[0]->height) {
+            return;
+        }
+        if (i) {
+            change[i] = tf_frame_change(frames[i - 1], frames[i]);
+        }
+    }
+
+    int first = 0, end = last;
+    for (int i = 1; i <= last && end == last; ++i) {
+        int low = change[i], high = change[i];
+        // Adjacent cuts can mask each other. Compare the run against motion on both sides.
+        for (int j = i; j <= last && j < i + 4; ++j) {
+            low  = AOMMIN(low, change[j]);
+            high = AOMMAX(high, change[j]);
+            if (low <= 4 * 16 || 5 * low < 2 * high) {
+                break;
+            }
+            const int motion = AOMMAX(change[i - 1], change[j + 1]);
+            // A brief insert can have a much weaker return cut than its opening cut.
+            const bool returning = first && i - first <= 3 && 5 * low >= 2 * change[first];
+            if (2 * low <= 3 * motion || (!returning && high <= 2 * motion)) {
+                continue;
+            }
+            if (i == j) {
+                if (!returning && high < 7 * 16) {
+                    continue;
+                }
+            } else if (low < 7 * 16 || (!returning && (i == 1 || j == last))) {
+                // Without both neighbors a fast pan can mimic a montage. Weak changes need a clear return.
+                const int limit = low < 7 * 16 ? high / 2 : high + (high - low) / 4;
+                if (high <= 5 * 16 || tf_frame_change(frames[i - 1], frames[j]) > limit) {
+                    continue;
+                }
+            }
+            if (i <= center) {
+                first = AOMMIN(center, j);
+            }
+            if (j > center) {
+                end = AOMMAX(center, i - 1);
+            }
+            i = j;
+            break;
+        }
+    }
+    if (first || end != last) {
+        memmove(list, list + first, (end - first + 1) * sizeof(*list));
+        list[end - first + 1]      = NULL;
+        pcs->past_altref_nframes   = center - first;
+        pcs->future_altref_nframes = end - center;
+    }
+}
+
 static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContext* enc_ctx,
                                            PictureParentControlSet* pcs, PictureDecisionContext* pd_ctx) {
     PictureParentControlSet* centre_pcs          = pcs;
@@ -4079,6 +4169,9 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
                 pcs->future_altref_nframes = actual_future_pics;
             }
         }
+
+        // References across an edit would also skew the rejection thresholds for the retained shot.
+        tf_trim_window(pcs);
 
         // Calc the avg_ahd_error
         centre_pcs->tf_avg_ahd_error = 0;
