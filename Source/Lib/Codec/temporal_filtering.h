@@ -70,12 +70,23 @@
 extern "C" {
 #endif
 
+enum { TF_CHROMA_SKIP, TF_CHROMA_NEUTRAL, TF_CHROMA_MATCH };
+
+typedef struct TfChromaGrid {
+    int16_t  bias[N_8X8_BLOCKS];
+    uint16_t weight[N_16X16_BLOCKS];
+    uint8_t  state;
+} TfChromaGrid;
+
+void svt_aom_tf_blend_chroma_edge(const TfChromaGrid* a, const TfChromaGrid* b, int refs, int center, uint8_t* dst,
+                                  uint16_t* dst_hbd, int stride, int subsampling, bool vertical);
+
 EbErrorType svt_av1_init_temporal_filtering(PictureParentControlSet** pcs_list, PictureParentControlSet* centre_pcs,
                                             MotionEstimationContext_t* me_context_ptr, int32_t segment_index);
 void        svt_av1_apply_zz_based_temporal_filter_planewise_medium_c(
-    MeContext* me_ctx, const uint8_t* y_pre, int y_pre_stride, const uint8_t* u_pre, const uint8_t* v_pre,
-    int uv_pre_stride, unsigned int block_width, unsigned int block_height, int ss_x, int ss_y, uint32_t* y_accum,
-    uint16_t* y_count, uint32_t* u_accum, uint16_t* u_count, uint32_t* v_accum, uint16_t* v_count);
+           MeContext* me_ctx, const uint8_t* y_pre, int y_pre_stride, const uint8_t* u_pre, const uint8_t* v_pre,
+           int uv_pre_stride, unsigned int block_width, unsigned int block_height, int ss_x, int ss_y, uint32_t* y_accum,
+           uint16_t* y_count, uint32_t* u_accum, uint16_t* u_count, uint32_t* v_accum, uint16_t* v_count);
 
 void svt_av1_apply_zz_based_temporal_filter_planewise_medium_hbd_c(
     MeContext* me_ctx, const uint16_t* y_pre, int y_pre_stride, const uint16_t* u_pre, const uint16_t* v_pre,
@@ -96,6 +107,16 @@ void svt_av1_apply_temporal_filter_planewise_medium_hbd_c(
     int uv_pre_stride, unsigned int block_width, unsigned int block_height, int ss_x, int ss_y, uint32_t* y_accum,
     uint16_t* y_count, uint32_t* u_accum, uint16_t* u_count, uint32_t* v_accum, uint16_t* v_count,
     uint32_t encoder_bit_depth);
+
+typedef struct {
+    const uint8_t*  src;
+    const uint16_t* src16;
+    int             stride;
+    uint8_t*        dst;
+    uint16_t*       dst16;
+} TfPlane;
+
+void tf_match(TfPlane p, int plane, int sub, TfChromaGrid* saved);
 
 int32_t svt_aom_noise_log1p_fp16(int32_t noise_level_fp16);
 int32_t svt_aom_tf_n_decay_fp10(int32_t decay_control, int32_t noise_log1p_fp16);

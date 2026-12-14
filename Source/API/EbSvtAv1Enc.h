@@ -1112,7 +1112,7 @@ typedef struct EbSvtAv1EncConfiguration {
     uint8_t noise_norm_strength;
 
     /* Manually adjust TF strength on keyframes
-     * 0: disable alt-ref TF on keyframes
+     * 0: zero decay, closely matching references can still contribute
      * 1: 10 + (4 - 1) = 13 (4x weaker, HDR default)
      * 2: 10 + (4 - 2) = 12 (2x weaker)
      * 3: 10 + (4 - 3) = 11 (mainline default)

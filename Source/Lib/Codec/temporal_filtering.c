@@ -149,6 +149,13 @@ void save_YUV_to_file_highbd(char* filename, uint16_t* y_buffer, uint16_t* buffe
 }
 #endif
 
+// Removing a mean per child can hide a thin moving object. Trust the whole block's error
+// when it is large and at least one child has a good match, so grain alone cannot force a split.
+static inline uint64_t tf_split_error(int whole, uint64_t partitioned, int best_child, int size) {
+    const int limit = 8 * 8 * size * size;
+    return whole >= limit && best_child < limit / 4 ? (uint64_t)whole : partitioned;
+}
+
 static void derive_tf_32x32_block_split_flag(MeContext* me_ctx) {
     int      subblock_errors[4];
     uint32_t idx_32x32   = me_ctx->idx_32x32;
@@ -165,21 +172,22 @@ static void derive_tf_32x32_block_split_flag(MeContext* me_ctx) {
         return;
     }
 
-    int min_subblock_error = INT_MAX;
-    int max_subblock_error = INT_MIN;
-    int sum_subblock_error = 0;
+    uint64_t parent_error       = 0;
+    int      sum_subblock_error = 0, best_16x16 = INT_MAX;
     for (int i = 0; i < 4; ++i) {
         subblock_errors[i] = (int)me_ctx->tf_16x16_block_error[idx_32x32 * 4 + i];
 
         if (SVT_EFFECTIVE_TF_8X8_PRED(me_ctx->tf_ctrls.enable_8x8_pred)) {
             // check 8x8
-            int error_8x8 = 0;
+            int error_8x8 = 0, best_8x8 = INT_MAX;
             for (int idx_8x8 = 0; idx_8x8 < 4; ++idx_8x8) {
-                error_8x8 += (int)me_ctx->tf_8x8_block_error[idx_32x32 * 16 + 4 * i + idx_8x8];
+                const int error = (int)me_ctx->tf_8x8_block_error[idx_32x32 * 16 + 4 * i + idx_8x8];
+                error_8x8 += error;
+                best_8x8 = AOMMIN(best_8x8, error);
             }
 
             // Determine if 16x16 should be split into 8x8
-            if (subblock_errors[i] * 8 < error_8x8 * 16) { // No split.
+            if (tf_split_error(subblock_errors[i], me_ctx->tf_16_on_8[i], best_8x8, 16) < 2u * error_8x8) {
                 me_ctx->tf_16x16_block_split_flag[idx_32x32][i] = 0;
             } else { // Do split.
                 me_ctx->tf_16x16_block_split_flag[idx_32x32][i] = 1;
@@ -190,11 +198,13 @@ static void derive_tf_32x32_block_split_flag(MeContext* me_ctx) {
             me_ctx->tf_16x16_block_split_flag[idx_32x32][i] = 0;
         }
 
+        best_16x16 = AOMMIN(best_16x16, subblock_errors[i]);
         sum_subblock_error += subblock_errors[i];
-        min_subblock_error = AOMMIN(min_subblock_error, subblock_errors[i]);
-        max_subblock_error = AOMMAX(max_subblock_error, subblock_errors[i]);
+        parent_error += me_ctx->tf_16x16_block_split_flag[idx_32x32][i] ? me_ctx->tf_32_on_8[i]
+                                                                        : me_ctx->tf_32_on_16[i];
     }
-    if (block_error * 14 < sum_subblock_error * 16) { // No split.
+    parent_error = tf_split_error(block_error, parent_error, best_16x16, 32);
+    if (parent_error * 7 < (uint64_t)sum_subblock_error * 8) {
         me_ctx->tf_32x32_block_split_flag[idx_32x32] = 0;
     } else { // Do split.
         me_ctx->tf_32x32_block_split_flag[idx_32x32] = 1;
@@ -599,23 +609,16 @@ int32_t svt_aom_tf_n_decay_fp10(int32_t decay_control, int32_t noise_log1p_fp16)
     return (decay_control * (const_0dot7_fp16 + AOMMAX(noise_log1p_fp16, 0))) / ((int32_t)1 << 6);
 }
 
-// Calculate decay factor for temporal filtering
-static inline void svt_av1_calculate_decay_factor(uint32_t* tf_decay_factor_fp16, int32_t* n_decay_fp10,
+// All references share the same initial luma decay. Overwriting it with chroma decay
+// would make the next luma weight depend on Cr noise.
+static inline void svt_av1_calculate_decay_factor(uint32_t* tf_decay_factor_fp16, const int32_t* n_decay_fp10,
                                                   uint32_t q_decay_fp8, int decay_control_cu, int decay_control_cv,
                                                   const int32_t* noise_levels_log1p_fp16, const uint8_t shift_factor,
                                                   uint8_t tf_chroma) {
-    *(tf_decay_factor_fp16 +
-      PLANE_Y) = (uint32_t)((((((int64_t)*n_decay_fp10) * ((int64_t)*n_decay_fp10))) * q_decay_fp8) >> shift_factor);
-
-    if (tf_chroma) {
-        *n_decay_fp10 = svt_aom_tf_n_decay_fp10(decay_control_cu, noise_levels_log1p_fp16[PLANE_U]);
-        *(tf_decay_factor_fp16 +
-          PLANE_U)    = (uint32_t)((((((int64_t)*n_decay_fp10) * ((int64_t)*n_decay_fp10))) * q_decay_fp8) >>
-                                   shift_factor);
-        *n_decay_fp10 = svt_aom_tf_n_decay_fp10(decay_control_cv, noise_levels_log1p_fp16[PLANE_V]);
-        *(tf_decay_factor_fp16 +
-          PLANE_V)    = (uint32_t)((((((int64_t)*n_decay_fp10) * ((int64_t)*n_decay_fp10))) * q_decay_fp8) >>
-                                   shift_factor);
+    for (int c = 0; c < (tf_chroma ? MAX_PLANES : 1); ++c) {
+        const int     control   = c == PLANE_U ? decay_control_cu : decay_control_cv;
+        const int64_t decay     = c ? svt_aom_tf_n_decay_fp10(control, noise_levels_log1p_fp16[c]) : *n_decay_fp10;
+        tf_decay_factor_fp16[c] = (uint32_t)((decay * decay * q_decay_fp8) >> shift_factor);
     }
 }
 
@@ -1545,6 +1548,56 @@ static void svt_check_position(TF_SUBPEL_SEARCH_PARAMS* tf_sp_param, PicturePare
     }
 }
 
+static inline int tf_src(const TfPlane* p, int i) {
+    return p->src16 ? p->src16[i] : p->src[i];
+}
+
+static inline int tf_dst(const TfPlane* p, int i) {
+    return p->dst16 ? p->dst16[i] : p->dst[i];
+}
+
+static inline void tf_store(const TfPlane* p, bool highbd, int k, int v) {
+    if (highbd) {
+        p->dst16[k] = v;
+    } else {
+        p->dst[k] = v;
+    }
+}
+
+static inline void tf_put(const TfPlane* p, int i, int value) {
+    const bool highbd = p->dst16 != NULL;
+    tf_store(p, highbd, i, CLIP3(0, highbd ? 1023 : 255, value));
+}
+
+enum { TF_TEXTURE_NOISE_LIMIT = 45426 };
+
+static int tf_texture(const TfPlane* p, int bx, int by, int size, int noise, const uint32_t* accum, int weight) {
+    const int bw  = accum ? size * 4 : TF_BW;
+    int64_t   dot = 0, power = 0;
+    for (int y = by; y < by + size - 2; y += 2) {
+        for (int x = bx; x < bx + size - 2; x += 2) {
+            const int i = y * p->stride + x, k = y * bw + x;
+            for (int axis = 0; axis < 2; ++axis) {
+                const int j = k + (axis ? 2 * bw : 2);
+                const int s = tf_src(p, i + (axis ? 2 * p->stride : 2)) - tf_src(p, i);
+                const int d = accum ? (int)accum[j] - (int)accum[k] : tf_dst(p, j) - tf_dst(p, k);
+                power += s * s + (accum ? 0 : d * d);
+                dot += (int64_t)s * d;
+            }
+        }
+    }
+    const int     q = AOMMIN(384, AOMMAX(noise, 0) >> 8), sigma = (q << 9) / (512 - q);
+    const int     n      = size / 2 - 1;
+    const int64_t energy = (int64_t)sigma * sigma * n * n >> ((p->src16 ? 9 : 13) + (accum != NULL));
+    if (!accum) {
+        return 8 * AOMMAX(dot, 0) + energy >= power;
+    }
+    // Some gradient loss comes from removing noise. Restoring it all would bring back grain in flat areas.
+    const int64_t loss = (power - 2 * energy) * weight - dot;
+    const int     cap  = AOMMIN(28, (TF_TEXTURE_NOISE_LIMIT - AOMMAX(noise, 0)) / 768);
+    return power && loss > 0 ? AOMMIN(cap, 128 * loss / (power * weight)) : 0;
+}
+
 /*
  * Perform subpel search for a given block.  The starting MV is passed as
  * (best_mv_x, best_mv_y).  The starting point will always be searched, so the
@@ -1570,6 +1623,7 @@ static void tf_subpel_search(TF_SUBPEL_SEARCH_PARAMS* tf_sp_param, PictureParent
         // cppcheck-suppress autoVariables ; reset to NULL before returning
         tf_sp_param->sv = &sv;
     }
+    const bool check_zero = bs >= 32 && (*best_mv_x || *best_mv_y);
     // Check centre position
     tf_sp_param->subpel_pel_mode = pcs->tf_ctrls.half_pel_mode;
     tf_sp_param->mv_x            = *best_mv_x;
@@ -1684,6 +1738,76 @@ static void tf_subpel_search(TF_SUBPEL_SEARCH_PARAMS* tf_sp_param, PictureParent
                                    best_dist,
                                    best_mv_x,
                                    best_mv_y);
+            }
+        }
+    }
+
+    typedef struct {
+        int16_t   x, y;
+        uint64_t* cost;
+    } TfCandidate;
+
+    TfCandidate candidates[2] = {{0}};
+    // A brightness change can make SAD favor a displaced block even when the scene is still.
+    // Testing zero motion after refinement avoids discarding a genuine subpixel match too early.
+    int n = check_zero && (*best_mv_x || *best_mv_y);
+    // Variance removes a mean per region. Unless both vectors use the same regions, a smooth
+    // lighting gradient can favor a split even when the motion vectors are identical.
+    if (bs == 32 && me_ctx->tf_64x64_block_error < (1 << 18)) {
+        candidates[n++] = (TfCandidate){me_ctx->tf_64x64_mv_x, me_ctx->tf_64x64_mv_y, &me_ctx->tf_64_on_32};
+    }
+    if (bs <= 16) {
+        const int q = me_ctx->idx_32x32;
+        const int i = ((tf_sp_param->local_origin_y & 16) >> 3) + ((tf_sp_param->local_origin_x & 16) >> 4);
+        if (bs == 8) {
+            candidates[n++] = (TfCandidate){
+                me_ctx->tf_16x16_mv_x[q * 4 + i], me_ctx->tf_16x16_mv_y[q * 4 + i], &me_ctx->tf_16_on_8[i]};
+        }
+        candidates[n++] = (TfCandidate){me_ctx->tf_32x32_mv_x[q],
+                                        me_ctx->tf_32x32_mv_y[q],
+                                        bs == 8 ? &me_ctx->tf_32_on_8[i] : &me_ctx->tf_32_on_16[i]};
+    }
+    uint64_t error = 0;
+    for (int i = 0; i < n; ++i) {
+        const TfCandidate c = candidates[i];
+        if (c.x == *best_mv_x && c.y == *best_mv_y) {
+            error = *best_dist;
+        } else if (!i || !candidates[0].cost || c.x != candidates[0].x || c.y != candidates[0].y) {
+            tf_sp_param->mv_x = c.x;
+            tf_sp_param->mv_y = c.y;
+            tf_sp_param->xd = tf_sp_param->yd = 0;
+            int16_t x = c.x, y = c.y;
+            error = c.cost ? INT_MAX : *best_dist;
+            svt_check_position(tf_sp_param,
+                               pcs,
+                               me_ctx,
+                               blk_ptr,
+                               pic_ptr_ref,
+                               prediction_ptr,
+                               pred,
+                               pred_16bit,
+                               stride_pred,
+                               src,
+                               src_16bit,
+                               stride_src,
+                               &error,
+                               &x,
+                               &y);
+        }
+        if (c.cost) {
+            *c.cost += error;
+        } else if (error * 2 < *best_dist && error <= 30 * bs * bs) {
+            const bool    hbd = tf_sp_param->is_highbd;
+            const TfPlane p   = {src[0], hbd ? src_16bit[0] : NULL, stride_src[0], pred[0], hbd ? pred_16bit[0] : NULL};
+            if (tf_texture(&p,
+                           tf_sp_param->local_origin_x,
+                           tf_sp_param->local_origin_y,
+                           bs,
+                           pcs->noise_levels_log1p_fp16[PLANE_Y],
+                           NULL,
+                           0)) {
+                *best_dist = error;
+                *best_mv_x = *best_mv_y = 0;
             }
         }
     }
@@ -2451,6 +2575,485 @@ static void tf_32x32_inter_prediction(PictureParentControlSet* pcs, MeContext* m
     }
 }
 
+typedef struct {
+    int  mean, dx, dy, matches, stable, peak, offset;
+    bool refit;
+} TfFit;
+
+static inline int tf_mix(int a, int b, int pos, int side) {
+    const int w = (2 * pos + side + 1) & (2 * side - 1);
+    return (2 * side - w) * a + w * b;
+}
+
+// Small offsets can come from noise alone. Correcting them fully would preserve noise from the center frame.
+static inline int tf_taper(int bias, int scale, int limit) {
+    const int mag = abs(bias), excess = AOMMAX(0, mag - 3072 * scale);
+    const int delta = AOMMIN(limit << 11, AOMMIN(mag, 5 * excess / 4));
+    return bias < 0 ? -delta : delta;
+}
+
+// Large corrections can hide motion errors. A lighting change should fit a plane across
+// most of the block, even if a few moving pixels disagree.
+static AOM_FORCE_INLINE int tf_limit(const TfPlane* p, const TfFit* f, int bx, int by, int scale) {
+    const int unit = 256 * scale * scale;
+    int       sse  = 0;
+    for (int y = 0; y < 16 && sse < 25 * unit; ++y) {
+        const int row = f->mean + (2 * y - 15) * f->dy;
+        for (int x = 0; x < 16; ++x) {
+            const int d = tf_dst(p, (by + y) * TF_BW + bx + x) - tf_src(p, (by + y) * p->stride + bx + x);
+            const int e = AOMMIN(abs(d - ROUND_POWER_OF_TWO_SIGNED(row + (2 * x - 15) * f->dx, 11)), 24 * scale);
+            sse += e * e;
+        }
+    }
+    return 24 * scale + 40 * scale * CLIP3(0, 16 * unit, 25 * unit - sse) / (16 * unit);
+}
+
+static AOM_FORCE_INLINE int tf_region(const TfPlane* p, int gx, int gy, int side, bool highbd, bool refit,
+                                      int tolerance, TfFit* f, int sum[4]) {
+    int count = 0, sse = 0, matches = 0, stable = 0, peak = 0;
+    for (int q = 0; q < 4; ++q) {
+        const int x = (gx + q % 2) * side, y = (gy + q / 2) * side;
+        int       cell = 0, used = 0;
+        for (int r = y; r < y + side; ++r) {
+            for (int c = x; c < x + side; ++c) {
+                const int k = r * 8 * side + c, pos = r * p->stride + c;
+                const int d = highbd ? p->dst16[k] - p->src16[pos] : p->dst[k] - p->src[pos];
+                const int e = refit ? d - f->offset : d, keep = !refit || abs(e) <= tolerance;
+                cell += keep * d;
+                used += keep;
+                sse += keep * e * e;
+                peak = AOMMAX(peak, abs(d));
+                matches += !d;
+                stable += abs(d) <= tolerance / 2;
+            }
+        }
+        // Without enough samples in every quadrant, a moving edge can mimic a lighting gradient.
+        if (refit && used < 48) {
+            return -1;
+        }
+        count += used;
+        sum[q] = refit ? (64 * cell + (cell < 0 ? -used : used) / 2) / used : cell * (64 / (side * side));
+    }
+    if (!refit && f) {
+        f->matches = matches;
+        f->stable  = stable;
+        f->peak    = peak;
+    }
+    return refit && count < 224 ? -1 : sse;
+}
+
+// Keep ties away from zero without splitting positive and negative lanes.
+static inline int tf_round(int x, int shift) {
+    return (x + (1 << (shift - 1)) - (x < 0)) >> shift;
+}
+
+static inline int tf_luma_sample(const TfFit* f, int center, int d, int bias, int scale, int limit, int weight,
+                                 bool sparse, int attenuation) {
+    const int offset       = tf_round(bias, 11);
+    const int check_offset = limit > 24 * scale || (!sparse && weight);
+    // Short-circuiting here prevents vectorization of the entire row.
+    const int reject = (f->refit & (abs(d - f->offset) > 12 * scale)) | (check_offset & (abs(d - offset) > 12 * scale));
+    int       delta  = CLIP3(-limit, limit, offset);
+    if (weight < 256) {
+        const int raw = d * 2048, t = tf_taper(sparse ? raw : bias, scale, limit);
+        const int safe = CLIP3(AOMMIN(0, raw), AOMMAX(0, raw), t);
+        const int full = CLIP3(-(limit << 11), limit << 11, bias);
+        delta          = tf_round((256 - weight) * safe + weight * full, 19);
+    }
+    const int v = reject ? center : CLIP3(0, 256 * scale - 1, center + d - delta);
+    if (sparse || !attenuation) {
+        return v;
+    }
+    const int err = v - center, excess = CLIP3(0, 4 * scale, abs(err) - 3 * scale);
+    return v - tf_round(err * attenuation * excess, scale == 4 ? 12 : 10);
+}
+
+// Adjacent regions can give the same reference different weights. A smooth change in illumination
+// then becomes a visible step unless the predictor accounts for it before weighting.
+static AOM_FORCE_INLINE void tf_match_depth(const TfPlane* p, int sub, bool luma, TfChromaGrid* saved, bool highbd) {
+    const int scale = highbd ? 4 : 1, tolerance = 12 * scale, unit = BLK_PELS * scale;
+    const int side = 8 >> sub, width = side * 8;
+    TfFit     fits[16] = {0};
+    int       grid[10][10], signal = 0, peak = 0, fitted = 0;
+    int64_t   energy = 0, cell_energy = 0, residual = 0;
+    bool      missing = false, refitted = false;
+    int       lo = INT_MAX, hi = INT_MIN;
+    for (int i = 0; i < 16; ++i) {
+        const int gx = i % 4 * 2, gy = i / 4 * 2;
+        TfFit*    f = &fits[i];
+        int       sum[4];
+        int       sse = tf_region(p, gx, gy, side, highbd, false, tolerance, luma ? f : NULL, sum);
+        energy += sse * (64 / (side * side));
+        if (luma) {
+            for (int q = 0; q < 4; ++q) {
+                cell_energy += (int64_t)sum[q] * sum[q];
+            }
+            const int total = sum[0] + sum[1] + sum[2] + sum[3];
+            f->offset       = ROUND_POWER_OF_TWO_SIGNED(total, 8);
+            f->refit        = f->matches < 128 && f->peak > tolerance + abs(f->offset);
+            sse             = f->refit ? tf_region(p, gx, gy, side, highbd, true, tolerance, f, sum)
+                                       : sse - f->offset * (2 * total - 256 * f->offset);
+            if (sse < 0) {
+                missing = true;
+                continue;
+            }
+            refitted |= f->refit;
+            residual += sse;
+            fitted += f->matches < 128;
+            f->mean = 8 * (sum[0] + sum[1] + sum[2] + sum[3]);
+            f->dx   = sum[1] + sum[3] - sum[0] - sum[2];
+            f->dy   = sum[2] + sum[3] - sum[0] - sum[1];
+            signal += abs(f->mean) / 8;
+            lo = AOMMIN(lo, f->offset);
+            hi = AOMMAX(hi, f->offset);
+        }
+        for (int q = 0; q < 4; ++q) {
+            if (!luma) {
+                signal += abs(sum[q]);
+                peak = AOMMAX(peak, abs(sum[q]));
+            }
+            grid[1 + gy + q / 2][1 + gx + q % 2] = sum[q];
+        }
+    }
+    const bool coherent = (int64_t)signal * signal > energy * (BLK_PELS / 4);
+    // An occlusion can spoil one region while leaving a reliable lighting estimate elsewhere in the tile.
+    const bool partial = missing && fitted >= 8;
+    const int  samples = (partial ? fitted * 256 : BLK_PELS) * scale * scale, cutoff = (partial ? 12 : 9) * samples;
+    const int  confidence = refitted && signal > unit / 2 && residual < cutoff
+         ? AOMMIN(256, (cutoff - (int)residual) * 256 / (cutoff - 4 * samples))
+         : 0;
+    // A hard switch between weak and full correction can turn a gradual brightness change into bands.
+    int       blend  = coherent ? CLIP3(0, 256, (signal - (luma ? 3 * unit / 2 : unit)) * 128 / unit) : 0;
+    bool      smooth = luma ? (blend || confidence) && fitted == 16 && 64 * energy > cell_energy + 64 * samples
+                            : coherent && signal > unit;
+    const int jump   = (luma ? 64 : 128) * tolerance;
+    for (int y = 1; smooth && y <= 8; ++y) {
+        for (int x = 1; x < 8; ++x) {
+            smooth &= abs(grid[y][x] - grid[y][x + 1]) <= jump && abs(grid[x][y] - grid[x + 1][y]) <= jump;
+        }
+    }
+    int attenuation = 0;
+    if ((smooth || partial) && confidence) {
+        const int target = CLIP3(0, 256, (signal - unit / 2) * 256 / unit);
+        blend += ((target - blend) * confidence + 128) >> 8;
+        attenuation = smooth ? (confidence * target + 128) >> 8 : 0;
+    }
+    if (luma && (smooth || partial)) {
+        const int gain = CLIP3(0, 256, (hi - lo - 2 * scale) * 64 / scale);
+        blend += (gain * AOMMIN(256 - blend, 3 * blend) + 128) >> 8;
+    }
+    const bool neutral = !luma && !smooth && peak <= 64 * tolerance;
+    if (saved) {
+        saved->state = smooth ? TF_CHROMA_MATCH : neutral ? TF_CHROMA_NEUTRAL : TF_CHROMA_SKIP;
+    }
+    // In noisy footage a fixed cutoff would mistake grain for motion and prevent chroma denoising.
+    if (neutral) {
+        const int threshold = AOMMAX(tolerance * tolerance, 16 * (int)(energy / BLK_PELS));
+        for (int y = 0; y < width; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const int k = y * width + x, pos = y * p->stride + x;
+                const int src = highbd ? p->src16[pos] : p->src[pos];
+                const int dst = highbd ? p->dst16[k] : p->dst[k], d = dst - src;
+                const int v = d * d > threshold ? src : dst;
+                tf_store(p, highbd, k, v);
+            }
+        }
+        return;
+    }
+    if (smooth) {
+        for (int y = 1; y <= 8; ++y) {
+            for (int x = 1; !luma && x <= 8; ++x) {
+                grid[y][x] = ROUND_POWER_OF_TWO_SIGNED(grid[y][x] * blend, 6);
+                if (saved) {
+                    saved->bias[8 * (y - 1) + x - 1] = ROUND_POWER_OF_TWO_SIGNED(grid[y][x], 4);
+                }
+            }
+            grid[y][0] = 2 * grid[y][1] - grid[y][2];
+            grid[y][9] = 2 * grid[y][8] - grid[y][7];
+        }
+        for (int x = 0; x < 10; ++x) {
+            grid[0][x] = 2 * grid[1][x] - grid[2][x];
+            grid[9][x] = 2 * grid[8][x] - grid[7][x];
+        }
+    }
+    const int block = luma ? 16 : width;
+    for (int i = 0; i < (luma ? 16 : 1); ++i) {
+        const TfFit* f  = &fits[i];
+        const int    bx = i % 4 * block, by = i / 4 * block, span = 15 * abs(f->dx);
+        const int    bound = abs(f->mean) + span + 15 * abs(f->dy);
+        // A few moving pixels can skew the mean enough to shift an otherwise unchanged background.
+        const bool sparse = f->matches >= 128 ||
+            (coherent && f->matches >= 16 && abs(f->mean) >= 3072 * scale && f->peak <= 2 * (abs(f->mean) >> 11));
+        const int w = sparse ? 0 : blend, base = 24 * scale;
+        const int limit = !sparse && bound > (base << 11) ? tf_limit(p, f, bx, by, scale) : base;
+        // Partial correction can give a reference enough weight to wash out a flash.
+        if (!sparse && abs(f->mean) > (limit << 11)) {
+            continue;
+        }
+        // A thin moving edge on a stable background needs outlier rejection even with no lighting correction.
+        const bool edge = f->refit && f->stable >= 128 && f->peak > 3 * tolerance;
+        if (luma && !edge && (w ? bound : tf_taper(bound, scale, limit)) < 1024) {
+            continue;
+        }
+        const bool interpolate = smooth && (!luma || w);
+        for (int y = 0; y < block; ++y) {
+            const int row = f->mean + (2 * y - 15) * f->dy;
+            if (luma && !edge && !w && !sparse && tf_taper(abs(row) + span, scale, limit) < 1024) {
+                continue;
+            }
+            // Keep the grid lookups and predictor stores out of the sample loop so it can vectorize.
+            int buf[TF_BW];
+            if (interpolate) {
+                const int gy = (by + y + side / 2) / side;
+                int       col[10];
+                for (int j = 0; j < (luma ? 4 : 10); ++j) {
+                    const int k = bx / side + j;
+                    col[j]      = tf_mix(grid[gy][k], grid[gy + 1][k], y, side);
+                }
+                for (int x = 0; x < block; x += side / 2) {
+                    const int gx = (x + side / 2) / side;
+                    for (int j = 0; j < side / 2; ++j) {
+                        buf[x + j] = tf_round(tf_mix(col[gx], col[gx + 1], x + j, side), luma ? 3 : 16 - 2 * sub);
+                    }
+                }
+            } else {
+                for (int x = 0; x < block; ++x) {
+                    buf[x] = row + (2 * x - 15) * f->dx;
+                }
+            }
+            const int dst_row = (by + y) * width + bx, src_row = (by + y) * p->stride + bx;
+            for (int x = 0; x < block; ++x) {
+                const int k = dst_row + x, pos = src_row + x;
+                const int center = highbd ? p->src16[pos] : p->src[pos];
+                const int d      = (highbd ? p->dst16[k] : p->dst[k]) - center;
+                if (luma) {
+                    buf[x] = tf_luma_sample(f, center, d, buf[x], scale, limit, w, sparse, attenuation);
+                } else {
+                    const int err = d - CLIP3(-64 * scale, 64 * scale, buf[x]);
+                    buf[x]        = CLIP3(0, 256 * scale - 1, center + (d && abs(err) <= tolerance ? err : 0));
+                }
+            }
+            for (int x = 0; x < block; ++x) {
+                tf_store(p, highbd, dst_row + x, buf[x]);
+            }
+        }
+    }
+}
+
+void tf_match(TfPlane p, int plane, int sub, TfChromaGrid* saved) {
+    assert(sub == 0 || sub == 1);
+    if (plane == PLANE_Y && p.src16) {
+        tf_match_depth(&p, 0, true, NULL, true);
+    } else if (plane == PLANE_Y) {
+        tf_match_depth(&p, 0, true, NULL, false);
+    } else if (sub && p.src16) {
+        tf_match_depth(&p, 1, false, saved, true);
+    } else if (sub) {
+        tf_match_depth(&p, 1, false, saved, false);
+    } else {
+        tf_match_depth(&p, 0, false, saved, p.src16 != NULL);
+    }
+}
+
+static inline void tf_add_pair(const TfPlane* p, int pos, int stride, int j, int left, int right) {
+    const int a = pos - (j + 1) * stride, b = pos + j * stride;
+    tf_put(p, a, tf_dst(p, a) + left);
+    tf_put(p, b, tf_dst(p, b) + right);
+}
+
+// Each tile extrapolates its tint independently. Where the estimates disagree, the seam depends
+// on how much each reference contributed on either side.
+void svt_aom_tf_blend_chroma_edge(const TfChromaGrid* a, const TfChromaGrid* b, int refs, int center, uint8_t* dst,
+                                  uint16_t* dst16, int stride, int sub, bool vertical) {
+    const TfPlane p      = {NULL, NULL, stride, dst, dst16};
+    const int     across = vertical ? 1 : stride, along = vertical ? stride : 1;
+    const int     side = 8 >> sub, scale = dst16 ? 4 : 1;
+    const int     inc = vertical ? 1 : 8, end = vertical ? 3 : 12;
+    const int     limit = 192 * scale, cap = 64 * scale;
+    int           left[8] = {0}, right[8] = {0};
+    bool          active = false;
+    for (int i = 0; i < 8; ++i) {
+        const int j = vertical ? 8 * i : i, k = (i / 2) * (vertical ? 4 : 1);
+        for (int r = 0; r < refs; ++r) {
+            if (a[r].state == TF_CHROMA_SKIP || b[r].state == TF_CHROMA_SKIP) {
+                continue;
+            }
+            if (a[r].state != TF_CHROMA_MATCH && b[r].state != TF_CHROMA_MATCH) {
+                continue;
+            }
+            const int16_t *x = a[r].bias + j + 7 * inc, *y = b[r].bias + j;
+            const int      da = 2 * x[0] - x[-inc] - y[0], db = 2 * y[0] - y[inc] - x[0];
+            if (abs(x[0] - y[0]) > limit || abs(da) > limit || abs(db) > limit) {
+                continue;
+            }
+            left[i] += CLIP3(-cap, cap, da) * a[r].weight[k + end];
+            right[i] += CLIP3(-cap, cap, db) * b[r].weight[k];
+        }
+        if (left[i]) {
+            left[i] /= a[center].weight[k + end];
+        }
+        if (right[i]) {
+            right[i] /= b[center].weight[k];
+        }
+        active |= left[i] || right[i];
+    }
+    if (!active) {
+        return;
+    }
+    for (int i = 0; i < 8 * side; ++i) {
+        const int pos = i * along, cell = (i + side / 2) / side;
+        if (abs(tf_dst(&p, pos) - tf_dst(&p, pos - across)) > 12 * scale) {
+            continue;
+        }
+        const int lo = MAX(0, cell - 1), hi = MIN(7, cell);
+        const int dl = tf_mix(left[lo], left[hi], i, side), dr = tf_mix(right[lo], right[hi], i, side);
+        for (int j = 0; j < side / 2; ++j) {
+            const int w = side - 1 - 2 * j, shift = 12 - 2 * sub;
+            tf_add_pair(
+                &p, pos, across, j, ROUND_POWER_OF_TWO_SIGNED(dl * w, shift), ROUND_POWER_OF_TWO_SIGNED(dr * w, shift));
+        }
+    }
+}
+
+static inline int tf_original(const EbPictureBufferDesc* src, int x, int y, bool hbd, int c) {
+    const int v = src->buffer[c][y * src->stride[c] + x];
+    return hbd ? 4 * v + (src->buffer_bit_inc[c][y * src->stride_bit_inc[c] + x] >> 6) : v;
+}
+
+static void tf_correct_edges(const TfPlane* p, const EbPictureBufferDesc* src, int width, int height, bool vertical,
+                             int c, int block) {
+    const int across = vertical ? 1 : p->stride, along = vertical ? p->stride : 1;
+    const int scale = p->dst16 ? 4 : 1, cap = 6 * scale, dx = vertical, dy = !vertical;
+    for (int edge = block; edge + 4 <= (vertical ? width : height); edge += block) {
+        for (int start = 0; start + 8 <= (vertical ? height : width); start += 8) {
+            const int base = edge * across + start * along;
+            int       step = 0, change = 0, energy = 0, count = 0;
+            int       all_change = 0, all_step = 0, near_change = 0, activity = 0, used = 0;
+            int       pos_list[8], flat_positions[8];
+            for (int i = 0; i < 8; ++i) {
+                const int pos = base + i * along, gap = tf_dst(p, pos) - tf_dst(p, pos - across);
+                if (abs(gap) > cap) {
+                    continue;
+                }
+                const int x = vertical ? edge : start + i, y = vertical ? start + i : edge;
+                const int orig  = tf_original(src, x, y, p->dst16, c) - tf_original(src, x - dx, y - dy, p->dst16, c);
+                const int delta = gap - orig;
+                if (abs(orig) > cap || abs(delta) > cap) {
+                    continue;
+                }
+                pos_list[used++] = pos;
+                int slope        = 0;
+                for (int j = -4; j < 3; ++j) {
+                    const int k = pos + j * across;
+                    if (j != -1) {
+                        slope = AOMMAX(slope, abs(tf_dst(p, k + across) - tf_dst(p, k)));
+                    }
+                }
+                const int near_gap = tf_dst(p, pos + across) - tf_dst(p, pos - 2 * across);
+                // A linear ramp should contribute zero here, even where it crosses a block boundary.
+                const int jump = 4 * gap + near_gap - tf_dst(p, pos + 3 * across) + tf_dst(p, pos - 4 * across);
+                all_step += jump;
+                activity += slope;
+                all_change += delta;
+                near_change += near_gap - tf_original(src, x + dx, y + dy, p->dst16, c) +
+                    tf_original(src, x - 2 * dx, y - 2 * dy, p->dst16, c);
+                if (slope > 2 * scale) {
+                    continue;
+                }
+                step += jump;
+                change += delta;
+                energy += delta * delta;
+                flat_positions[count++] = pos;
+            }
+            const int* write_positions = flat_positions;
+            if (count < 5) {
+                // On a gradient, a seam should shift the inner and outer pairs in the same direction.
+                // Requiring both keeps isolated noise from driving the correction.
+                const int unit = scale * used;
+                if (used < 5 || activity > 5 * unit || abs(all_step) < 4 * unit || all_step * all_change <= 0 ||
+                    2 * all_change * near_change < 3 * unit * unit) {
+                    continue;
+                }
+                step            = all_step;
+                change          = AOMMIN(abs(all_change), abs(near_change));
+                count           = used;
+                write_positions = pos_list;
+            } else if (step * change <= 0 || (c && 4 * change * change < count * energy)) {
+                // TF may have softened a real edge, or a few noisy chroma samples may dominate the average.
+                continue;
+            }
+            const int limit = 4 * AOMMIN(3 * scale * count, 2 * abs(change));
+            for (int j = 0; j < 4; ++j) {
+                const int mag = (AOMMIN(limit, abs(step)) * (7 - 2 * j) + 32 * count) / (64 * count);
+                const int d   = step < 0 ? -mag : mag;
+                for (int i = 0; d && i < count; ++i) {
+                    tf_add_pair(p, write_positions[i], across, j, d, -d);
+                }
+            }
+        }
+    }
+}
+
+static void tf_finish(PictureParentControlSet* pcs, EbPictureBufferDesc* pic, int ss, bool hbd, int planes) {
+    const int                  cols = (pic->width + TF_BW - 1) / TF_BW, rows = (pic->height + TF_BH - 1) / TF_BH;
+    const int                  center = pcs->past_altref_nframes;
+    const int                  refs = center + pcs->future_altref_nframes + 1, pitch = 1 + (planes - 1) * refs;
+    const EbPictureBufferDesc* src = pcs->saved_src_pic;
+    for (int c = 0; c < planes; ++c) {
+        const int sub = c ? ss : 0, stride = pic->stride[c], width = TF_BW >> sub, side = 16 >> sub;
+        uint16_t* dst16 = hbd ? pcs->altref_buffer_highbd[c] + (pic->border >> sub) * (stride + 1) : NULL;
+        for (int i = 0; c && i < rows * cols; ++i) {
+            const int           pos  = (i / cols * stride + i % cols) * width;
+            uint8_t*            dst  = hbd ? NULL : pic->buffer[c] + pos;
+            uint16_t*           high = ADD_OFFSET_OR_NULL(dst16, pos);
+            const TfChromaGrid* g    = pcs->tf_chroma_grids + i * pitch + 1 + (c - 1) * refs;
+            if (i % cols) {
+                svt_aom_tf_blend_chroma_edge(g - pitch, g, refs, center, dst, high, stride, sub, true);
+            }
+            if (i >= cols) {
+                svt_aom_tf_blend_chroma_edge(g - cols * pitch, g, refs, center, dst, high, stride, sub, false);
+            }
+        }
+        if (!src) {
+            continue;
+        }
+        const TfPlane p = {NULL, NULL, stride, pic->buffer[c], dst16};
+        const int     w = AOMMIN(src->width, pic->width) >> sub, h = AOMMIN(src->height, pic->height) >> sub;
+        tf_correct_edges(&p, src, w, h, true, c, side);
+        tf_correct_edges(&p, src, w, h, false, c, side);
+        if (pcs->noise_levels_log1p_fp16[c] >= TF_TEXTURE_NOISE_LIMIT) {
+            continue;
+        }
+        const TfChromaGrid* grid = pcs->tf_chroma_grids + (c ? 1 + (c - 1) * refs + center : 0);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w;) {
+                const int rx = (x + side / 2) / side, ry = (y + side / 2) / side;
+                const int end = AOMMIN(w, rx * side + side / 2);
+                int       v[4];
+                for (int q = 0; q < 4; ++q) {
+                    const int bx = CLIP3(0, (w - 1) / side, rx - 1 + q % 2);
+                    const int by = CLIP3(0, (h - 1) / side, ry - 1 + q / 2);
+                    v[q]         = grid[(by / 4 * cols + bx / 4) * pitch].bias[by % 4 * 4 + bx % 4];
+                }
+                const int a = tf_mix(v[0], v[2], y, side), b = tf_mix(v[1], v[3], y, side);
+                if (!(a | b)) {
+                    x = end;
+                }
+                for (; x < end; ++x) {
+                    const int k = y * stride + x, value = tf_dst(&p, k);
+                    const int d = tf_original(src, x, y, hbd, c) - value;
+                    tf_put(&p, k, value + ROUND_POWER_OF_TWO_SIGNED(d * tf_mix(a, b, x, side), 15 - 2 * sub));
+                }
+            }
+        }
+    }
+    EB_FREE_ARRAY(pcs->tf_chroma_grids);
+    if (pcs->slice_type != I_SLICE && !pcs->compute_psnr && !pcs->compute_ssim &&
+        pcs->scs->static_config.superres_mode == SUPERRES_NONE) {
+        EB_DELETE(pcs->saved_src_pic);
+    }
+}
+
 void svt_aom_get_final_filtered_pixels_c(MeContext* me_ctx, EbByte* src_center_ptr_start,
                                          uint16_t** altref_buffer_highbd_start, uint32_t** accum, uint16_t** count,
                                          const uint32_t* stride, int blk_y_src_offset, int blk_ch_src_offset,
@@ -2756,7 +3359,8 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
     }
     /*Calculation of log and dceay_factor possible to move to estimate_noise() and calculate one time for GOP*/
     //decay_control * (0.7 + log1p(noise_levels[PLANE_Y]))
-    int32_t n_decay_fp10 = svt_aom_tf_n_decay_fp10(decay_control[PLANE_Y], noise_levels_log1p_fp16[PLANE_Y]);
+    int32_t       n_decay_fp10      = svt_aom_tf_n_decay_fp10(decay_control[PLANE_Y], noise_levels_log1p_fp16[PLANE_Y]);
+    const int32_t static_decay_fp10 = 2 * svt_aom_tf_n_decay_fp10(decay_control[PLANE_Y], 0);
     //2 * n_decay * n_decay * q_decay * (s_decay always is 1);
     /*
          * TF STRENGTH CALCULATION
@@ -2764,62 +3368,26 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
     // Get the frame update type for the current frame
     const uint32_t frame_update_type = svt_aom_get_frame_update_type(centre_pcs);
 
-    if (scs->static_config.enable_tf == 1) {
-        // tf_shift_factor is manually adjusted by the user via --tf-strength
-        // 10 + (4 - 0) = 14 (8x weaker)
-        // 10 + (4 - 1) = 13 (4x weaker)
-        // 10 + (4 - 2) = 12 (2x weaker)
-        // 10 + (4 - 3) = 11 (default)
-        // 10 + (4 - 4) = 10 (2x stronger)
-        const uint8_t tf_shift_factor = 10 + (4 - scs->static_config.tf_strength);
-        assert(tf_shift_factor <= 14);
-
-        // kf_tf_shift_factor is manually adjusted by the user via --kf-tf-strength
-        // 10 + (4 - (0)) = 14 (Disables alt-ref TF on keyframes)
-        // 10 + (4 - (1)) = 13 (4x weaker, HDR default)
-        // 10 + (4 - (2)) = 12 (2x weaker)
-        // 10 + (4 - (3)) = 11 (mainline default)
-        // 10 + (4 - (4)) = 10 (2x stronger)
-        const uint8_t kf_tf_shift_factor = 10 + (4 - scs->static_config.kf_tf_strength);
-        assert(kf_tf_shift_factor <= 14);
-
-        /* mainline behavior: kf_tf_shift_factor is 1 + tf strength when using Tune 0 (VQ)
-        uint8_t kf_tf_shift_factor = tf_shift_factor;
-
-        if (scs->vq_ctrls.sharpness_ctrls.tf) {
-            kf_tf_shift_factor = MIN(14, kf_tf_shift_factor + 1);
-        }
-        */
-
-        // when kf_tf_shift_factor is 14, we disable tf on keyframes
-        if (frame_update_type == SVT_AV1_KF_UPDATE && kf_tf_shift_factor == 14) {
-            ctx->tf_decay_factor_fp16[PLANE_Y] = 0;
-            ctx->tf_decay_factor_fp16[PLANE_U] = 0;
-            ctx->tf_decay_factor_fp16[PLANE_V] = 0;
-        } else if (frame_update_type == SVT_AV1_KF_UPDATE) {
-            svt_av1_calculate_decay_factor(ctx->tf_decay_factor_fp16,
-                                           &n_decay_fp10,
-                                           q_decay_fp8,
-                                           decay_control[PLANE_U],
-                                           decay_control[PLANE_V],
-                                           noise_levels_log1p_fp16,
-                                           kf_tf_shift_factor,
-                                           ctx->tf_chroma);
-        } else {
-            svt_av1_calculate_decay_factor(ctx->tf_decay_factor_fp16,
-                                           &n_decay_fp10,
-                                           q_decay_fp8,
-                                           decay_control[PLANE_U],
-                                           decay_control[PLANE_V],
-                                           noise_levels_log1p_fp16,
-                                           tf_shift_factor,
-                                           ctx->tf_chroma);
-        }
-    }
+    const int                       planes = ctx->tf_chroma ? MAX_PLANES : 1;
+    const bool                      key    = frame_update_type == SVT_AV1_KF_UPDATE;
+    const EbSvtAv1EncConfiguration* cfg    = &scs->static_config;
+    assert(cfg->enable_tf == 1 || cfg->enable_tf == 2);
+    // Manual TF uses --tf-strength for inter frames and --kf-tf-strength for keyframes.
+    // Decay factors are relative to strength 3.
+    // 14 - 0 = 14 (8x weaker on inter frames, zero decay on keyframes)
+    // 14 - 1 = 13 (4x weaker, SVT-AV1-HDR default)
+    // 14 - 2 = 12 (2x weaker)
+    // 14 - 3 = 11 (mainline default)
+    // 14 - 4 = 10 (2x stronger)
+    const int manual_shift = 14 - (key ? cfg->kf_tf_strength : cfg->tf_strength);
+    const int refs = index_center + centre_pcs->future_altref_nframes + 1, pitch = 1 + (planes - 1) * refs;
     for (uint32_t blk_row = y_b64_start_idx; blk_row < y_b64_end_idx; blk_row++) {
         for (uint32_t blk_col = x_b64_start_idx; blk_col < x_b64_end_idx; blk_col++) {
             int blk_y_src_offset  = (blk_col * TF_BW) + (blk_row * TF_BH) * stride[PLANE_Y];
             int blk_ch_src_offset = (blk_col * blk_width_ch) + (blk_row * blk_height_ch) * stride[PLANE_U];
+
+            TfChromaGrid* grids = ADD_OFFSET_OR_NULL(centre_pcs->tf_chroma_grids,
+                                                     (blk_row * blk_cols + blk_col) * pitch);
 
             // Central filtering assigns the whole padded 64x64 luma tile and
             // active chroma rectangle before reference filtering reads them.
@@ -2844,6 +3412,13 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
                 }
             }
 
+            TfPlane tile[MAX_PLANES];
+            for (int c = 0; c < planes; ++c) {
+                tile[c] = (TfPlane){src_center_ptr[c], altref_buffer_highbd_ptr[c], stride[c], pred[c], pred_16bit[c]};
+                for (int i = 0; c && grids && i < 16; ++i) {
+                    grids[1 + (c - 1) * refs + index_center].weight[i] = TF_PLANEWISE_FILTER_WEIGHT_SCALE;
+                }
+            }
             if (!is_highbd) {
                 apply_filtering_central(
                     ctx, input_picture_ptr_central, src_center_ptr, accum, count, TF_BW, TF_BH, ss_x, ss_y);
@@ -2964,35 +3539,36 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
                                                 ss_x,
                                                 (ctx->tf_ctrls.use_8bit_subpel) ? EB_EIGHT_BIT : encoder_bit_depth);
 
-                        if (scs->static_config.enable_tf == 2) {
-                            uint8_t adaptive_tf_shift_factor = calculate_tf_shift_factor(ctx);
-                            assert(adaptive_tf_shift_factor <= 14);
-                            const uint8_t kf_tf_shift_factor = CLIP3(0, 14, adaptive_tf_shift_factor + 1);
-                            assert(kf_tf_shift_factor <= 14);
-
-                            if (frame_update_type == SVT_AV1_KF_UPDATE && kf_tf_shift_factor == 14) {
-                                ctx->tf_decay_factor_fp16[PLANE_Y] = 0;
-                                ctx->tf_decay_factor_fp16[PLANE_U] = 0;
-                                ctx->tf_decay_factor_fp16[PLANE_V] = 0;
-                            } else if (frame_update_type == SVT_AV1_KF_UPDATE) {
-                                svt_av1_calculate_decay_factor(ctx->tf_decay_factor_fp16,
-                                                               &n_decay_fp10,
-                                                               q_decay_fp8,
-                                                               decay_control[PLANE_U],
-                                                               decay_control[PLANE_V],
-                                                               noise_levels_log1p_fp16,
-                                                               kf_tf_shift_factor,
-                                                               ctx->tf_chroma);
-                            } else {
-                                svt_av1_calculate_decay_factor(ctx->tf_decay_factor_fp16,
-                                                               &n_decay_fp10,
-                                                               q_decay_fp8,
-                                                               decay_control[PLANE_U],
-                                                               decay_control[PLANE_V],
-                                                               noise_levels_log1p_fp16,
-                                                               adaptive_tf_shift_factor,
-                                                               ctx->tf_chroma);
+                        int32_t luma_decay_fp10 = n_decay_fp10;
+                        // Spatial noise estimates can mistake stationary texture for noise.
+                        if (n_decay_fp10 > static_decay_fp10) {
+                            const EbPictureBufferDesc* ref = list_input_picture_ptr[frame_index];
+                            const uint8_t* r       = ref->y_buffer + blk_row * TF_BH * ref->y_stride + blk_col * TF_BW;
+                            const uint8_t* s       = src_center_ptr_start[PLANE_Y] + blk_y_src_offset;
+                            int            matches = 0;
+                            for (int y = 0; y < TF_BH; y += 8) {
+                                for (int x = 0; x < TF_BW; ++x) {
+                                    matches += s[y * stride[PLANE_Y] + x] == r[y * ref->y_stride + x];
+                                }
                             }
+                            if (matches >= BLK_PELS / 8 * 5 / 8) {
+                                luma_decay_fp10 = static_decay_fp10;
+                            }
+                        }
+                        const int shift = cfg->enable_tf == 1 ? manual_shift
+                                                              : AOMMIN(14, calculate_tf_shift_factor(ctx) + key);
+                        assert(shift >= 10 && shift <= 14);
+                        if (key && shift == 14) {
+                            memset(ctx->tf_decay_factor_fp16, 0, sizeof(ctx->tf_decay_factor_fp16));
+                        } else {
+                            svt_av1_calculate_decay_factor(ctx->tf_decay_factor_fp16,
+                                                           &luma_decay_fp10,
+                                                           q_decay_fp8,
+                                                           decay_control[PLANE_U],
+                                                           decay_control[PLANE_V],
+                                                           noise_levels_log1p_fp16,
+                                                           shift,
+                                                           ctx->tf_chroma);
                         }
 
                         if (ctx->tf_use_pred_64x64_only_th &&
@@ -3018,6 +3594,7 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
                                                              stride,
                                                              is_highbd);
                         } else {
+                            ctx->tf_64_on_32 = 0;
                             // 32x32 Sub-Pel search
                             for (int block_row = 0; block_row < 2; block_row++) {
                                 for (int block_col = 0; block_col < 2; block_col++) {
@@ -3044,7 +3621,7 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
                             uint64_t sum_32x32_block_error = ctx->tf_32x32_block_error[0] +
                                 ctx->tf_32x32_block_error[1] + ctx->tf_32x32_block_error[2] +
                                 ctx->tf_32x32_block_error[3];
-                            if ((ctx->tf_64x64_block_error * 14 < sum_32x32_block_error * 16) &&
+                            if ((ctx->tf_64_on_32 * 7 < sum_32x32_block_error * 8) &&
                                 ctx->tf_64x64_block_error < (1 << 18)) {
                                 tf_64x64_inter_prediction(centre_pcs,
                                                           ctx,
@@ -3077,6 +3654,9 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
                                                    0,
                                                    sizeof(ctx->tf_16x16_block_split_flag[ctx->idx_32x32][0]) * 4);
                                         } else {
+                                            memset(ctx->tf_32_on_16, 0, sizeof(ctx->tf_32_on_16));
+                                            memset(ctx->tf_16_on_8, 0, sizeof(ctx->tf_16_on_8));
+                                            memset(ctx->tf_32_on_8, 0, sizeof(ctx->tf_32_on_8));
                                             tf_16x16_sub_pel_search(
                                                 centre_pcs,
                                                 ctx,
@@ -3130,6 +3710,13 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
                             }
                         }
 
+                        for (int c = 0; c < planes; ++c) {
+                            if (!ctx->tf_decay_factor_fp16[c]) {
+                                continue;
+                            }
+                            TfChromaGrid* g = c && grids ? grids + 1 + (c - 1) * refs + frame_index : NULL;
+                            tf_match(tile[c], c, ss_x, g);
+                        }
                         for (int block_row = 0; block_row < 2; block_row++) {
                             for (int block_col = 0; block_col < 2; block_col++) {
                                 ctx->tf_block_col = block_col;
@@ -3153,10 +3740,29 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
                                                                  encoder_bit_depth);
                             }
                         }
+                        // The seam correction needs the exact weights used by the SIMD and zero-motion paths.
+                        for (int c = 1; grids && c < planes; ++c) {
+                            TfChromaGrid* g = grids + 1 + (c - 1) * refs;
+                            const int     w = stride_pred[c];
+                            for (int i = 0; i < 16; ++i) {
+                                const int total           = count[c][(i / 4 * w + i % 4) * (w / 4)];
+                                g[frame_index].weight[i]  = total - g[index_center].weight[i];
+                                g[index_center].weight[i] = total;
+                            }
+                        }
                     }
                 }
             }
-
+            for (int c = 0; grids && c < planes; ++c) {
+                const int     noise = noise_levels_log1p_fp16[c], block = c ? 16 >> ss_x : 16;
+                TfChromaGrid* grid = grids + (c ? 1 + (c - 1) * refs + index_center : 0);
+                for (int i = 0; noise < TF_TEXTURE_NOISE_LIMIT && i < 16; ++i) {
+                    const int x = i % 4 * block, y = i / 4 * block, w = count[c][y * block * 4 + x];
+                    if (w > TF_PLANEWISE_FILTER_WEIGHT_SCALE) {
+                        grid->bias[i] = tf_texture(&tile[c], x, y, block, noise, accum[c], w);
+                    }
+                }
+            }
             // Normalize filter output to produce temporally filtered frame
             get_final_filtered_pixels(ctx,
                                       src_center_ptr_start,
@@ -3322,7 +3928,7 @@ static EbErrorType produce_temporally_filtered_pic_ld(PictureParentControlSet** 
         assert(tf_shift_factor <= 14);
 
         // kf_tf_shift_factor is manually adjusted by the user via --kf-tf-strength
-        // 10 + (4 - (0)) = 14 (Disables alt-ref TF on keyframes)
+        // 10 + (4 - (0)) = 14 (zero decay on keyframes)
         // 10 + (4 - (1)) = 13 (4x weaker, HDR default)
         // 10 + (4 - (2)) = 12 (2x weaker)
         // 10 + (4 - (3)) = 11 (mainline default)
@@ -3338,7 +3944,6 @@ static EbErrorType produce_temporally_filtered_pic_ld(PictureParentControlSet** 
         }
         */
 
-        // when kf_tf_shift_factor is 14, we disable tf on keyframes
         if (frame_update_type == SVT_AV1_KF_UPDATE && kf_tf_shift_factor == 14) {
             ctx->tf_decay_factor_fp16[PLANE_Y] = 0;
             ctx->tf_decay_factor_fp16[PLANE_U] = 0;
@@ -3989,7 +4594,18 @@ EbErrorType svt_av1_init_temporal_filtering(PictureParentControlSet** pcs_list, 
     //only one performs any picture based prep
     svt_block_on_mutex(centre_pcs->temp_filt_mutex);
     if (centre_pcs->temp_filt_prep_done == 0) {
-        centre_pcs->temp_filt_prep_done = 1;
+        centre_pcs->temp_filt_prep_done          = 1;
+        const EbPictureBufferDesc*      unscaled = centre_pcs->enhanced_unscaled_pic;
+        const EbSvtAv1EncConfiguration* cfg      = &centre_pcs->scs->static_config;
+        const size_t tiles    = ((unscaled->width + TF_BW - 1) / TF_BW) * ((unscaled->height + TF_BH - 1) / TF_BH);
+        const int    refs     = index_center + centre_pcs->future_altref_nframes + 1;
+        const bool   disabled = cfg->enable_tf == 1 && !cfg->kf_tf_strength &&
+            svt_aom_get_frame_update_type(centre_pcs) == SVT_AV1_KF_UPDATE;
+        centre_pcs->tf_chroma_grids = NULL;
+        if (tiles > 1 && refs > 1 && cfg->pred_structure != LOW_DELAY && !disabled) {
+            const int planes = me_context_ptr->me_ctx->tf_chroma ? MAX_PLANES : 1;
+            EB_CALLOC_ARRAY_NO_CHECK(centre_pcs->tf_chroma_grids, tiles * (1 + (planes - 1) * refs));
+        }
         // Pad chroma reference samples - once only per picture
         for (int i = 0; i < (centre_pcs->past_altref_nframes + centre_pcs->future_altref_nframes + 1); i++) {
             EbPictureBufferDesc* pic_ptr_ref = pcs_list[i]->enhanced_pic;
@@ -4016,9 +4632,10 @@ EbErrorType svt_av1_init_temporal_filtering(PictureParentControlSet** pcs_list, 
             ((search_type == SUPERRES_AUTO_DUAL) || (search_type == SUPERRES_AUTO_ALL)) // auto-dual or auto-all
             && ((frame_update_type == SVT_AV1_KF_UPDATE) ||
                 (frame_update_type == SVT_AV1_ARF_UPDATE)); // recode only applies to key and arf
-        if ((centre_pcs->compute_psnr || centre_pcs->compute_ssim) || superres_recode_enabled) {
+        if ((centre_pcs->tf_chroma_grids && me_context_ptr->me_ctx->tf_chroma) || centre_pcs->compute_psnr ||
+            centre_pcs->compute_ssim || superres_recode_enabled) {
             save_src_pic_buffers(centre_pcs);
-        } else if (centre_pcs->slice_type == I_SLICE) {
+        } else if (centre_pcs->tf_chroma_grids || centre_pcs->slice_type == I_SLICE) {
             save_y_src_pic_buffers(centre_pcs);
         }
     }
@@ -4058,6 +4675,14 @@ EbErrorType svt_av1_init_temporal_filtering(PictureParentControlSet** pcs_list, 
     centre_pcs->tf_tot_vert_blks += me_context_ptr->me_ctx->tf_tot_vert_blks;
 
     if (centre_pcs->temp_filt_seg_acc == centre_pcs->tf_segments_total_count) {
+        // Neighboring tiles can belong to different segments. Adjusting a shared edge earlier would race their writes.
+        if (centre_pcs->tf_chroma_grids) {
+            tf_finish(centre_pcs,
+                      list_input_picture_ptr[index_center],
+                      ss_x,
+                      is_highbd,
+                      me_context_ptr->me_ctx->tf_chroma ? MAX_PLANES : 1);
+        }
 #if DEBUG_TF
         if (!is_highbd) {
             save_YUV_to_file("filtered_picture.yuv",
