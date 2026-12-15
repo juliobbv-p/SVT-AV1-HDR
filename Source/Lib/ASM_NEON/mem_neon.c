@@ -14,16 +14,9 @@
 #include "common_dsp_rtcd.h"
 
 static inline void copy_4xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height) {
-    if (height & 1) {
-        *(uint32_t*)dst = *(uint32_t*)src;
-        src += src_stride;
-        dst += dst_stride;
-    }
+    assert(height % 2 == 0);
     height >>= 1;
 
-    if (height == 0) {
-        return;
-    }
     do {
         *(uint32_t*)dst                = *(uint32_t*)src;
         *(uint32_t*)(dst + dst_stride) = *(uint32_t*)(src + src_stride);
@@ -34,16 +27,9 @@ static inline void copy_4xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uin
 }
 
 static inline void copy_8xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height) {
-    if (height & 1) {
-        vst1_u8(dst, vld1_u8(src));
-        src += src_stride;
-        dst += dst_stride;
-    }
+    assert(height % 2 == 0);
     height >>= 1;
 
-    if (height == 0) {
-        return;
-    }
     do {
         vst1_u8(dst, vld1_u8(src));
         vst1_u8(dst + dst_stride, vld1_u8(src + src_stride));
@@ -54,16 +40,9 @@ static inline void copy_8xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uin
 }
 
 static inline void copy_16xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height) {
-    if (height & 1) {
-        vst1q_u8(dst, vld1q_u8(src));
-        src += src_stride;
-        dst += dst_stride;
-    }
+    assert(height % 2 == 0);
     height >>= 1;
 
-    if (height == 0) {
-        return;
-    }
     do {
         vst1q_u8(dst, vld1q_u8(src));
         vst1q_u8(dst + dst_stride, vld1q_u8(src + src_stride));
@@ -89,7 +68,7 @@ static inline void copy_16Xxh(uint8_t* src, uint32_t src_stride, uint8_t* dst, u
 
 void svt_av1_copy_wxh_8bit_neon(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height,
                                 uint32_t width) {
-    switch (width) {
+    switch ((height & 1) ? 0 : width) {
     case 4:
         copy_4xh(src, src_stride, dst, dst_stride, height);
         break;
@@ -121,7 +100,7 @@ void svt_av1_copy_wxh_16bit_neon(uint16_t* src, uint32_t src_stride, uint16_t* d
     uint32_t dst_stride8 = dst_stride * 2;
     uint32_t width8      = width * 2;
 
-    switch (width) {
+    switch ((height & 1) ? 0 : width) {
     case 4:
         copy_8xh(src8, src_stride8, dst8, dst_stride8, height);
         break;
