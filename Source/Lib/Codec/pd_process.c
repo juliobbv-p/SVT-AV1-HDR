@@ -3940,16 +3940,12 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
     pcs->is_noise_level = (pd_ctx->last_i_noise_levels_log1p_fp16[0] >= VQ_NOISE_LVL_TH);
     // Adjust the number of filtering frames
     int offset = pcs->tf_ctrls.modulate_pics ? ref_pics_modulation(pcs, noise_levels_log1p_fp16[0]) : 0;
+    memset(pcs->temp_filt_pcs_list, 0, sizeof(pcs->temp_filt_pcs_list));
     if (scs->static_config.pred_structure != RANDOM_ACCESS) {
         int num_past_pics   = pcs->tf_ctrls.num_past_pics + (pcs->tf_ctrls.modulate_pics ? offset : 0);
         num_past_pics       = MIN(pcs->tf_ctrls.max_num_past_pics, num_past_pics);
         int num_future_pics = pcs->tf_ctrls.num_future_pics + (pcs->tf_ctrls.modulate_pics ? offset : 0);
         num_future_pics     = MIN(pcs->tf_ctrls.max_num_future_pics, num_future_pics);
-        //initilize list
-        for (int pic_itr = 0; pic_itr < ALTREF_MAX_NFRAMES; pic_itr++) {
-            pcs->temp_filt_pcs_list[pic_itr] = NULL;
-        }
-
         //get previous
         for (int pic_itr = 0; pic_itr < num_past_pics; pic_itr++) {
             int32_t idx = search_this_pic(
@@ -4003,11 +3999,6 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
         pcs->future_altref_nframes = actual_future_pics;
     } else {
         if (svt_aom_is_delayed_intra(pcs)) {
-            //initilize list
-            for (int pic_itr = 0; pic_itr < ALTREF_MAX_NFRAMES; pic_itr++) {
-                pcs->temp_filt_pcs_list[pic_itr] = NULL;
-            }
-
             pcs->temp_filt_pcs_list[0] = pcs;
             uint32_t num_future_pics   = pcs->tf_ctrls.num_future_pics + (pcs->tf_ctrls.modulate_pics ? offset : 0);
             num_future_pics            = MIN(pcs->tf_ctrls.max_num_future_pics, num_future_pics);
@@ -4032,11 +4023,7 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
                         pd_ctx->mg_pictures_array[idx_1]->frame_height != pcs->frame_height) {
                         break;
                     }
-                    pcs->temp_filt_pcs_list[pic_i + 1]                        = pd_ctx->mg_pictures_array[idx_1];
-                    uint8_t active_region_cnt                                 = 0;
-                    pd_ctx->mg_pictures_array[idx_1]->tf_ahd_error_to_central = calc_ahd(
-                        scs, pcs, pd_ctx->mg_pictures_array[idx_1], &active_region_cnt);
-                    pd_ctx->mg_pictures_array[idx_1]->tf_active_region_present = active_region_cnt > 0;
+                    pcs->temp_filt_pcs_list[pic_i + 1] = pd_ctx->mg_pictures_array[idx_1];
                 } else {
                     break;
                 }
@@ -4046,11 +4033,6 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
             pcs->future_altref_nframes = pic_i;
         } else {
             if (pcs->idr_flag) {
-                //initilize list
-                for (int pic_itr = 0; pic_itr < ALTREF_MAX_NFRAMES; pic_itr++) {
-                    pcs->temp_filt_pcs_list[pic_itr] = NULL;
-                }
-
                 pcs->temp_filt_pcs_list[0] = pcs;
                 uint32_t num_future_pics   = pcs->tf_ctrls.num_future_pics + (pcs->tf_ctrls.modulate_pics ? offset : 0);
                 num_future_pics            = MIN(pcs->tf_ctrls.max_num_future_pics, num_future_pics);
@@ -4071,9 +4053,6 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
                             break;
                         }
                         pcs->temp_filt_pcs_list[pic_i + num_past_pics + 1] = pcs_itr;
-                        uint8_t active_region_cnt                          = 0;
-                        pcs_itr->tf_ahd_error_to_central  = calc_ahd(scs, pcs, pcs_itr, &active_region_cnt);
-                        pcs_itr->tf_active_region_present = active_region_cnt > 0;
                     } else {
                         break;
                     }
@@ -4095,10 +4074,6 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
                     num_future_pics,
                     svt_aom_tf_max_ref_per_struct(pcs->hierarchical_levels, pcs->temporal_layer_index ? 2 : 1, 1));
 
-                // Initialize list
-                for (int pic_itr = 0; pic_itr < ALTREF_MAX_NFRAMES; pic_itr++) {
-                    pcs->temp_filt_pcs_list[pic_itr] = NULL;
-                }
                 // limit the number of pictures to make sure there are enough pictures in the buffer. i.e. Intra CRA case
                 // limit the number of pictures to make sure there are enough pictures in the buffer. i.e. Intra CRA case
                 num_past_pics = MIN(
@@ -4114,11 +4089,7 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
                             pd_ctx->mg_pictures_array[idx]->frame_height != pcs->frame_height) {
                             break;
                         }
-                        pcs->temp_filt_pcs_list[pic_itr]                        = pd_ctx->mg_pictures_array[idx];
-                        uint8_t active_region_cnt                               = 0;
-                        pd_ctx->mg_pictures_array[idx]->tf_ahd_error_to_central = calc_ahd(
-                            scs, pcs, pd_ctx->mg_pictures_array[idx], &active_region_cnt);
-                        pd_ctx->mg_pictures_array[idx]->tf_active_region_present = active_region_cnt > 0;
+                        pcs->temp_filt_pcs_list[pic_itr] = pd_ctx->mg_pictures_array[idx];
                     }
                 }
                 int actual_future_pics = 0;
@@ -4136,9 +4107,6 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
                             break;
                         }
                         pcs->temp_filt_pcs_list[pic_i + num_past_pics + 1] = pcs_itr;
-                        uint8_t active_region_cnt                          = 0;
-                        pcs_itr->tf_ahd_error_to_central  = calc_ahd(scs, pcs, pcs_itr, &active_region_cnt);
-                        pcs_itr->tf_active_region_present = active_region_cnt > 0;
                         actual_future_pics++;
                     } else {
                         break;
@@ -4156,9 +4124,6 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
                                 pcs_itr->frame_width == pcs->frame_width &&
                                 pcs_itr->frame_height == pcs->frame_height) {
                                 pcs->temp_filt_pcs_list[pic_i_future + num_past_pics + 1] = pcs_itr;
-                                uint8_t active_region_cnt                                 = 0;
-                                pcs_itr->tf_ahd_error_to_central  = calc_ahd(scs, pcs, pcs_itr, &active_region_cnt);
-                                pcs_itr->tf_active_region_present = active_region_cnt > 0;
                                 actual_future_pics++;
                                 break; //exist the pre-ass loop, go search the next
                             }
@@ -4167,6 +4132,19 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
                 }
                 pcs->past_altref_nframes   = num_past_pics;
                 pcs->future_altref_nframes = actual_future_pics;
+            }
+        }
+
+        // A one-picture tail has neither a past picture in its mini-GOP nor a future picture in the queue.
+        if (scs->static_config.enable_tf == 3 && pcs->end_of_sequence_flag && !pcs->idr_flag &&
+            !pcs->past_altref_nframes && !pcs->future_altref_nframes) {
+            PictureParentControlSet* prev = pd_ctx->tf_pic_arr_cnt ? pd_ctx->tf_pic_array[0]
+                                                                   : pd_ctx->prev_delayed_intra;
+            if (prev && prev->picture_number + 1 == pcs->picture_number && prev->frame_width == pcs->frame_width &&
+                prev->frame_height == pcs->frame_height) {
+                pcs->temp_filt_pcs_list[0] = prev;
+                pcs->temp_filt_pcs_list[1] = pcs;
+                pcs->past_altref_nframes   = 1;
             }
         }
 
@@ -4181,8 +4159,12 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
 
             for (int i = 0; i < (centre_pcs->past_altref_nframes + centre_pcs->future_altref_nframes + 1); i++) {
                 if (i != centre_pcs->past_altref_nframes) {
-                    tot_luma += pcs->temp_filt_pcs_list[i]->avg_luma;
-                    tot_err += pcs->temp_filt_pcs_list[i]->tf_ahd_error_to_central;
+                    PictureParentControlSet* ref    = pcs->temp_filt_pcs_list[i];
+                    uint8_t                  active = 0;
+                    ref->tf_ahd_error_to_central    = calc_ahd(scs, pcs, ref, &active);
+                    ref->tf_active_region_present   = active > 0;
+                    tot_luma += ref->avg_luma;
+                    tot_err += ref->tf_ahd_error_to_central;
                 }
             }
             centre_pcs->tf_avg_luma = tot_luma / (centre_pcs->past_altref_nframes + centre_pcs->future_altref_nframes);
@@ -4193,22 +4175,22 @@ static EbErrorType derive_tf_window_params(SequenceControlSet* scs, EncodeContex
     return EB_ErrorNone;
 }
 
-/*
-store this input  picture to be used for TF-ing of upcoming base
-increment live count of the required ressources to be used by TF of upcoming base.
-will be released once TF is done
-*/
-static void low_delay_store_tf_pictures(SequenceControlSet* scs, PictureParentControlSet* pcs,
-                                        PictureDecisionContext* ctx) {
-    const uint32_t mg_size  = 1 << (IS_SFRAME_FLEXIBLE_INSERT(scs->static_config.sframe_mode)
-                                        ? (uint32_t)ctx->sframe_hier_lvls
-                                        : scs->static_config.hierarchical_levels);
-    const uint32_t tot_past = scs->tf_params_per_type[1].max_num_past_pics;
-    if (pcs->temporal_layer_index != 0 && pcs->pic_idx_in_mg + 1 + tot_past >= mg_size) {
-        //store this picture to be used for TF-ing upcoming base
+static void store_tf_picture(SequenceControlSet* scs, PictureParentControlSet* pcs, PictureDecisionContext* ctx) {
+    const EbSvtAv1EncConfiguration* cfg   = &scs->static_config;
+    bool                            store = false;
+    if (cfg->pred_structure == RANDOM_ACCESS) {
+        // The previous mini-GOP can leave picture decision before the last frame starts filtering.
+        store = cfg->enable_tf == 3 && pcs->tf_ctrls.enabled && pcs->future_altref_nframes == 1 &&
+            pcs->temp_filt_pcs_list[pcs->past_altref_nframes + 1]->end_of_sequence_flag &&
+            cfg->superres_mode == SUPERRES_NONE && cfg->resize_mode == RESIZE_NONE;
+    } else if (scs->tf_params_per_type[1].enabled) {
+        const uint32_t levels = IS_SFRAME_FLEXIBLE_INSERT(cfg->sframe_mode) ? (uint32_t)ctx->sframe_hier_lvls
+                                                                            : cfg->hierarchical_levels;
+        const uint32_t past   = scs->tf_params_per_type[1].max_num_past_pics;
+        store                 = pcs->pic_idx_in_mg + 1 + past >= (1u << levels);
+    }
+    if (store) {
         ctx->tf_pic_array[ctx->tf_pic_arr_cnt++] = pcs;
-
-        //increment live count of these ressources to be used by TF of upcoming base. will be released once TF is done.
         svt_object_inc_live_count(pcs->p_pcs_wrapper_ptr, 1);
         svt_object_inc_live_count(pcs->input_pic_wrapper, 1);
         svt_object_inc_live_count(pcs->pa_ref_pic_wrapper, 1);
@@ -4219,10 +4201,7 @@ static void low_delay_store_tf_pictures(SequenceControlSet* scs, PictureParentCo
     }
 }
 
-/*
- TF is done, release ressources and reset the tf picture buffer.
-*/
-static void low_delay_release_tf_pictures(PictureDecisionContext* ctx) {
+static void release_tf_pictures(PictureDecisionContext* ctx) {
     for (uint32_t pic_it = 0; pic_it < ctx->tf_pic_arr_cnt; pic_it++) {
         PictureParentControlSet* past_pcs = ctx->tf_pic_array[pic_it];
 
@@ -4271,9 +4250,6 @@ static void mctf_frame_st(SequenceControlSet* scs, PictureParentControlSet* pcs)
 */
 static void mctf_frame(SequenceControlSet* scs, PictureParentControlSet* pcs, PictureDecisionContext* pd_ctx) {
 #if CONFIG_ENABLE_TEMPORAL_FILTERING
-    if (scs->static_config.pred_structure != RANDOM_ACCESS && scs->tf_params_per_type[1].enabled) {
-        low_delay_store_tf_pictures(scs, pcs, pd_ctx);
-    }
     if (pcs->tf_ctrls.enabled) {
         derive_tf_window_params(scs, scs->enc_ctx, pcs, pd_ctx);
         pcs->temp_filt_prep_done = 0;
@@ -4326,9 +4302,11 @@ static void mctf_frame(SequenceControlSet* scs, PictureParentControlSet* pcs, Pi
     pcs->is_noise_level = (pd_ctx->last_i_noise_levels_log1p_fp16[0] >= VQ_NOISE_LVL_TH);
 
 #if CONFIG_ENABLE_TEMPORAL_FILTERING
-    if (scs->static_config.pred_structure != RANDOM_ACCESS && scs->tf_params_per_type[1].enabled &&
-        pcs->temporal_layer_index == 0) {
-        low_delay_release_tf_pictures(pd_ctx);
+    const bool random_access = scs->static_config.pred_structure == RANDOM_ACCESS;
+    if (random_access ? pcs->end_of_sequence_flag : pcs->temporal_layer_index == 0) {
+        release_tf_pictures(pd_ctx);
+    } else {
+        store_tf_picture(scs, pcs, pd_ctx);
     }
 #endif
 }
@@ -4572,15 +4550,15 @@ static void copy_tf_params(SequenceControlSet* scs, PictureParentControlSet* pcs
 
         return;
     }
-    // Don't perform TF for overlay pics or pics in the highest layer (relevant for 2L)
+    const bool all_layers = scs->static_config.enable_tf == 3;
     if ((pcs->frm_hdr.frame_type == KEY_FRAME && !scs->static_config.enable_tf_key) || pcs->is_overlay ||
-        pcs->temporal_layer_index == pcs->hierarchical_levels) {
+        (!all_layers && pcs->temporal_layer_index == pcs->hierarchical_levels)) {
         pcs->tf_ctrls.enabled = 0;
     } else if (svt_aom_is_delayed_intra(pcs)) {
         pcs->tf_ctrls = scs->tf_params_per_type[0];
     } else if (pcs->temporal_layer_index == 0) { // BASE
         pcs->tf_ctrls = scs->tf_params_per_type[1];
-    } else if (pcs->temporal_layer_index == 1) { // L1
+    } else if (pcs->temporal_layer_index == 1 || all_layers) {
         pcs->tf_ctrls = scs->tf_params_per_type[2];
     } else {
         pcs->tf_ctrls.enabled = 0;

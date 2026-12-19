@@ -657,8 +657,9 @@ typedef struct EbSvtAv1EncConfiguration {
     /**
      * @brief Enable use of ALT-REF (temporally filtered) frames.
      * 0 = off
-     * 1 = on
-     * 2 = adaptive
+     * 1 = manual strength on selected frames
+     * 2 = adaptive strength on selected frames
+     * 3 = manual strength on all temporal layers in random access
      * Default is 1. */
     uint8_t enable_tf;
 

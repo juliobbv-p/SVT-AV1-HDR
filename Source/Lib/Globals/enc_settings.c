@@ -1440,7 +1440,10 @@ void svt_av1_print_lib_params(SequenceControlSet* scs) {
 
         switch (config->enable_tf) {
         case 1:
-            SVT_INFO("SVT [config]: Temporal Filtering / keyframe strength \t\t\t: %d / %d \n",
+        case 3:
+            SVT_INFO("SVT [config]: %s: %d / %d \n",
+                     config->enable_tf == 3 ? "Temporal Filtering (all layers) / keyframe strength \t\t"
+                                            : "Temporal Filtering / keyframe strength \t\t\t",
                      config->tf_strength,
                      config->kf_tf_strength);
             break;
