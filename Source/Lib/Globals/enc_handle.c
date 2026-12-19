@@ -3464,6 +3464,10 @@ static void derive_tf_params(SequenceControlSet* scs) {
         tf_level = 9;
     }
     tf_controls(scs, tf_level);
+    // Fast presets omit the non-base controls. Higher layers still use the shorter L1 reference window.
+    if (scs->static_config.enable_tf == 3 && !scs->tf_params_per_type[2].enabled) {
+        scs->tf_params_per_type[2] = scs->tf_params_per_type[1];
+    }
 }
 
 /*
@@ -5141,8 +5145,8 @@ EB_API EbErrorType svt_av1_enc_set_parameter(EbComponentType*          svt_enc_c
     if (svt_enc_component == NULL || config_struct == NULL) {
         return EB_ErrorBadParameter;
     }
-    if (config_struct->enable_tf > 2) {
-        SVT_ERROR("Temporal filtering mode must be 0 (off), 1 (manual), or 2 (adaptive)\n");
+    if (config_struct->enable_tf > 3) {
+        SVT_ERROR("Temporal filtering mode must be 0 (off), 1 (manual), 2 (adaptive), or 3 (all frames)\n");
         return EB_ErrorBadParameter;
     }
 

@@ -139,10 +139,10 @@ For more information on valid values for specific keys, refer to the [EbEncSetti
 | **LambdaScaleFactors**           | --lambda-scale-factors           | [0- ]      | '128,.,128' | list of scale factors for lambda values used for different SvtAv1FrameUpdateType, separated by `,` divide by 128 is the actual scale factor in float |
 | **RoiMapFile**                   | --roi-map-file                   | any string | Null        | Path to a file containing picture based QP offset map                                                                                                |
 | **RoiMapBlockSize**               | --roi-map-block-size              | 16 or 64   | 64          | Width and height in pixels of each ROI map entry                                                                                                    |
-| **TemporalFilteringStrength**    | --tf-strength                    | [0-4]      | 1           | Manually adjust temporal filtering strength. Higher values = stronger temporal filtering                                                             |
+| **TemporalFilteringStrength**    | --tf-strength                    | [0-4]      | 1           | Manual temporal filtering strength for inter frames in modes 1 and 3                                                                                 |
 | **LuminanceQpBias**              | --luminance-qp-bias              | [0-100]    | 0           | Adjusts a frame's QP based on its average luma value                                                                                                 |
 | **Sharpness**                    | --sharpness                      | [-7-7]     | 1           | Bias towards decreased/increased sharpness                                                                                                           |
-| **KFTemporalFilteringStrength**  | --kf-tf-strength                 | [0-4]      | 1           | Manually adjust alt-ref temporal filtering strengh on keyframes. Higher values = stronger alt-ref temporal filtering                                 |
+| **KeyframeTemporalFilteringStrength** | --kf-tf-strength                 | [0-4]      | 1           | Manual temporal filtering strength for keyframes in modes 1 and 3                                                                                    |
 | **AltLambdaFactors**             | --alt-lambda-factors             | [0-1]      | 0           | Use alternative RDO lambda factors (from SVT-AV1 3.0.2)                                                                                              |
 
 ### **UseFixedQIndexOffsets** and more information
@@ -322,8 +322,8 @@ both 6 and 7 map to 6. Maps with at most eight distinct offsets keep their exact
 | **CDEFScaling**                  | --cdef-scaling         | [1-30]         | 15          | Controls scaling of the CDEF strength computation                                                                                                                     |
 | **EnableRestoration**            | --enable-restoration       | [0-1]          | 1           | Enable loop restoration filter                                                                                                                                        |
 | **Mfmv**                         | --enable-mfmv              | [-1-1]         | -1          | Motion Field Motion Vector control [-1: auto]                                                                                                                         |
-| **EnableTF**                     | --enable-tf                | [0-2]          | 1           | Enable ALT-REF (temporally filtered) frames [0: off, 1: on, 2: adaptive]                                                                                              |
-| **EnableTfKey**                  | --enable-kf-tf             | [0-1]          | 1           | Enable MCTF for key frames [0: off, 1: on]                                                                                                                            |
+| **EnableTf**                     | --enable-tf                | [0-3]          | 1           | Temporal filtering mode [0: off, 1: manual, 2: adaptive, 3: manual on all temporal layers in random access]                                                           |
+| **EnableTfKey**                  | --enable-kf-tf             | [0-1]          | 1           | Allow temporal filtering on keyframes [0: off, 1: on]                                                                                                                 |
 | **EnableOverlays**               | --enable-overlays          | [0-1]          | 0           | Enable the insertion of overlayer pictures which will be used as an additional reference frame for the base layer picture                                             |
 | **ScreenContentMode**            | --scm                      | [0-3]          | 2           | Set screen content detection level [0: None, 1: Block Copy + Palette, 2: content adaptive, 3: content adaptive (anti-alias aware)]                                    |
 | **EnableIntraBC**                | --enable-intrabc           | [0-1]          | 1           | Enable Intra Block Copy [0: off, 1: on (preset-based)]                                                                                                                |
@@ -611,11 +611,20 @@ This parameter allows advanced users to switch between four levels of quantizer 
 When enabled, the `--adaptive-film-grain` parameter adaptively varies the film grain blocksize based on the resolution of the input video. This often greatly improves the consistency of film grain in the output video, reducing grain patterns.
 Adaptive film grain is enabled by default.
 
-### `--tf-strength [0-4]`
-`--tf-strength` is a parameter that allows users to configure the strength of temporal filtering on alternate reference frames, with an offset for keyframes if using Tune 0 (VQ). Based on the material, this can be perceptually salient.
+### Temporal filtering modes
 
-### `--enable-tf 2`
-`--enable-tf 2` enables experimental adaptive TF strength modulation based on 64x64 block error. This is not always perceptually or metrically salient, but it should provide feature parity with aomenc.
+| `--enable-tf` | Eligible frames | Strength |
+| --- | --- | --- |
+| `0` | None | Off |
+| `1` (default) | Keyframes and base-layer frames, plus layer 1 when the preset and prediction structure allow | Manual |
+| `2` | Same as mode 1 | Adaptive per 64×64 block |
+| `3` | All temporal layers, including non-reference frames | Manual |
+
+Modes 1 and 3 use `--tf-strength` for inter frames and `--kf-tf-strength` for keyframes
+(both 0–4, default 1). Mode 2 ignores both. Use `--enable-kf-tf 0` to skip keyframes.
+
+Temporal filtering requires random access and skips overlays. Lossless encoding,
+fixed QP 0 without a QP file, and `--tune 6` disable it. Mode 3 increases encoding time.
 
 ### `--ac-bias [0.0-8.0]`
 `--ac-bias` is an energy-preserving psycho-visual metric that helps increase subjective quality of video. This metric is based on the difference of the "energy" (SATD - SAD) of the source and reconstituted encoded blocks, similar to x264 and x265's implementation. Alternatively, a more lightweight rate adjustment mechanism based on total block "energy" (sum of transformed AC block coefficients) used by the Fast-PD0 and Fast-PD1 code paths is provided.
