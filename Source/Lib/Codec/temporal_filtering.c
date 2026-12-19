@@ -3371,7 +3371,7 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
     const int                       planes = ctx->tf_chroma ? MAX_PLANES : 1;
     const bool                      key    = frame_update_type == SVT_AV1_KF_UPDATE;
     const EbSvtAv1EncConfiguration* cfg    = &scs->static_config;
-    assert(cfg->enable_tf == 1 || cfg->enable_tf == 2);
+    assert(cfg->enable_tf >= 1 && cfg->enable_tf <= 3);
     // Manual TF uses --tf-strength for inter frames and --kf-tf-strength for keyframes.
     // Decay factors are relative to strength 3.
     // 14 - 0 = 14 (8x weaker on inter frames, zero decay on keyframes)
@@ -3555,8 +3555,8 @@ static EbErrorType produce_temporally_filtered_pic(PictureParentControlSet** pcs
                                 luma_decay_fp10 = static_decay_fp10;
                             }
                         }
-                        const int shift = cfg->enable_tf == 1 ? manual_shift
-                                                              : AOMMIN(14, calculate_tf_shift_factor(ctx) + key);
+                        const int shift = cfg->enable_tf == 2 ? AOMMIN(14, calculate_tf_shift_factor(ctx) + key)
+                                                              : manual_shift;
                         assert(shift >= 10 && shift <= 14);
                         if (key && shift == 14) {
                             memset(ctx->tf_decay_factor_fp16, 0, sizeof(ctx->tf_decay_factor_fp16));
@@ -3888,7 +3888,7 @@ static EbErrorType produce_temporally_filtered_pic_ld(PictureParentControlSet** 
     // Get the frame update type for the current frame
     const uint32_t frame_update_type = svt_aom_get_frame_update_type(centre_pcs);
 
-    if (scs->static_config.enable_tf > 1) {
+    if (scs->static_config.enable_tf == 2) {
         uint8_t adaptive_tf_shift_factor = calculate_tf_shift_factor(ctx);
         assert(adaptive_tf_shift_factor <= 14);
         const uint8_t kf_tf_shift_factor = CLIP3(0, 14, adaptive_tf_shift_factor + 1);
@@ -4599,7 +4599,7 @@ EbErrorType svt_av1_init_temporal_filtering(PictureParentControlSet** pcs_list, 
         const EbSvtAv1EncConfiguration* cfg      = &centre_pcs->scs->static_config;
         const size_t tiles    = ((unscaled->width + TF_BW - 1) / TF_BW) * ((unscaled->height + TF_BH - 1) / TF_BH);
         const int    refs     = index_center + centre_pcs->future_altref_nframes + 1;
-        const bool   disabled = cfg->enable_tf == 1 && !cfg->kf_tf_strength &&
+        const bool   disabled = cfg->enable_tf != 2 && !cfg->kf_tf_strength &&
             svt_aom_get_frame_update_type(centre_pcs) == SVT_AV1_KF_UPDATE;
         centre_pcs->tf_chroma_grids = NULL;
         if (tiles > 1 && refs > 1 && cfg->pred_structure != LOW_DELAY && !disabled) {
