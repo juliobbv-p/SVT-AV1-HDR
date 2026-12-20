@@ -1120,6 +1120,16 @@ typedef struct EbSvtAv1EncConfiguration {
     uint8_t kf_tf_strength;
 
     /**
+     * @brief Maximum total temporal filtering window for alt-ref filtering.
+     * The value is split symmetrically around the centre frame:
+     * max_num_past_pics = max_num_future_pics = (value - 1) / 2.
+     * Only odd values from 3 to 15 are allowed, so the maximum window is
+     * 7 past + 7 future + 1 centre = 15 frames.
+     * 3, 5, 7, 9, 11, 13, 15 (default 15).
+     */
+    uint8_t altref_tf_maxframes;
+
+    /**
      * @brief Use alternative lambda factors
      * false = use regular lambda factors
      * true = use alternative lambda factors (from SVT-AV1 3.0.2)
@@ -1267,6 +1277,7 @@ typedef struct EbSvtAv1EncConfiguration {
         - sizeof(uint8_t) // fast_decode_user_opts
         - sizeof(uint8_t) // noise_norm_strength
         - sizeof(uint8_t) // kf_tf_strength
+        - sizeof(uint8_t) // altref_tf_maxframes
         - sizeof(bool) // alt_lambda_factors
         - sizeof(uint8_t) // sharp_tx
         - sizeof(double) // qp_scale_compress_strength

@@ -1049,6 +1049,14 @@ EbErrorType svt_av1_verify_settings(SequenceControlSet* scs) {
         return_error = EB_ErrorBadParameter;
     }
 
+    if (config->altref_tf_maxframes < 3 || config->altref_tf_maxframes > 15 ||
+        (config->altref_tf_maxframes % 2) == 0) {
+        SVT_ERROR(
+            "Alt-ref temporal filtering max frames must be an odd number between 3 and 15 "
+            "(3, 5, 7, 9, 11, 13, 15)\n");
+        return_error = EB_ErrorBadParameter;
+    }
+
     if (config->sharp_tx > 1) {
         SVT_ERROR("Sharp-tx must be either 0 and 1\n");
         return_error = EB_ErrorBadParameter;
@@ -1269,6 +1277,7 @@ EbErrorType svt_av1_set_default_params(EbSvtAv1EncConfiguration* config_ptr) {
 
     config_ptr->noise_norm_strength      = 1;
     config_ptr->kf_tf_strength           = 1;
+    config_ptr->altref_tf_maxframes       = 15;
     config_ptr->alt_lambda_factors       = 0;
     config_ptr->sharp_tx                 = 1;
     config_ptr->alt_ssim_tuning          = false;
@@ -1440,9 +1449,10 @@ void svt_av1_print_lib_params(SequenceControlSet* scs) {
 
         switch (config->enable_tf) {
         case 1:
-            SVT_INFO("SVT [config]: Temporal Filtering / keyframe strength \t\t\t: %d / %d \n",
+            SVT_INFO("SVT [config]: Temporal Filtering / keyframe strength / altref max frames \t: %d / %d / %d \n",
                      config->tf_strength,
-                     config->kf_tf_strength);
+                     config->kf_tf_strength,
+                     config->altref_tf_maxframes);
             break;
         case 2:
             SVT_INFO("SVT [config]: Temporal Filtering strength\t\t\t\t\t: auto\n");
@@ -2571,6 +2581,7 @@ EB_API EbErrorType svt_av1_enc_parse_parameter(EbSvtAv1EncConfiguration* config_
         {"roi-map-block-size", &config_struct->roi_map_block_size},
         {"noise-norm-strength", &config_struct->noise_norm_strength},
         {"kf-tf-strength", &config_struct->kf_tf_strength},
+        {"altref-tf-maxframes", &config_struct->altref_tf_maxframes},
         {"sharp-tx", &config_struct->sharp_tx},
         {"tx-bias", &config_struct->tx_bias},
         {"complex-hvs", &config_struct->complex_hvs},

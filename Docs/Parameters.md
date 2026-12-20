@@ -144,6 +144,7 @@ For more information on valid values for specific keys, refer to the [EbEncSetti
 | **LuminanceQpBias**              | --luminance-qp-bias              | [0-100]    | 0           | Adjusts a frame's QP based on its average luma value                                                                                                 |
 | **Sharpness**                    | --sharpness                      | [-7-7]     | 1           | Bias towards decreased/increased sharpness                                                                                                           |
 | **KFTemporalFilteringStrength**  | --kf-tf-strength                 | [0-4]      | 1           | Manually adjust alt-ref temporal filtering strengh on keyframes. Higher values = stronger alt-ref temporal filtering                                 |
+| **AltrefTfMaxFrames**            | --altref-tf-maxframes            | 3,5,7,9,11,13,15 | 15     | Maximum total alt-ref temporal filtering window (past + future + centre frame). Odd values only; even values are rejected. Applies to I_SLICE, BASE and L1 TF params |
 | **AltLambdaFactors**             | --alt-lambda-factors             | [0-1]      | 0           | Use alternative RDO lambda factors (from SVT-AV1 3.0.2)                                                                                              |
 
 ### **UseFixedQIndexOffsets** and more information
@@ -614,6 +615,9 @@ Adaptive film grain is enabled by default.
 
 ### `--tf-strength [0-4]`
 `--tf-strength` is a parameter that allows users to configure the strength of temporal filtering on alternate reference frames, with an offset for keyframes if using Tune 0 (VQ). Based on the material, this can be perceptually salient.
+
+### `--altref-tf-maxframes [3,5,7,9,11,13,15]`
+`--altref-tf-maxframes` controls the maximum total temporal filtering window for alt-ref filtering, including the centre frame. The window is kept symmetrical around the centre frame, so `max_num_past_pics` and `max_num_future_pics` are each limited to `(value - 1) / 2`. The maximum value is `15`, corresponding to 7 past frames + 7 future frames + 1 centre frame. Only odd values are accepted; even values are rejected. This setting is applied to the I_SLICE, BASE and L1 temporal filtering parameter sets. The default is `15`.
 
 ### `--enable-tf 2`
 `--enable-tf 2` enables experimental adaptive TF strength modulation based on 64x64 block error. This is not always perceptually or metrically salient, but it should provide feature parity with aomenc.
