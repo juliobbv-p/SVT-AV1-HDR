@@ -118,7 +118,7 @@ Manually adjust temporal filtering strength specifically on keyframes. Each incr
 
 - `--altref-tf-maxframes` *3, 5, 7, 9, 11, 13 or 15*
 
-Controls the maximum total temporal filtering window for alt-ref filtering, including the centre frame. The window stays symmetrical around the centre frame, so `max_num_past_pics` and `max_num_future_pics` are each limited to `(value - 1) / 2`. The maximum value is 15 (7 past + 7 future + 1 centre frame). Only odd values are allowed; even values are rejected. Applies to I_SLICE, BASE and L1 TF params. The default is 15.
+Controls the maximum total temporal filtering window for alt-ref filtering, including the centre frame. The window stays symmetrical around the centre frame, so `max_num_past_pics` and `max_num_future_pics` are each limited to `(value - 1) / 2`. The maximum value is 15 (7 past + 7 future + 1 centre frame). Only odd values are allowed; even values are rejected. Applies to I_SLICE, BASE and L1 TF params. The default is 5.
 
 - `--noise-norm-strength` *0 to 4*
 

@@ -617,7 +617,7 @@ Adaptive film grain is enabled by default.
 `--tf-strength` is a parameter that allows users to configure the strength of temporal filtering on alternate reference frames, with an offset for keyframes if using Tune 0 (VQ). Based on the material, this can be perceptually salient.
 
 ### `--altref-tf-maxframes [3,5,7,9,11,13,15]`
-`--altref-tf-maxframes` controls the maximum total temporal filtering window for alt-ref filtering, including the centre frame. The window is kept symmetrical around the centre frame, so `max_num_past_pics` and `max_num_future_pics` are each limited to `(value - 1) / 2`. The maximum value is `15`, corresponding to 7 past frames + 7 future frames + 1 centre frame. Only odd values are accepted; even values are rejected. This setting is applied to the I_SLICE, BASE and L1 temporal filtering parameter sets. The default is `15`.
+`--altref-tf-maxframes` controls the maximum total temporal filtering window for alt-ref filtering, including the centre frame. The window is kept symmetrical around the centre frame, so `max_num_past_pics` and `max_num_future_pics` are each limited to `(value - 1) / 2`. The maximum value is `15`, corresponding to 7 past frames + 7 future frames + 1 centre frame. Only odd values are accepted; even values are rejected. This setting is applied to the I_SLICE, BASE and L1 temporal filtering parameter sets. The default is `5`.
 
 ### `--enable-tf 2`
 `--enable-tf 2` enables experimental adaptive TF strength modulation based on 64x64 block error. This is not always perceptually or metrically salient, but it should provide feature parity with aomenc.

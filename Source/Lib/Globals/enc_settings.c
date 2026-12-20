@@ -1052,7 +1052,7 @@ EbErrorType svt_av1_verify_settings(SequenceControlSet* scs) {
     if (config->altref_tf_maxframes < 3 || config->altref_tf_maxframes > 15 ||
         (config->altref_tf_maxframes % 2) == 0) {
         SVT_ERROR(
-            "Alt-ref temporal filtering max frames must be an odd number between 3 and 15 "
+            "Alt-ref temporal filtering max frames must be an odd number between 3 and 15. If you want to set 0, add enable-tf 0."
             "(3, 5, 7, 9, 11, 13, 15)\n");
         return_error = EB_ErrorBadParameter;
     }
@@ -1277,7 +1277,7 @@ EbErrorType svt_av1_set_default_params(EbSvtAv1EncConfiguration* config_ptr) {
 
     config_ptr->noise_norm_strength      = 1;
     config_ptr->kf_tf_strength           = 1;
-    config_ptr->altref_tf_maxframes       = 15;
+    config_ptr->altref_tf_maxframes      = 5;
     config_ptr->alt_lambda_factors       = 0;
     config_ptr->sharp_tx                 = 1;
     config_ptr->alt_ssim_tuning          = false;

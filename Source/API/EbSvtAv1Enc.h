@@ -1125,7 +1125,7 @@ typedef struct EbSvtAv1EncConfiguration {
      * max_num_past_pics = max_num_future_pics = (value - 1) / 2.
      * Only odd values from 3 to 15 are allowed, so the maximum window is
      * 7 past + 7 future + 1 centre = 15 frames.
-     * 3, 5, 7, 9, 11, 13, 15 (default 15).
+     * 3, 5, 7, 9, 11, 13, 15 (the default value is 5).
      */
     uint8_t altref_tf_maxframes;
 
