@@ -1140,7 +1140,7 @@ ConfigDescription config_entry_psychovisual[] = {
     {KF_TF_STRENGTH_FILTER_TOKEN, "Adjust TF strength on keyframes, default is 1 (4x weaker than mainline) [0-4]"},
     // Alt-ref temporal filtering max frames
     {ALTREF_TF_MAXFRAMES_TOKEN,
-     "Maximum total alt-ref temporal filtering window, odd values only, default is 15 [3,5,7,9,11,13,15]"},
+     "Maximum total alt-ref temporal filtering window, -1 uses default SVT-AV1 behavior, odd values only, default is 5 [-1,3,5,7,9,11,13,15]"},
     // Alt lambda factors
     {ALT_LAMBDA_FACTORS_TOKEN, "Use alternative RDO lambda factors (from SVT-AV1 3.0.2), default is 0 [0-1]"},
     //Sharp-tx

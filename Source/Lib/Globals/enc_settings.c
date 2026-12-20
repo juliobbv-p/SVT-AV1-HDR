@@ -1049,10 +1049,12 @@ EbErrorType svt_av1_verify_settings(SequenceControlSet* scs) {
         return_error = EB_ErrorBadParameter;
     }
 
-    if (config->altref_tf_maxframes < 3 || config->altref_tf_maxframes > 15 ||
-        (config->altref_tf_maxframes % 2) == 0) {
+    if (config->altref_tf_maxframes != -1 &&
+        (config->altref_tf_maxframes < 3 || config->altref_tf_maxframes > 15 ||
+         (config->altref_tf_maxframes % 2) == 0)) {
         SVT_ERROR(
-            "Alt-ref temporal filtering max frames must be an odd number between 3 and 15. If you want to set 0, add enable-tf 0."
+            "Alt-ref temporal filtering max frames must be -1 (default SVT-AV1 behavior) "
+            "or an odd number between 3 and 15. "
             "(3, 5, 7, 9, 11, 13, 15)\n");
         return_error = EB_ErrorBadParameter;
     }
@@ -1277,7 +1279,7 @@ EbErrorType svt_av1_set_default_params(EbSvtAv1EncConfiguration* config_ptr) {
 
     config_ptr->noise_norm_strength      = 1;
     config_ptr->kf_tf_strength           = 1;
-    config_ptr->altref_tf_maxframes      = 5;
+    config_ptr->altref_tf_maxframes      = -1;
     config_ptr->alt_lambda_factors       = 0;
     config_ptr->sharp_tx                 = 1;
     config_ptr->alt_ssim_tuning          = false;
@@ -2581,7 +2583,6 @@ EB_API EbErrorType svt_av1_enc_parse_parameter(EbSvtAv1EncConfiguration* config_
         {"roi-map-block-size", &config_struct->roi_map_block_size},
         {"noise-norm-strength", &config_struct->noise_norm_strength},
         {"kf-tf-strength", &config_struct->kf_tf_strength},
-        {"altref-tf-maxframes", &config_struct->altref_tf_maxframes},
         {"sharp-tx", &config_struct->sharp_tx},
         {"tx-bias", &config_struct->tx_bias},
         {"complex-hvs", &config_struct->complex_hvs},
@@ -2684,6 +2685,7 @@ EB_API EbErrorType svt_av1_enc_parse_parameter(EbSvtAv1EncConfiguration* config_
         {"startup-qp-offset", &config_struct->startup_qp_offset},
         {"noise-size", &config_struct->noise_size},
         {"enable-qmpsnr", &config_struct->enable_qmpsnr},
+        {"altref-tf-maxframes", &config_struct->altref_tf_maxframes},
     };
 
     const size_t int8_opts_size = sizeof(int8_opts) / sizeof(int8_opts[0]);

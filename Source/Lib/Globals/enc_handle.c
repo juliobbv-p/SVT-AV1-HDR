@@ -3378,13 +3378,16 @@ void tf_controls(SequenceControlSet* scs, uint8_t tf_level) {
     scs->tf_params_per_type[2].use_zz_based_filter = 0;
 
     // Limit the temporal filtering window symmetrically around the centre frame.
-    // altref_tf_maxframes includes the centre frame, so each side gets (value - 1) / 2.
-    const uint8_t max_ref_per_side = (scs->static_config.altref_tf_maxframes - 1) / 2;
-    for (uint8_t i = 0; i < 3; i++) {
-        scs->tf_params_per_type[i].max_num_past_pics =
-            MIN(scs->tf_params_per_type[i].max_num_past_pics, max_ref_per_side);
-        scs->tf_params_per_type[i].max_num_future_pics =
-            MIN(scs->tf_params_per_type[i].max_num_future_pics, max_ref_per_side);
+    // A value of -1 preserves the default SVT-AV1 window.
+    if (scs->static_config.altref_tf_maxframes >= 0) {
+        // altref_tf_maxframes includes the centre frame, so each side gets (value - 1) / 2.
+        const uint8_t max_ref_per_side = (scs->static_config.altref_tf_maxframes - 1) / 2;
+        for (uint8_t i = 0; i < 3; i++) {
+            scs->tf_params_per_type[i].max_num_past_pics =
+                MIN(scs->tf_params_per_type[i].max_num_past_pics, max_ref_per_side);
+            scs->tf_params_per_type[i].max_num_future_pics =
+                MIN(scs->tf_params_per_type[i].max_num_future_pics, max_ref_per_side);
+        }
     }
 }
 
