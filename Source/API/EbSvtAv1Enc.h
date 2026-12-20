@@ -1243,9 +1243,11 @@ typedef struct EbSvtAv1EncConfiguration {
     uint8_t roi_map_block_size;
 
     /**
-     * @brief Enable alternative CDEF biases
-     * 0: disabled
-     * 1-3: enabled
+     * @brief Alternative CDEF search mode
+     * 0: standard search
+     * 1: luma primary/secondary up to 4/1, chroma up to 2/0
+     * 2: luma primary up to 4 and chroma primary up to 2, secondary off
+     * 3: luma primary up to 1, luma secondary and chroma off
      * Default is 0
      */
     uint8_t alt_cdef;

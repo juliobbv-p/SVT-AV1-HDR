@@ -912,11 +912,41 @@ void svt_aom_sig_deriv_me_tf(PictureParentControlSet* pcs, MeContext* me_ctx) {
     me_ctx->prev_me_stage_based_exit_th = pcs->tf_ctrls.hme_me_level <= 1 ? 0 : BLOCK_SIZE_64 * BLOCK_SIZE_64 * 4;
 };
 
+static void set_alt_cdef_search_controls(CdefSearchControls* cdef_ctrls, uint8_t alt_cdef) {
+    const uint8_t max_luma_primary   = alt_cdef == 3 ? 1 : 4;
+    const uint8_t max_chroma_primary = alt_cdef == 3 ? 0 : 2;
+
+    *cdef_ctrls = (CdefSearchControls){
+        .enabled                    = 1,
+        .first_pass_fs_num          = max_luma_primary + 1,
+        .default_second_pass_fs_num = alt_cdef == 1 ? max_luma_primary : 0,
+        .subsampling_factor         = 1,
+    };
+
+    for (int primary = 0; primary <= max_luma_primary; ++primary) {
+        const uint8_t strength                        = pf_gi[primary];
+        cdef_ctrls->default_first_pass_fs[primary]    = strength;
+        cdef_ctrls->default_first_pass_fs_uv[primary] = primary <= max_chroma_primary ? strength : -1;
+    }
+
+    // Try luma secondary strength 1 only in mode 1 and with nonzero primary strength
+    for (int i = 0; i < cdef_ctrls->default_second_pass_fs_num; ++i) {
+        cdef_ctrls->default_second_pass_fs[i]    = pf_gi[i + 1] + 1;
+        cdef_ctrls->default_second_pass_fs_uv[i] = -1;
+    }
+}
+
 static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_search_level) {
-    CdefSearchControls* cdef_ctrls           = &pcs->cdef_search_ctrls;
-    const bool          is_base              = frame_is_boosted(pcs);
-    const bool          is_not_highest_layer = !frame_is_leaf(pcs);
-    int                 i, j, sf_idx, second_pass_fs_num;
+    CdefSearchControls* cdef_ctrls = &pcs->cdef_search_ctrls;
+    const uint8_t       alt_cdef   = pcs->scs->static_config.alt_cdef;
+    if (cdef_search_level && alt_cdef) {
+        set_alt_cdef_search_controls(cdef_ctrls, alt_cdef);
+        return;
+    }
+
+    const bool is_base              = frame_is_boosted(pcs);
+    const bool is_not_highest_layer = !frame_is_leaf(pcs);
+    int        i, j, sf_idx, second_pass_fs_num;
     cdef_ctrls->qp_strength_level = CDEF_QP_STRENGTH_OFF;
     switch (cdef_search_level) {
         // OFF
