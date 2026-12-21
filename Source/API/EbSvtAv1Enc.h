@@ -657,8 +657,9 @@ typedef struct EbSvtAv1EncConfiguration {
     /**
      * @brief Enable use of ALT-REF (temporally filtered) frames.
      * 0 = off
-     * 1 = on
-     * 2 = adaptive
+     * 1 = manual strength on selected frames
+     * 2 = adaptive strength on selected frames
+     * 3 = manual strength on all temporal layers in random access
      * Default is 1. */
     uint8_t enable_tf;
 
@@ -1112,7 +1113,7 @@ typedef struct EbSvtAv1EncConfiguration {
     uint8_t noise_norm_strength;
 
     /* Manually adjust TF strength on keyframes
-     * 0: disable alt-ref TF on keyframes
+     * 0: zero decay, closely matching references can still contribute
      * 1: 10 + (4 - 1) = 13 (4x weaker, HDR default)
      * 2: 10 + (4 - 2) = 12 (2x weaker)
      * 3: 10 + (4 - 3) = 11 (mainline default)
