@@ -5067,6 +5067,9 @@ static void copy_api_from_app(SequenceControlSet* scs, EbSvtAv1EncConfiguration*
     // Noise adaptive filtering
     scs->static_config.noise_adaptive_filtering = config_struct->noise_adaptive_filtering;
 
+    // Alternative CDEF biases
+    scs->static_config.alt_cdef = config_struct->alt_cdef;
+
     // CDEF scaling
     scs->static_config.cdef_scaling = config_struct->cdef_scaling;
 
