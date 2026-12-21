@@ -284,6 +284,21 @@ static uint64_t compute_cdef_dist(const EbByte dst, int32_t doffset, int32_t dst
     return curr_mse;
 }
 
+static INLINE uint64_t compute_cdef_search_dist(EbByte dst, int32_t doffset, int32_t dstride, uint8_t* src,
+                                                CdefList* dlist, int32_t cdef_count, BlockSize bsize,
+                                                int32_t coeff_shift, uint8_t subsampling_factor, bool is_16bit,
+                                                bool use_sad_mse) {
+    if (use_sad_mse) {
+        if (is_16bit) {
+            return compute_cdef_dist_sad_mse_16bit(
+                (uint16_t*)dst + doffset, dstride, (uint16_t*)src, dlist, cdef_count, coeff_shift);
+        }
+        return compute_cdef_dist_sad_mse_8bit(dst + doffset, dstride, src, dlist, cdef_count);
+    }
+    return compute_cdef_dist(
+        dst, doffset, dstride, src, dlist, cdef_count, bsize, coeff_shift, subsampling_factor, is_16bit);
+}
+
 /* Search for the best filter strength pair for each 64x64 filter block.
  *
  * For each 64x64 filter block and each plane, search the allowable filter strength pairs.
@@ -321,11 +336,17 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
     const int32_t       coeff_shift = AOMMAX(scs->static_config.encoder_bit_depth - 8, 0);
     const int32_t       nvfb        = (mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
     const int32_t       nhfb        = (mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
-    const int32_t       damping     = 3 + (frm_hdr->quantization_params.base_q_idx >> 6);
-    const int32_t       num_planes  = 3;
-    const bool          sb64        = scs->seq_header.sb_size == BLOCK_64X64;
-    CdefList            dlist_local[MI_SIZE_128X128 * MI_SIZE_128X128];
-    CdefList*           dlist;
+    const uint8_t       base_qindex = frm_hdr->quantization_params.base_q_idx;
+    const int32_t       damping     = 3 + (base_qindex >> 6);
+    const bool          alt_cdef    = scs->static_config.alt_cdef != 0;
+
+    // Set the cost of ineligible chroma strengths above the maximum distortion of both planes in a 128x128 block
+    const uint64_t disabled_chroma_cost = alt_cdef ? UINT32_MAX : default_mse_uv * 64;
+
+    const int32_t num_planes = 3;
+    const bool    sb64       = scs->seq_header.sb_size == BLOCK_64X64;
+    CdefList      dlist_local[MI_SIZE_128X128 * MI_SIZE_128X128];
+    CdefList*     dlist;
 
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     const bool is_16bit = SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline);
@@ -356,8 +377,9 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
     // grids with sparse, arbitrary combined strengths even in the first pass.
     CdefSearchPlan search_plan[2];
     const int      search_count = first_pass_fs_num + default_second_pass_fs_num;
-    bool           use_grid     = is_16bit && coeff_shift == 2 && svt_cdef_search_block_10bit &&
-        svt_cdef_search_block_10bit != svt_cdef_search_block_10bit_c && first_pass_fs_num >= 0 &&
+    // Use the per-strength path for alt-CDEF because the grid only computes squared error
+    bool use_grid = is_16bit && coeff_shift == 2 && svt_cdef_search_block_10bit &&
+        svt_cdef_search_block_10bit != svt_cdef_search_block_10bit_c && !alt_cdef && first_pass_fs_num >= 0 &&
         default_second_pass_fs_num >= 0 && search_count <= TOTAL_STRENGTHS;
     if (use_grid) {
         uint8_t strengths[TOTAL_STRENGTHS];
@@ -580,13 +602,16 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                 }
 #endif
 
+                const bool use_sad_mse = alt_cdef && pli == 0 && base_qindex < 64 && plane_bsize[pli] == BLOCK_8X8 &&
+                    subsampling_factor == 1;
+
                 /* first cdef stage
                  * Perform the pri_filter strength search for the current sub_block
                  */
                 for (int gi = 0; gi < first_pass_fs_num; gi++) {
                     // Check if chroma filter is set to be tested
                     if (pli && (cdef_ctrls->default_first_pass_fs_uv[gi] == -1)) {
-                        pcs->mse_seg[1][fb_idx][gi] = default_mse_uv * 64;
+                        pcs->mse_seg[1][fb_idx][gi] = disabled_chroma_cost;
                         continue;
                     }
 
@@ -636,7 +661,7 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                                            coeff_shift,
                                            subsampling_factor);
 #endif
-                    uint64_t curr_mse = compute_cdef_dist(
+                    uint64_t curr_mse = compute_cdef_search_dist(
                         ref[pli],
                         (lr << mi_high_l2[pli]) * stride_ref[pli] + (lc << mi_wide_l2[pli]),
                         stride_ref[pli],
@@ -646,7 +671,8 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                         (BlockSize)plane_bsize[pli],
                         coeff_shift,
                         subsampling_factor,
-                        is_16bit);
+                        is_16bit,
+                        use_sad_mse);
 
                     if (pli < 2) {
                         pcs->mse_seg[pli][fb_idx][gi] = curr_mse * subsampling_factor;
@@ -661,7 +687,7 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                 for (int gi = first_pass_fs_num; gi < first_pass_fs_num + default_second_pass_fs_num; gi++) {
                     // Check if chroma filter is set to be tested
                     if (pli && (cdef_ctrls->default_second_pass_fs_uv[gi - first_pass_fs_num] == -1)) {
-                        pcs->mse_seg[1][fb_idx][gi] = default_mse_uv * 64;
+                        pcs->mse_seg[1][fb_idx][gi] = disabled_chroma_cost;
                         continue;
                     }
 
@@ -711,7 +737,7 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                                            coeff_shift,
                                            subsampling_factor);
 #endif
-                    uint64_t curr_mse = compute_cdef_dist(
+                    uint64_t curr_mse = compute_cdef_search_dist(
                         ref[pli],
                         (lr << mi_high_l2[pli]) * stride_ref[pli] + (lc << mi_wide_l2[pli]),
                         stride_ref[pli],
@@ -721,7 +747,8 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
                         (BlockSize)plane_bsize[pli],
                         coeff_shift,
                         subsampling_factor,
-                        is_16bit);
+                        is_16bit,
+                        use_sad_mse);
 
                     if (pli < 2) {
                         pcs->mse_seg[pli][fb_idx][gi] = curr_mse * subsampling_factor;

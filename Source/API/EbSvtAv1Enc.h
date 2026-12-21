@@ -1242,6 +1242,16 @@ typedef struct EbSvtAv1EncConfiguration {
      */
     uint8_t roi_map_block_size;
 
+    /**
+     * @brief Alternative CDEF search mode
+     * 0: standard search
+     * 1: luma primary/secondary up to 4/1, chroma up to 2/0
+     * 2: luma primary up to 4 and chroma primary up to 2, secondary off
+     * 3: luma primary up to 1, luma secondary and chroma off
+     * Default is 0
+     */
+    uint8_t alt_cdef;
+
     // clang-format off
     /* Add 128 Byte Padding to Struct to avoid changing the size of the public configuration struct */
     uint8_t padding[128
@@ -1271,6 +1281,7 @@ typedef struct EbSvtAv1EncConfiguration {
         - sizeof(int8_t) // noise_size
         - sizeof(uint8_t) // noise_chroma_from_luma
         - sizeof(int8_t) // enable_qmpsnr
+        - sizeof(uint8_t) // alt_cdef
     ];
     // clang-format on
 } EbSvtAv1EncConfiguration;
