@@ -60,6 +60,7 @@ target_sources(
   PUBLIC highbd_warp_plane_neon.c
   PUBLIC highbd_wiener_convolve_neon.c
   PUBLIC inter_prediction_neon.c
+  PUBLIC intra_classifier_neon.c
   PUBLIC intra_prediction_neon.c
   PUBLIC itx.S
   PUBLIC lowbd_fwd_txfm2d_neon.c

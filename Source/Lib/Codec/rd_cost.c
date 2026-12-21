@@ -663,6 +663,28 @@ uint64_t svt_aom_get_intra_uv_fast_rate(PictureControlSet* pcs, ModeDecisionCont
     return chroma_rate;
 }
 
+void svt_aom_get_intra_mode_costs(const PictureControlSet* pcs, const ModeDecisionContext* ctx, bool filter_allowed,
+                                  IntraModeCosts* mode_costs) {
+    const MdRateEstimationContext* rates = ctx->md_rate_est_ctx;
+    // Match the luma syntax costs used by svt_aom_intra_fast_cost
+    mode_costs->mode        = rates->y_mode_fac_bits[ctx->intra_luma_top_ctx][ctx->intra_luma_left_ctx];
+    mode_costs->angle_delta = rates->angle_delta_fac_bits;
+    mode_costs->common = svt_aom_allow_intrabc(&pcs->ppcs->frm_hdr, pcs->slice_type) ? rates->intrabc_fac_bits[0] : 0;
+    if (!filter_allowed) {
+        return;
+    }
+
+    const BlockSize bsize = ctx->blk_geom->bsize;
+    uint32_t filter_cost  = mode_costs->mode[DC_PRED] + mode_costs->common + rates->filter_intra_fac_bits[bsize][1];
+    if (svt_aom_allow_palette(pcs->ppcs->frm_hdr.allow_screen_content_tools, bsize)) {
+        filter_cost += rates->palette_ymode_fac_bits[svt_aom_get_palette_bsize_ctx(bsize)]
+                                                    [svt_aom_get_palette_mode_ctx(ctx->blk_ptr->av1xd)][0];
+    }
+    for (int filter = 0; filter < FILTER_INTRA_MODES; filter++) {
+        mode_costs->filter[filter] = filter_cost + rates->filter_intra_mode_fac_bits[filter];
+    }
+}
+
 uint64_t svt_aom_intra_fast_cost(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_bf,
                                  uint64_t lambda, uint64_t luma_distortion) {
     const BlockGeom*       blk_geom = ctx->blk_geom;
