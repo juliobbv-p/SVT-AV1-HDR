@@ -116,7 +116,7 @@ Manually adjust temporal filtering strength to adjust the trade-off between fewe
 
 Manually adjust temporal filtering strength specifically on keyframes. Each increment is a 2x increase in temporal filtering strength; a value of 1 is 4x weaker than mainline SVT-AV1's default temporal filter (which would be equivalent to 3 here). The default value is 1, which reduces alt-ref temporal filtering strength by 4x on keyframes.
 
-- `--altref-tf-maxframes` *-1, 3, 5, 7, 9, 11, 13 or 15*
+- `--tf-maxframes` *-1, 3, 5, 7, 9, 11, 13 or 15*
 
 Controls the maximum total temporal filtering window for alt-ref filtering, including the centre frame. The window stays symmetrical around the centre frame, so `max_num_past_pics` and `max_num_future_pics` are each limited to `(value - 1) / 2`. The maximum value is 15 (7 past + 7 future + 1 centre frame). Only odd values are allowed; even values are rejected. A value of -1 uses the default SVT-AV1 behavior without limiting the filtering window. Applies to I_SLICE, BASE and L1 TF params. The default is -1.
 

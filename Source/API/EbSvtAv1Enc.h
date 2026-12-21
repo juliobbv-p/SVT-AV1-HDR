@@ -1259,9 +1259,9 @@ typedef struct EbSvtAv1EncConfiguration {
      * Only odd values from 3 to 15 are allowed, so the maximum window is
      * 7 past + 7 future + 1 centre = 15 frames.
      * -1 uses the default SVT-AV1 behavior without limiting the window.
-     * 3, 5, 7, 9, 11, 13, 15 (the default value is 5).
+     * 3, 5, 7, 9, 11, 13, 15 (the default value is -1).
      */
-    int8_t altref_tf_maxframes;
+    int8_t tf_maxframes;
 
     // clang-format off
     /* Add 128 Byte Padding to Struct to avoid changing the size of the public configuration struct */
@@ -1278,7 +1278,6 @@ typedef struct EbSvtAv1EncConfiguration {
         - sizeof(uint8_t) // fast_decode_user_opts
         - sizeof(uint8_t) // noise_norm_strength
         - sizeof(uint8_t) // kf_tf_strength
-        - sizeof(int8_t) // altref_tf_maxframes
         - sizeof(bool) // alt_lambda_factors
         - sizeof(uint8_t) // sharp_tx
         - sizeof(double) // qp_scale_compress_strength
@@ -1294,7 +1293,7 @@ typedef struct EbSvtAv1EncConfiguration {
         - sizeof(uint8_t) // noise_chroma_from_luma
         - sizeof(int8_t) // enable_qmpsnr
         - sizeof(uint8_t) // alt_cdef
-        - sizeof(int8_t) // altref_tf_maxframes
+        - sizeof(int8_t) // tf_maxframes
     ];
     // clang-format on
 } EbSvtAv1EncConfiguration;
