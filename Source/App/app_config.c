@@ -226,6 +226,7 @@
 #define ENABLE_INTRABC_TOKEN "--enable-intrabc"
 #define NOISE_NORM_STRENGTH_TOKEN "--noise-norm-strength"
 #define KF_TF_STRENGTH_FILTER_TOKEN "--kf-tf-strength"
+#define TF_MAXFRAMES_TOKEN "--tf-maxframes"
 #define ALT_LAMBDA_FACTORS_TOKEN "--alt-lambda-factors"
 #define SHARP_TX_TOKEN "--sharp-tx"
 #define ALT_SSIM_TUNING_TOKEN "--alt-ssim-tuning"
@@ -1137,6 +1138,9 @@ ConfigDescription config_entry_psychovisual[] = {
     {NOISE_NORM_STRENGTH_TOKEN, "Noise normalization strength, default is 1 [0-4]"},
     // Keyframe temporal filtering strength
     {KF_TF_STRENGTH_FILTER_TOKEN, "Adjust TF strength on keyframes, default is 1 (4x weaker than mainline) [0-4]"},
+    // Alt-ref temporal filtering max frames
+    {TF_MAXFRAMES_TOKEN,
+     "Maximum total temporal filtering window, -1 uses default SVT-AV1 behavior, odd values only, default is -1 [-1,3,5,7,9,11,13,15]"},
     // Alt lambda factors
     {ALT_LAMBDA_FACTORS_TOKEN, "Use alternative RDO lambda factors (from SVT-AV1 3.0.2), default is 0 [0-1]"},
     //Sharp-tx
@@ -1390,6 +1394,9 @@ ConfigEntry config_entry[] = {
 
     //Keyframe temporal filtering strength
     {KF_TF_STRENGTH_FILTER_TOKEN, "KeyframeTemporalFilteringStrength", set_cfg_generic_token},
+
+    // Alt-ref temporal filtering max frames
+    {TF_MAXFRAMES_TOKEN, "TfMaxFrames", set_cfg_generic_token},
 
     // Alt lambda factors
     {ALT_LAMBDA_FACTORS_TOKEN, "AltLambdaFactors", set_cfg_generic_token},

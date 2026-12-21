@@ -1049,6 +1049,16 @@ EbErrorType svt_av1_verify_settings(SequenceControlSet* scs) {
         return_error = EB_ErrorBadParameter;
     }
 
+    if (config->tf_maxframes != -1 &&
+        (config->tf_maxframes < 3 || config->tf_maxframes > 15 ||
+         (config->tf_maxframes % 2) == 0)) {
+        SVT_ERROR(
+            "Temporal filtering max frames must be -1 (default SVT-AV1 behavior) "
+            "or an odd number between 3 and 15. "
+            "(3, 5, 7, 9, 11, 13, 15)\n");
+        return_error = EB_ErrorBadParameter;
+    }
+
     if (config->sharp_tx > 1) {
         SVT_ERROR("Sharp-tx must be either 0 and 1\n");
         return_error = EB_ErrorBadParameter;
@@ -1269,6 +1279,7 @@ EbErrorType svt_av1_set_default_params(EbSvtAv1EncConfiguration* config_ptr) {
 
     config_ptr->noise_norm_strength      = 1;
     config_ptr->kf_tf_strength           = 1;
+    config_ptr->tf_maxframes      = -1;
     config_ptr->alt_lambda_factors       = 0;
     config_ptr->sharp_tx                 = 1;
     config_ptr->alt_ssim_tuning          = false;
@@ -1440,9 +1451,10 @@ void svt_av1_print_lib_params(SequenceControlSet* scs) {
 
         switch (config->enable_tf) {
         case 1:
-            SVT_INFO("SVT [config]: Temporal Filtering / keyframe strength \t\t\t: %d / %d \n",
+            SVT_INFO("SVT [config]: Temporal Filtering / keyframe strength / tf max frames \t: %d / %d / %d \n",
                      config->tf_strength,
-                     config->kf_tf_strength);
+                     config->kf_tf_strength,
+                     config->tf_maxframes);
             break;
         case 2:
             SVT_INFO("SVT [config]: Temporal Filtering strength\t\t\t\t\t: auto\n");
@@ -2673,6 +2685,7 @@ EB_API EbErrorType svt_av1_enc_parse_parameter(EbSvtAv1EncConfiguration* config_
         {"startup-qp-offset", &config_struct->startup_qp_offset},
         {"noise-size", &config_struct->noise_size},
         {"enable-qmpsnr", &config_struct->enable_qmpsnr},
+        {"tf-maxframes", &config_struct->tf_maxframes},
     };
 
     const size_t int8_opts_size = sizeof(int8_opts) / sizeof(int8_opts[0]);

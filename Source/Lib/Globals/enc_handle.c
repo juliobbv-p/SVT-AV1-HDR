@@ -3376,6 +3376,19 @@ void tf_controls(SequenceControlSet* scs, uint8_t tf_level) {
     scs->tf_params_per_type[0].use_zz_based_filter = 0;
     scs->tf_params_per_type[1].use_zz_based_filter = 0;
     scs->tf_params_per_type[2].use_zz_based_filter = 0;
+
+    // Limit the temporal filtering window symmetrically around the centre frame.
+    // A value of -1 preserves the default SVT-AV1 window.
+    if (scs->static_config.tf_maxframes >= 0) {
+        // tf_maxframes includes the centre frame, so each side gets (value - 1) / 2.
+        const uint8_t max_ref_per_side = (scs->static_config.tf_maxframes - 1) / 2;
+        for (uint8_t i = 0; i < 3; i++) {
+            scs->tf_params_per_type[i].max_num_past_pics =
+                MIN(scs->tf_params_per_type[i].max_num_past_pics, max_ref_per_side);
+            scs->tf_params_per_type[i].max_num_future_pics =
+                MIN(scs->tf_params_per_type[i].max_num_future_pics, max_ref_per_side);
+        }
+    }
 }
 
 /*
@@ -5048,6 +5061,9 @@ static void copy_api_from_app(SequenceControlSet* scs, EbSvtAv1EncConfiguration*
     scs->static_config.noise_norm_strength = config_struct->noise_norm_strength;
     //Alt-ref keyframe temporal filtering strength
     scs->static_config.kf_tf_strength = config_struct->kf_tf_strength;
+
+    // Alt-ref temporal filtering max frames
+    scs->static_config.tf_maxframes = config_struct->tf_maxframes;
 
     // Alt lambda factors
     scs->static_config.alt_lambda_factors = config_struct->alt_lambda_factors;
