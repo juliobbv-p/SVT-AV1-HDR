@@ -1496,6 +1496,18 @@ void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs
     if (SVT_EFFECTIVE_OBMC(ctx->obmc_ctrls.enabled) && ctx->obmc_ctrls.trans_face_off == 1) {
         obmc_trans_face_off(cand_bf, pcs, ctx, input_pic, loc);
     }
+    if (ctx->intra_ctrls.classifier.max_candidates && ctx->pd_pass == PD_PASS_1 && is_intra_mode(cand->block_mi.mode) &&
+        !cand->block_mi.use_intrabc && !cand->palette_info && ctx->blk_geom->bwidth >= 8 &&
+        ctx->blk_geom->bheight >= 8 && *cand_bf->fast_cost < MAX_MODE_COST) {
+        // Q8 weights affect fast ranking only, including blocks that use the preset search
+        static const uint16_t intra_weight[INTRA_MODES] = {
+            236, 260, 263, 266, 259, 258, 260, 266, 266, 240, 260, 258, 264};
+        static const uint16_t filter_weight[FILTER_INTRA_MODES] = {243, 257, 257, 236, 260};
+        const FilterIntraMode filter_mode                       = cand->block_mi.filter_intra_mode;
+        const uint16_t        weight = filter_mode < FILTER_INTRA_MODES ? filter_weight[filter_mode]
+                                                                        : intra_weight[cand->block_mi.mode];
+        *cand_bf->fast_cost          = ROUND_POWER_OF_TWO(*cand_bf->fast_cost * weight, 8);
+    }
     // Init full cost in case we bypass stage1/stage2
     *(cand_bf->full_cost) = *(cand_bf->fast_cost);
 }
@@ -1565,6 +1577,9 @@ static void sort_fast_cost_based_candidates(
     ModeDecisionContext* ctx, uint32_t input_buffer_start_idx,
     uint32_t  input_buffer_count, //how many cand buffers to sort. one of the buffer can have max cost.
     uint32_t* cand_buff_indices) {
+    if (!input_buffer_count) {
+        return;
+    }
     ModeDecisionCandidateBuffer** buffer_ptr_array     = ctx->cand_bf_ptr_array;
     uint32_t                      input_buffer_end_idx = input_buffer_start_idx + input_buffer_count - 1;
     uint32_t                      buffer_index, i, j;
@@ -1572,10 +1587,12 @@ static void sort_fast_cost_based_candidates(
     for (buffer_index = input_buffer_start_idx; buffer_index <= input_buffer_end_idx; buffer_index++, k++) {
         cand_buff_indices[k] = buffer_index;
     }
-    for (i = 0; i < input_buffer_count - 1; ++i) {
+    for (i = 0; i + 1 < input_buffer_count; ++i) {
+        uint64_t best_cost = *buffer_ptr_array[cand_buff_indices[i]]->fast_cost;
         for (j = i + 1; j < input_buffer_count; ++j) {
-            if (*(buffer_ptr_array[cand_buff_indices[j]]->fast_cost) <
-                *(buffer_ptr_array[cand_buff_indices[i]]->fast_cost)) {
+            const uint64_t cost = *buffer_ptr_array[cand_buff_indices[j]]->fast_cost;
+            if (cost < best_cost) {
+                best_cost            = cost;
                 buffer_index         = cand_buff_indices[i];
                 cand_buff_indices[i] = (uint32_t)cand_buff_indices[j];
                 cand_buff_indices[j] = (uint32_t)buffer_index;
@@ -1588,10 +1605,12 @@ void sort_full_cost_based_candidates(ModeDecisionContext* ctx, uint32_t num_of_c
                                      uint32_t* cand_buff_indices) {
     uint32_t                      i, j, index;
     ModeDecisionCandidateBuffer** buffer_ptr_array = ctx->cand_bf_ptr_array;
-    for (i = 0; i < num_of_cand_to_sort - 1; ++i) {
+    for (i = 0; i + 1 < num_of_cand_to_sort; ++i) {
+        uint64_t best_cost = *buffer_ptr_array[cand_buff_indices[i]]->full_cost;
         for (j = i + 1; j < num_of_cand_to_sort; ++j) {
-            if (*(buffer_ptr_array[cand_buff_indices[j]]->full_cost) <
-                *(buffer_ptr_array[cand_buff_indices[i]]->full_cost)) {
+            const uint64_t cost = *buffer_ptr_array[cand_buff_indices[j]]->full_cost;
+            if (cost < best_cost) {
+                best_cost            = cost;
                 index                = cand_buff_indices[i];
                 cand_buff_indices[i] = (uint32_t)cand_buff_indices[j];
                 cand_buff_indices[j] = (uint32_t)index;
@@ -1823,6 +1842,9 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
     uint64_t       best_reg_intra_cost = MAX_CU_COST; // Derived at the 1st itr
     PredictionMode best_reg_intra_mode = INTRA_INVALID; // Derived at the 1st itr
     uint64_t       regular_intra_cost[PAETH_PRED + 1];
+    if (ctx->intra_modes_ranked) {
+        tot_itr = 1;
+    }
     for (unsigned i = 0; i < PAETH_PRED + 1; i++) {
         regular_intra_cost[i] = MAX_CU_COST;
     }
@@ -9772,6 +9794,17 @@ static bool get_enable_use_best_me(PictureControlSet* pcs, ModeDecisionContext* 
     return enable_best_me;
 }
 
+static INLINE SsimLevel get_mds3_ssim_level(const EbSvtAv1EncConfiguration* config, EncMode enc_mode,
+                                            SliceType slice_type, PdPass pd_pass) {
+    if (pd_pass != PD_PASS_1 || (config->tune != TUNE_SSIM && config->tune != TUNE_IQ)) {
+        return SSIM_LVL_0;
+    }
+    if (config->alt_ssim_tuning) {
+        return SSIM_LVL_1;
+    }
+    return slice_type != I_SLICE || enc_mode <= ENC_M7 ? SSIM_LVL_3 : SSIM_LVL_0;
+}
+
 static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
                             const MdScan* const mds, EbPictureBufferDesc* input_pic) {
     const int                     chroma_ss              = ctx->subsampling_x;
@@ -10134,15 +10167,9 @@ static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, co
         loc.input_origin_index = (ctx->blk_org_y) * input_pic->y_stride + (ctx->blk_org_x);
     }
     // 3rd Full-Loop
-    ctx->md_stage = MD_STAGE_3;
-    if ((pcs->scs->static_config.tune == TUNE_SSIM || pcs->scs->static_config.tune == TUNE_IQ) &&
-        pcs->slice_type != I_SLICE && ctx->pd_pass == PD_PASS_1 && !pcs->scs->static_config.alt_ssim_tuning) {
-        ctx->tune_ssim_level = SSIM_LVL_3;
-    } else if (pcs->scs->static_config.alt_ssim_tuning && ctx->pd_pass == PD_PASS_1) {
-        ctx->tune_ssim_level = SSIM_LVL_1;
-    } else {
-        ctx->tune_ssim_level = SSIM_LVL_0;
-    }
+    ctx->md_stage        = MD_STAGE_3;
+    ctx->tune_ssim_level = get_mds3_ssim_level(
+        &pcs->scs->static_config, pcs->ppcs->enc_mode, pcs->slice_type, ctx->pd_pass);
 
     md_stage_3(pcs, ctx, input_pic, &loc, ctx->md_stage_3_total_count);
 

@@ -20,6 +20,7 @@
 #include "neighbor_arrays.h"
 #include "object.h"
 #include "enc_inter_prediction.h"
+#include "intra_classifier.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -775,6 +776,13 @@ typedef struct MdRateEstCtrls {
     uint8_t pd0_fast_coeff_est_level;
 } MdRateEstCtrls;
 
+typedef struct IntraClassifierCtrls {
+    IntraClassifierMode mode;
+    uint8_t             max_candidates; // Includes filter intra, zero disables the classifier
+    bool                enable_pd0; // Test a single mode using source samples at PD0
+    bool                prune_using_gradients; // Use sampled gradients for DC-only pruning
+} IntraClassifierCtrls;
+
 typedef struct IntraCtrls {
     uint8_t enable_intra;
     // the last intra prediciton mode generated starting from DC_PRED, min: DC_PRED, max: PAETH_PRED
@@ -786,6 +794,8 @@ typedef struct IntraCtrls {
     int8_t  skip_angular_delta1_th;
     int8_t  skip_angular_delta2_th;
     int8_t  skip_angular_delta3_th;
+
+    IntraClassifierCtrls classifier;
 } IntraCtrls;
 
 typedef struct TxShortcutCtrls {
@@ -1165,6 +1175,7 @@ typedef struct ModeDecisionContext {
     uint8_t*       above_txfm_context;
     uint8_t*       left_txfm_context;
     IntraCtrls     intra_ctrls;
+    bool           intra_modes_ranked; // The current block used the classifier shortlist
     MdRateEstCtrls rate_est_ctrls;
     // use coeff rate and slipt flag rate only (no MVP derivation)
     uint8_t shut_fast_rate;
@@ -1351,7 +1362,8 @@ typedef struct ModeDecisionContext {
     uint16_t min_nz_v;
     // SSIM_LVL_0: off
     // SSIM_LVL_1: use ssim cost to find best candidate in product_full_mode_decision()
-    // SSIM_LVL_2: addition to level 1, also use ssim cost to find best tx type in tx_type_search()
+    // SSIM_LVL_2: use ssim cost to find best tx type in tx_type_search()
+    // SSIM_LVL_3: use ssim cost for both decisions
     SsimLevel tune_ssim_level;
     // OBMC control signals (flags related to OBMC prediction readiness and bit depth)
     bool obmc_weighted_pred_ready; // Flag indicating if weighted prediction is prepared

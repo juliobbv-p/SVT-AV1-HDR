@@ -42,6 +42,8 @@ int64_t  svt_aom_partition_rate_cost(PictureParentControlSet* pcs, const BlockSi
                                      const PartitionContextType left_ctx, const PartitionContextType above_ctx);
 uint64_t svt_aom_get_intra_uv_fast_rate(PictureControlSet* pcs, ModeDecisionContext* ctx,
                                         ModeDecisionCandidateBuffer* cand_bf, bool use_accurate_cfl);
+void     svt_aom_get_intra_mode_costs(const PictureControlSet* pcs, const ModeDecisionContext* ctx, bool filter_allowed,
+                                      IntraModeCosts* mode_costs);
 uint64_t svt_aom_intra_fast_cost(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_bf,
                                  uint64_t lambda, uint64_t luma_distortion);
 uint64_t svt_aom_inter_fast_cost(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_bf,

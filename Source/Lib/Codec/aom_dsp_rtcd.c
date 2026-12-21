@@ -249,6 +249,14 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
     svt_aom_use_avx512 = (flags & EB_CPU_FLAGS_AVX512F) != 0;
 #endif
     SET_AVX2(svt_aom_sse, svt_aom_sse_c, svt_aom_sse_avx2);
+    SET_ONLY_C(svt_aom_intra_gradients, svt_aom_intra_gradients_c);
+    SET_ONLY_C(svt_aom_intra_prune_gradients, svt_aom_intra_prune_gradients_c);
+    SET_ONLY_C(svt_aom_intra_hog, svt_aom_intra_hog_c);
+    SET_ONLY_C(svt_aom_intra_sobel_gradients, svt_aom_intra_sobel_gradients_c);
+    SET_ONLY_C(svt_aom_intra_sample_grid, svt_aom_intra_sample_grid_c);
+    SET_ONLY_C(svt_aom_intra_satd_8x8, svt_aom_intra_satd_8x8_c);
+    SET_ONLY_C(svt_aom_intra_axis_satd_8x8, svt_aom_intra_axis_satd_8x8_c);
+    SET_ONLY_C(svt_aom_intra_pd0_satd_4x4, svt_aom_intra_pd0_satd_4x4_c);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_AVX2(svt_aom_highbd_sse, svt_aom_highbd_sse_c, svt_aom_highbd_sse_avx2);
 #endif
@@ -662,11 +670,21 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
 #endif
     SET_AVX2(svt_av1_compute_cul_level, svt_av1_compute_cul_level_c, svt_av1_compute_cul_level_avx2);
     SET_AVX2(svt_ssim_8x8, svt_ssim_8x8_c, svt_ssim_8x8_avx2);
+    SET_ONLY_C(svt_aom_ssim_8x8_pair, svt_aom_ssim_8x8_pair_c);
     SET_AVX2(svt_ssim_4x4, svt_ssim_4x4_c, svt_ssim_4x4_avx2);
+    SET_ONLY_C(svt_aom_ssim_4x4_pair, svt_aom_ssim_4x4_pair_c);
     SET_AVX2(svt_ssim_8x8_hbd, svt_ssim_8x8_hbd_c, svt_ssim_8x8_hbd_avx2);
     SET_AVX2(svt_ssim_4x4_hbd, svt_ssim_4x4_hbd_c, svt_ssim_4x4_hbd_avx2);
 #elif defined ARCH_AARCH64
     SET_NEON_MAYBE_NEON_DOTPROD(svt_aom_sse, svt_aom_sse_c, svt_aom_sse_neon, svt_aom_sse_neon_dotprod);
+    SET_NEON(svt_aom_intra_gradients, svt_aom_intra_gradients_c, svt_aom_intra_gradients_neon);
+    SET_NEON(svt_aom_intra_prune_gradients, svt_aom_intra_prune_gradients_c, svt_aom_intra_prune_gradients_neon);
+    SET_NEON(svt_aom_intra_hog, svt_aom_intra_hog_c, svt_aom_intra_hog_neon);
+    SET_NEON(svt_aom_intra_sobel_gradients, svt_aom_intra_sobel_gradients_c, svt_aom_intra_sobel_gradients_neon);
+    SET_NEON(svt_aom_intra_sample_grid, svt_aom_intra_sample_grid_c, svt_aom_intra_sample_grid_neon);
+    SET_NEON(svt_aom_intra_satd_8x8, svt_aom_intra_satd_8x8_c, svt_aom_intra_satd_8x8_neon);
+    SET_NEON(svt_aom_intra_axis_satd_8x8, svt_aom_intra_axis_satd_8x8_c, svt_aom_intra_axis_satd_8x8_neon);
+    SET_NEON(svt_aom_intra_pd0_satd_4x4, svt_aom_intra_pd0_satd_4x4_c, svt_aom_intra_pd0_satd_4x4_neon);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_NEON_SVE(svt_aom_highbd_sse, svt_aom_highbd_sse_c, svt_aom_highbd_sse_neon, svt_aom_highbd_sse_sve);
 #endif
@@ -1122,11 +1140,21 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
 #endif
     SET_NEON_SVE(svt_av1_compute_cul_level, svt_av1_compute_cul_level_c, svt_av1_compute_cul_level_neon, svt_av1_compute_cul_level_sve);
     SET_NEON_MAYBE_NEON_DOTPROD(svt_ssim_8x8, svt_ssim_8x8_c, svt_ssim_8x8_c, svt_ssim_8x8_neon_dotprod);
+    SET_NEON_MAYBE_NEON_DOTPROD(svt_aom_ssim_8x8_pair, svt_aom_ssim_8x8_pair_c, svt_aom_ssim_8x8_pair_c, svt_aom_ssim_8x8_pair_neon_dotprod);
     SET_NEON_MAYBE_NEON_DOTPROD(svt_ssim_4x4, svt_ssim_4x4_c, svt_ssim_4x4_c, svt_ssim_4x4_neon_dotprod);
+    SET_NEON_MAYBE_NEON_DOTPROD(svt_aom_ssim_4x4_pair, svt_aom_ssim_4x4_pair_c, svt_aom_ssim_4x4_pair_c, svt_aom_ssim_4x4_pair_neon_dotprod);
     SET_NEON(svt_ssim_8x8_hbd, svt_ssim_8x8_hbd_c, svt_ssim_8x8_hbd_neon);
     SET_NEON(svt_ssim_4x4_hbd, svt_ssim_4x4_hbd_c, svt_ssim_4x4_hbd_neon);
 #else
     SET_ONLY_C(svt_aom_sse, svt_aom_sse_c);
+    SET_ONLY_C(svt_aom_intra_gradients, svt_aom_intra_gradients_c);
+    SET_ONLY_C(svt_aom_intra_prune_gradients, svt_aom_intra_prune_gradients_c);
+    SET_ONLY_C(svt_aom_intra_hog, svt_aom_intra_hog_c);
+    SET_ONLY_C(svt_aom_intra_sobel_gradients, svt_aom_intra_sobel_gradients_c);
+    SET_ONLY_C(svt_aom_intra_sample_grid, svt_aom_intra_sample_grid_c);
+    SET_ONLY_C(svt_aom_intra_satd_8x8, svt_aom_intra_satd_8x8_c);
+    SET_ONLY_C(svt_aom_intra_axis_satd_8x8, svt_aom_intra_axis_satd_8x8_c);
+    SET_ONLY_C(svt_aom_intra_pd0_satd_4x4, svt_aom_intra_pd0_satd_4x4_c);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_ONLY_C(svt_aom_highbd_sse, svt_aom_highbd_sse_c);
 #endif
@@ -1532,7 +1560,9 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
 #endif
     SET_ONLY_C(svt_av1_compute_cul_level, svt_av1_compute_cul_level_c);
     SET_ONLY_C(svt_ssim_8x8, svt_ssim_8x8_c);
+    SET_ONLY_C(svt_aom_ssim_8x8_pair, svt_aom_ssim_8x8_pair_c);
     SET_ONLY_C(svt_ssim_4x4, svt_ssim_4x4_c);
+    SET_ONLY_C(svt_aom_ssim_4x4_pair, svt_aom_ssim_4x4_pair_c);
     SET_ONLY_C(svt_ssim_8x8_hbd, svt_ssim_8x8_hbd_c);
     SET_ONLY_C(svt_ssim_4x4_hbd, svt_ssim_4x4_hbd_c);
 #endif

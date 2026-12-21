@@ -847,6 +847,22 @@ static INLINE uint8_t is_dc_only_safe(PictureControlSet* pcs, ModeDecisionContex
         ctx->blk_geom->sq_size == 4) {
         return 0;
     }
+    if (ctx->intra_ctrls.classifier.prune_using_gradients) {
+        // Use the same upper eight bits as the intra classifier
+        const EbPictureBufferDesc* input = pcs->ppcs->enhanced_pic;
+        const int                  w     = MIN(ctx->blk_geom->bwidth, pcs->ppcs->aligned_width - ctx->blk_org_x);
+        const int                  h     = MIN(ctx->blk_geom->bheight, pcs->ppcs->aligned_height - ctx->blk_org_y);
+        if (w < 8 || h < 8) {
+            return 0;
+        }
+        const uint8_t* src = input->y_buffer + ctx->blk_org_y * input->y_stride + ctx->blk_org_x;
+        IntraGradients gradients;
+        svt_aom_intra_prune_gradients(src, input->y_stride, w, h, &gradients);
+        const int64_t trace    = gradients.xx + gradients.yy;
+        const int64_t diff     = gradients.xx - gradients.yy;
+        const bool    coherent = 4 * (diff * diff + 4LL * gradients.xy * gradients.xy) >= 3 * trace * trace;
+        return trace <= 56 || (!coherent && trace <= 28 * 32 * 32);
+    }
 
     // Block variance lookup
     int            blk_idx;
@@ -3289,20 +3305,50 @@ static void inject_intra_candidates_pd0(PictureControlSet* pcs, ModeDecisionCont
     cand->block_mi.motion_mode                = SIMPLE_TRANSLATION;
     cand->block_mi.is_interintra_used         = 0;
     cand->block_mi.tx_depth                   = 0;
+    if (ctx->intra_ctrls.classifier.enable_pd0) {
+        IntraModeCandidate ranked;
+        if (svt_aom_classify_intra_modes(pcs, ctx, false, INTRA_CLASSIFIER_PD0, &ranked)) {
+            cand->block_mi.mode = ranked.mode;
+        }
+    }
     INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
     // update the total number of candidates injected
     (*candidate_total_cnt) = cand_total_cnt;
     return;
 }
 
+static INLINE void add_intra_candidate(PictureControlSet* pcs, ModeDecisionContext* ctx, uint32_t* candidate_total_cnt,
+                                       TxSize uv_tx, PredictionMode mode, int8_t delta, FilterIntraMode filter) {
+    ModeDecisionCandidate* cand              = &ctx->fast_cand_array[*candidate_total_cnt];
+    const int              chroma_mode       = filter == FILTER_INTRA_MODES ? mode : fimode_to_intramode[filter];
+    cand->skip_mode_allowed                  = false;
+    cand->palette_info                       = NULL;
+    cand->block_mi.mode                      = mode;
+    cand->block_mi.use_intrabc               = 0;
+    cand->block_mi.filter_intra_mode         = filter;
+    cand->block_mi.angle_delta[PLANE_TYPE_Y] = delta;
+    cand->block_mi.uv_mode = ctx->ind_uv_avail ? ctx->best_uv_mode[chroma_mode] : intra_luma_to_chroma[chroma_mode];
+    cand->block_mi.angle_delta[PLANE_TYPE_UV] = ctx->ind_uv_avail ? ctx->best_uv_angle[chroma_mode] : delta;
+    cand->block_mi.cfl_alpha_signs            = 0;
+    cand->block_mi.cfl_alpha_idx              = 0;
+    cand->transform_type[0]                   = DCT_DCT;
+    cand->transform_type_uv                   = svt_aom_get_intra_uv_tx_type(
+        cand->block_mi.uv_mode, uv_tx, pcs->ppcs->frm_hdr.reduced_tx_set);
+    if (svt_av1_is_lossless_segment(pcs, ctx->blk_ptr->segment_id) && cand->transform_type_uv != DCT_DCT) {
+        return;
+    }
+    cand->block_mi.ref_frame[0]       = INTRA_FRAME;
+    cand->block_mi.ref_frame[1]       = NONE_FRAME;
+    cand->block_mi.motion_mode        = SIMPLE_TRANSLATION;
+    cand->block_mi.is_interintra_used = 0;
+    INC_MD_CAND_CNT((*candidate_total_cnt), pcs->ppcs->max_can_count);
+}
+
 static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext* ctx, const bool dc_cand_only_flag,
                                     uint32_t* candidate_total_cnt) {
-    const int              chroma_ss        = ctx->subsampling_x;
-    FrameHeader*           frm_hdr          = &pcs->ppcs->frm_hdr;
-    PredictionMode         intra_mode_start = DC_PRED;
-    PredictionMode         intra_mode_end   = dc_cand_only_flag ? DC_PRED : ctx->intra_ctrls.intra_mode_end;
-    uint32_t               cand_total_cnt   = *candidate_total_cnt;
-    ModeDecisionCandidate* cand_array       = ctx->fast_cand_array;
+    const int      chroma_ss        = ctx->subsampling_x;
+    PredictionMode intra_mode_start = DC_PRED;
+    PredictionMode intra_mode_end   = dc_cand_only_flag ? DC_PRED : ctx->intra_ctrls.intra_mode_end;
     const bool    use_angle_delta = ctx->intra_ctrls.angular_pred_level ? av1_use_angle_delta(ctx->blk_geom->bsize) : 0;
     const uint8_t disable_angle_prediction                = (ctx->intra_ctrls.angular_pred_level == 0);
     uint8_t       directional_mode_skip_mask[INTRA_MODES] = {0};
@@ -3333,37 +3379,9 @@ static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext*
                 (ctx->intra_ctrls.angular_pred_level >= 3 && angle_delta != 0)) {
                 continue;
             }
-            ModeDecisionCandidate* cand               = &cand_array[cand_total_cnt];
-            cand->skip_mode_allowed                   = false;
-            cand->palette_info                        = NULL;
-            cand->block_mi.mode                       = intra_mode;
-            cand->block_mi.use_intrabc                = 0;
-            cand->block_mi.filter_intra_mode          = FILTER_INTRA_MODES;
-            cand->block_mi.angle_delta[PLANE_TYPE_Y]  = angle_delta;
-            cand->block_mi.uv_mode                    = ctx->ind_uv_avail ? ctx->best_uv_mode[intra_mode]
-                                                                          : intra_luma_to_chroma[intra_mode];
-            cand->block_mi.angle_delta[PLANE_TYPE_UV] = ctx->ind_uv_avail ? ctx->best_uv_angle[intra_mode]
-                                                                          : cand->block_mi.angle_delta[PLANE_TYPE_Y];
-            cand->block_mi.cfl_alpha_signs            = 0;
-            cand->block_mi.cfl_alpha_idx              = 0;
-            cand->transform_type[0]                   = DCT_DCT;
-            cand->transform_type_uv                   = svt_aom_get_intra_uv_tx_type(
-                cand->block_mi.uv_mode, tx_size_uv, frm_hdr->reduced_tx_set);
-
-            if (svt_av1_is_lossless_segment(pcs, ctx->blk_ptr->segment_id) && cand->transform_type_uv != DCT_DCT) {
-                continue;
-            }
-            cand->block_mi.ref_frame[0]       = INTRA_FRAME;
-            cand->block_mi.ref_frame[1]       = NONE_FRAME;
-            cand->block_mi.motion_mode        = SIMPLE_TRANSLATION;
-            cand->block_mi.is_interintra_used = 0;
-            INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
+            add_intra_candidate(pcs, ctx, candidate_total_cnt, tx_size_uv, intra_mode, angle_delta, FILTER_INTRA_MODES);
         }
     }
-
-    // update the total number of candidates injected
-    (*candidate_total_cnt) = cand_total_cnt;
-
     return;
 }
 
@@ -3378,46 +3396,26 @@ static void inject_filter_intra_candidates(PictureControlSet* pcs, ModeDecisionC
                                                                                      : FILTER_DC_PRED;
     intra_mode_end                   = MIN(intra_mode_end, ctx->filter_intra_ctrls.max_filter_intra_mode);
 
-    const TxSize           tx_size_uv     = av1_get_max_uv_txsize(ctx->blk_geom->bsize, chroma_ss, chroma_ss);
-    uint32_t               cand_total_cnt = *candidate_total_cnt;
-    ModeDecisionCandidate* cand_array     = ctx->fast_cand_array;
-    FrameHeader*           frm_hdr        = &pcs->ppcs->frm_hdr;
-
+    const TxSize tx_size_uv = av1_get_max_uv_txsize(ctx->blk_geom->bsize, chroma_ss, chroma_ss);
     for (FilterIntraMode filter_intra_mode = intra_mode_start; filter_intra_mode <= intra_mode_end;
          filter_intra_mode++) {
-        ModeDecisionCandidate* cand              = &cand_array[cand_total_cnt];
-        cand->skip_mode_allowed                  = false;
-        cand->block_mi.mode                      = DC_PRED;
-        cand->block_mi.use_intrabc               = 0;
-        cand->block_mi.filter_intra_mode         = filter_intra_mode;
-        cand->palette_info                       = NULL;
-        cand->block_mi.angle_delta[PLANE_TYPE_Y] = 0;
-
-        cand->block_mi.uv_mode = ctx->ind_uv_avail ? ctx->best_uv_mode[fimode_to_intramode[filter_intra_mode]]
-                                                   : intra_luma_to_chroma[fimode_to_intramode[filter_intra_mode]];
-        cand->block_mi.angle_delta[PLANE_TYPE_UV] = ctx->ind_uv_avail
-            ? ctx->best_uv_angle[fimode_to_intramode[filter_intra_mode]]
-            : cand->block_mi.angle_delta[PLANE_TYPE_Y];
-
-        cand->block_mi.cfl_alpha_signs = 0;
-        cand->block_mi.cfl_alpha_idx   = 0;
-        cand->transform_type[0]        = DCT_DCT;
-        cand->transform_type_uv        = svt_aom_get_intra_uv_tx_type(
-            cand->block_mi.uv_mode, tx_size_uv, frm_hdr->reduced_tx_set);
-        if (svt_av1_is_lossless_segment(pcs, ctx->blk_ptr->segment_id) && cand->transform_type_uv != DCT_DCT) {
-            continue;
-        }
-        cand->block_mi.ref_frame[0]       = INTRA_FRAME;
-        cand->block_mi.ref_frame[1]       = NONE_FRAME;
-        cand->block_mi.motion_mode        = SIMPLE_TRANSLATION;
-        cand->block_mi.is_interintra_used = 0;
-        INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
+        add_intra_candidate(pcs, ctx, candidate_total_cnt, tx_size_uv, DC_PRED, 0, filter_intra_mode);
     }
-
-    // update the total number of candidates injected
-    (*candidate_total_cnt) = cand_total_cnt;
-
     return;
+}
+
+static bool inject_classified_intra_candidates(PictureControlSet* pcs, ModeDecisionContext* ctx, bool filter_allowed,
+                                               uint32_t* candidate_total_cnt) {
+    const uint32_t     initial_count = *candidate_total_cnt;
+    IntraModeCandidate ranked[MAX_INTRA_CLASSIFIER_CANDIDATES];
+    const int count = svt_aom_classify_intra_modes(pcs, ctx, filter_allowed, ctx->intra_ctrls.classifier.mode, ranked);
+    const TxSize uv_tx = av1_get_max_uv_txsize(ctx->blk_geom->bsize, ctx->subsampling_x, ctx->subsampling_x);
+    for (int i = 0; i < count; i++) {
+        const IntraModeCandidate* cand = &ranked[i];
+        add_intra_candidate(
+            pcs, ctx, candidate_total_cnt, uv_tx, cand->mode, cand->angle_delta, cand->filter_intra_mode);
+    }
+    return *candidate_total_cnt > initial_count;
 }
 
 static void inject_zz_backup_candidate(PictureControlSet* pcs, ModeDecisionContext* ctx,
@@ -3649,7 +3647,7 @@ EbErrorType generate_md_stage_0_cand_pd0(ModeDecisionContext* ctx, uint32_t* can
         inject_inter_candidates_pd0(pcs, ctx, &cand_total_cnt);
     }
 
-    // For I_SLICE, DC is always injected, and therefore there is no a risk of no candidates @ md_stage_0()
+    // I slices always have an intra candidate
     // For non I_SLICE, there is a risk of no candidates @ md_stage_0() because of the INTER candidates pruning techniques
     if (slice_type != I_SLICE && cand_total_cnt == 0) {
         inject_zz_backup_candidate(pcs, ctx, &cand_total_cnt);
@@ -3707,6 +3705,7 @@ void generate_md_stage_0_cand_light_pd1(ModeDecisionContext* ctx, uint32_t* cand
 
 EbErrorType generate_md_stage_0_cand(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
                                      uint32_t* candidate_total_count_ptr) {
+    ctx->intra_modes_ranked                  = false;
     const SequenceControlSet* scs            = pcs->scs;
     const SliceType           slice_type     = pcs->slice_type;
     uint32_t                  cand_total_cnt = 0;
@@ -3721,10 +3720,16 @@ EbErrorType generate_md_stage_0_cand(PictureControlSet* pcs, ModeDecisionContext
         if (ctx->cand_reduction_ctrls.cand_elimination_ctrls.enabled) {
             eliminate_candidate_based_on_pme_me_results(ctx, &dc_cand_only_flag);
         }
+        const bool filter_allowed = ctx->filter_intra_ctrls.enabled &&
+            svt_aom_filter_intra_allowed_bsize(ctx->blk_geom->bsize);
         if (ctx->blk_geom->sq_size < 128) {
-            inject_intra_candidates(pcs, ctx, dc_cand_only_flag, &cand_total_cnt);
+            ctx->intra_modes_ranked = ctx->intra_ctrls.classifier.max_candidates && !dc_cand_only_flag &&
+                inject_classified_intra_candidates(pcs, ctx, filter_allowed, &cand_total_cnt);
+            if (!ctx->intra_modes_ranked) {
+                inject_intra_candidates(pcs, ctx, dc_cand_only_flag, &cand_total_cnt);
+            }
         }
-        if (ctx->filter_intra_ctrls.enabled && svt_aom_filter_intra_allowed_bsize(ctx->blk_geom->bsize)) {
+        if (filter_allowed && !ctx->intra_modes_ranked) {
             inject_filter_intra_candidates(pcs, ctx, &cand_total_cnt);
         }
 
@@ -4409,6 +4414,17 @@ double svt_ssim_8x8_hbd_c(const uint16_t* s, uint32_t sp, const uint16_t* r, uin
     return score;
 }
 
+// Preserve the CPU dispatch for each window in the fallback
+void svt_aom_ssim_4x4_pair_c(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp, double out[2]) {
+    out[0] = svt_ssim_4x4(s, sp, r, rp);
+    out[1] = svt_ssim_4x4(s + 4, sp, r + 4, rp);
+}
+
+void svt_aom_ssim_8x8_pair_c(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp, double out[2]) {
+    out[0] = svt_ssim_8x8(s, sp, r, rp);
+    out[1] = svt_ssim_8x8(s + 8, sp, r + 8, rp);
+}
+
 static double ssim_8x8_blocks(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp, uint32_t width,
                               uint32_t height) {
     uint32_t i, j;
@@ -4417,7 +4433,15 @@ static double ssim_8x8_blocks(const uint8_t* s, uint32_t sp, const uint8_t* r, u
 
     // sample point start with each 4x4 location
     for (i = 0; i <= height - 8; i += 8, s += sp * 8, r += rp * 8) {
-        for (j = 0; j <= width - 8; j += 8) {
+        for (j = 0; j + 16 <= width; j += 16) {
+            double pair[2];
+            svt_aom_ssim_8x8_pair(s + j, sp, r + j, rp, pair);
+            // Clip each window before adding it in scan order
+            ssim_total += CLIP3(0, 1, pair[0]);
+            ssim_total += CLIP3(0, 1, pair[1]);
+            samples += 2;
+        }
+        for (; j <= width - 8; j += 8) {
             double v = svt_ssim_8x8(s + j, sp, r + j, rp);
             v        = CLIP3(0, 1, v);
             ssim_total += v;
@@ -4438,7 +4462,15 @@ static double ssim_4x4_blocks(const uint8_t* s, uint32_t sp, const uint8_t* r, u
 
     // sample point start with each 2x2 location
     for (i = 0; i <= height - 4; i += 4, s += sp * 4, r += rp * 4) {
-        for (j = 0; j <= width - 4; j += 4) {
+        for (j = 0; j + 8 <= width; j += 8) {
+            double pair[2];
+            svt_aom_ssim_4x4_pair(s + j, sp, r + j, rp, pair);
+            // Clip each window before adding it in scan order
+            ssim_total += CLIP3(0, 1, pair[0]);
+            ssim_total += CLIP3(0, 1, pair[1]);
+            samples += 2;
+        }
+        for (; j <= width - 4; j += 4) {
             double v = svt_ssim_4x4(s + j, sp, r + j, rp);
             v        = CLIP3(0, 1, v);
             ssim_total += v;

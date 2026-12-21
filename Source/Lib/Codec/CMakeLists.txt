@@ -161,6 +161,8 @@ set(all_files
         initial_rc_results.h
         inter_prediction.c
         inter_prediction.h
+        intra_classifier.c
+        intra_classifier.h
         intra_prediction.c
         intra_prediction.h
         inv_transforms.c

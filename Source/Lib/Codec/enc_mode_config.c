@@ -6766,6 +6766,21 @@ static bool get_sb_tpl_intra_stats(PictureControlSet* pcs, ModeDecisionContext* 
     return 0;
 }
 
+static void set_intra_classifier_ctrls(const PictureControlSet* pcs, IntraCtrls* ctrls) {
+    static const IntraClassifierCtrls classifier_ctrls[] = {
+        {INTRA_CLASSIFIER_SOBEL, 32, true, false}, // M4
+        {INTRA_CLASSIFIER_SOBEL, 20, true, false}, // M5
+        {INTRA_CLASSIFIER_SOBEL, 7, false, false}, // M6
+        {INTRA_CLASSIFIER_SOBEL, 4, false, false}, // M7
+        {INTRA_CLASSIFIER_HOG_REFINE, 3, false, false}, // M8
+        {INTRA_CLASSIFIER_HOG, 3, false, true}, // M9
+    };
+    const int index   = pcs->ppcs->enc_mode - ENC_M4;
+    ctrls->classifier = pcs->slice_type == I_SLICE && index >= 0 && index < (int)NELEMENTS(classifier_ctrls)
+        ? classifier_ctrls[index]
+        : (IntraClassifierCtrls){0};
+}
+
 static void set_intra_ctrls(PictureControlSet* pcs, ModeDecisionContext* ctx, uint8_t intra_level,
                             uint8_t dist_based_ang_intra_level) {
     IntraCtrls*              ctrls = &ctx->intra_ctrls;
@@ -7336,6 +7351,7 @@ void svt_aom_sig_deriv_enc_dec_common(SequenceControlSet* scs, PictureControlSet
     // pic_pred_depth_only shouldn't be changed after this point
     ctx->pred_depth_only = ctx->pic_pred_depth_only = (ctx->depth_refinement_ctrls.mode == PD0_DEPTH_PRED_PART_ONLY);
     set_pd0_ctrls(ctx, pcs->pic_pd0_lvl);
+    set_intra_classifier_ctrls(pcs, &ctx->intra_ctrls);
 
     B64Geom* b64_geom                             = &pcs->ppcs->b64_geom[ctx->sb_index];
     ctx->depth_removal_ctrls.disallow_below_64x64 = 0;
