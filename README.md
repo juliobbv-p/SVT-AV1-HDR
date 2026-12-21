@@ -80,6 +80,12 @@ Apply noise to chroma planes based on the luma plane. When enabled, chroma noise
 
 Set grain size for generated noise table, default is -1 (auto, based on input resolution).
 
+### From SVT-AV1-Essential
+
+- `--enable-alt-cdef` *0 to 3*
+
+Limits the CDEF search to weaker strengths and combines absolute and squared error for luma at high fidelity to help retain fine detail.
+
 ### From SVT-AV1-PSY
 
 - `--variance-boost-strength` *1 to 4* (**[Merged to Mainline](https://gitlab.com/AOMediaCodec/SVT-AV1/-/merge_requests/2195)**)
