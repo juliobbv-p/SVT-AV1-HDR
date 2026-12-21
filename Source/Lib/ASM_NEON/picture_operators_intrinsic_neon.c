@@ -999,36 +999,49 @@ void svt_enc_msb_pack2d_neon(uint8_t* in8_bit_buffer, uint32_t in8_stride, uint8
     }
 }
 
+// Use separate 64-bit accumulators for the two halves of each coefficient row
+static INLINE void accumulate_coeff_sse_neon(const int32_t* coeff, const int32_t* recon, int64x2_t* lo, int64x2_t* hi) {
+    int32x4_t diff = vld1q_s32(coeff);
+    if (recon) {
+        diff = vsubq_s32(diff, vld1q_s32(recon));
+    }
+    *lo = vmlal_s32(*lo, vget_low_s32(diff), vget_low_s32(diff));
+    *hi = vmlal_high_s32(*hi, diff, diff);
+}
+
+static AOM_FORCE_INLINE uint64_t coeff_sse_neon(const int32_t* coeff, const int32_t* recon, uint32_t stride,
+                                                uint32_t width, uint32_t height) {
+    assert(!(width & 3));
+    int64x2_t s0 = vdupq_n_s64(0), s1 = vdupq_n_s64(0);
+    int64x2_t s2 = vdupq_n_s64(0), s3 = vdupq_n_s64(0);
+    for (uint32_t y = 0; y < height; ++y) {
+        uint32_t x = 0;
+        for (; x + 8 <= width; x += 8) {
+            accumulate_coeff_sse_neon(coeff + x, recon ? recon + x : NULL, &s0, &s1);
+            accumulate_coeff_sse_neon(coeff + x + 4, recon ? recon + x + 4 : NULL, &s2, &s3);
+        }
+        if (x < width) {
+            accumulate_coeff_sse_neon(coeff + x, recon ? recon + x : NULL, &s0, &s1);
+        }
+        coeff += stride;
+        if (recon) {
+            recon += stride;
+        }
+    }
+    return (uint64_t)vaddvq_s64(vaddq_s64(vaddq_s64(s0, s1), vaddq_s64(s2, s3)));
+}
+
+uint64_t svt_aom_coeff_sse_neon(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
+                                uint32_t height) {
+    EB_ASSUME(recon != NULL);
+    return coeff_sse_neon(coeff, recon, stride, width, height);
+}
+
 void svt_full_distortion_kernel_cbf_zero32_bits_neon(int32_t* coeff, uint32_t coeff_stride,
                                                      uint64_t distortion_result[DIST_CALC_TOTAL], uint32_t area_width,
                                                      uint32_t area_height) {
-    uint64x2_t sum = vdupq_n_u64(0);
-
-    uint32_t row_count = area_height;
-    do {
-        int32_t* coeff_temp = coeff;
-
-        uint32_t col_count = area_width / 4;
-        do {
-            const int32x2_t x_lo = vld1_s32(coeff_temp + 0);
-            const int32x2_t x_hi = vld1_s32(coeff_temp + 2);
-            coeff_temp += 4;
-
-            const uint64x2_t y_lo = vreinterpretq_u64_s64(vmull_s32(x_lo, x_lo));
-            const uint64x2_t y_hi = vreinterpretq_u64_s64(vmull_s32(x_hi, x_hi));
-
-            sum = vaddq_u64(sum, y_lo);
-            sum = vaddq_u64(sum, y_hi);
-
-        } while (--col_count);
-
-        coeff += coeff_stride;
-        row_count -= 1;
-    } while (row_count > 0);
-
-    const uint64x2_t temp2 = vextq_u64(sum, sum, 1);
-    const uint64x2_t temp1 = vaddq_u64(sum, temp2);
-    vst1q_u64(distortion_result, temp1);
+    const uint64_t energy = coeff_sse_neon(coeff, NULL, coeff_stride, area_width, area_height);
+    vst1q_u64(distortion_result, vdupq_n_u64(energy));
 }
 
 /******************************************************************************************************

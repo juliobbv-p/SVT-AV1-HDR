@@ -32,9 +32,10 @@ static INLINE uint32x4_t qm_square_sum16(uint16x8_t weighted) {
     return vrsraq_n_u32(vrshrq_n_u32(lo, 2 * AOM_QM_BITS), hi, 2 * AOM_QM_BITS);
 }
 
-static INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
-                                      uint32_t height, uint64_t* distortion, bool has_coeff, const QmVal* weights,
-                                      uint32_t weight_stride) {
+static AOM_FORCE_INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon, uint32_t stride,
+                                                uint32_t width, uint32_t height, uint64_t* distortion, bool has_coeff,
+                                                const QmVal* weights, uint32_t weight_stride, bool residual_only) {
+    const bool need_energy = !residual_only || !has_coeff;
     uint64x2_t energy0 = vdupq_n_u64(0), energy1 = vdupq_n_u64(0);
     uint64x2_t error0 = vdupq_n_u64(0), error1 = vdupq_n_u64(0);
     uint64_t   energy_tail = 0, error_tail = 0;
@@ -71,11 +72,13 @@ static INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon
             // All-zero weights are exact for any input magnitude.
             if ((uint64_t)max_magnitude * vmaxvq_u8(weights16) <= UINT16_MAX) {
                 {
-                    const uint16x8_t w16    = vmovl_u8(vget_low_u8(weights16));
-                    const uint16x8_t c16    = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c0))),
-                                                        vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c1))));
-                    const uint16x8_t energy = vmulq_u16(c16, w16);
-                    energy0                 = vpadalq_u32(energy0, qm_square_sum16(energy));
+                    const uint16x8_t w16 = vmovl_u8(vget_low_u8(weights16));
+                    if (need_energy) {
+                        const uint16x8_t c16    = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c0))),
+                                                            vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c1))));
+                        const uint16x8_t energy = vmulq_u16(c16, w16);
+                        energy0                 = vpadalq_u32(energy0, qm_square_sum16(energy));
+                    }
                     if (has_coeff) {
                         const uint16x8_t d16   = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(d0))),
                                                             vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(d1))));
@@ -84,11 +87,13 @@ static INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon
                     }
                 }
                 {
-                    const uint16x8_t w16    = vmovl_high_u8(weights16);
-                    const uint16x8_t c16    = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c2))),
-                                                        vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c3))));
-                    const uint16x8_t energy = vmulq_u16(c16, w16);
-                    energy1                 = vpadalq_u32(energy1, qm_square_sum16(energy));
+                    const uint16x8_t w16 = vmovl_high_u8(weights16);
+                    if (need_energy) {
+                        const uint16x8_t c16    = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c2))),
+                                                            vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c3))));
+                        const uint16x8_t energy = vmulq_u16(c16, w16);
+                        energy1                 = vpadalq_u32(energy1, qm_square_sum16(energy));
+                    }
                     if (has_coeff) {
                         const uint16x8_t d16   = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(d2))),
                                                             vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(d3))));
@@ -103,7 +108,9 @@ static INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon
             // signed 32 bits for every uint8 weight.
             if (max_magnitude >= (1u << 22)) {
                 for (unsigned j = 0; j < 16; ++j) {
-                    energy_tail += svt_qm_coeff_dist(c[x + j], 0, 0, w, x + j);
+                    if (need_energy) {
+                        energy_tail += svt_qm_coeff_dist(c[x + j], 0, 0, w, x + j);
+                    }
                     if (has_coeff) {
                         error_tail += svt_qm_coeff_dist(c[x + j], r[x + j], 0, w, x + j);
                     }
@@ -114,8 +121,10 @@ static INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon
                 const uint16x8_t w16 = vmovl_u8(vget_low_u8(weights16));
                 const int32x4_t  w0  = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(w16)));
                 const int32x4_t  w1  = vreinterpretq_s32_u32(vmovl_high_u16(w16));
-                energy0              = vaddq_u64(energy0, qm_square_sum(c0, w0));
-                energy1              = vaddq_u64(energy1, qm_square_sum(c1, w1));
+                if (need_energy) {
+                    energy0 = vaddq_u64(energy0, qm_square_sum(c0, w0));
+                    energy1 = vaddq_u64(energy1, qm_square_sum(c1, w1));
+                }
                 if (has_coeff) {
                     error0 = vaddq_u64(error0, qm_square_sum(d0, w0));
                     error1 = vaddq_u64(error1, qm_square_sum(d1, w1));
@@ -125,8 +134,10 @@ static INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon
                 const uint16x8_t w16 = vmovl_high_u8(weights16);
                 const int32x4_t  w0  = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(w16)));
                 const int32x4_t  w1  = vreinterpretq_s32_u32(vmovl_high_u16(w16));
-                energy0              = vaddq_u64(energy0, qm_square_sum(c2, w0));
-                energy1              = vaddq_u64(energy1, qm_square_sum(c3, w1));
+                if (need_energy) {
+                    energy0 = vaddq_u64(energy0, qm_square_sum(c2, w0));
+                    energy1 = vaddq_u64(energy1, qm_square_sum(c3, w1));
+                }
                 if (has_coeff) {
                     error0 = vaddq_u64(error0, qm_square_sum(d2, w0));
                     error1 = vaddq_u64(error1, qm_square_sum(d3, w1));
@@ -148,10 +159,12 @@ static INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon
             const uint16x8_t w16           = vmovl_u8(weights8);
             // Apply the same unsigned-halfword bound to the eight-element tail.
             if ((uint64_t)max_magnitude * vmaxv_u8(weights8) <= UINT16_MAX) {
-                const uint16x8_t c16    = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c0))),
-                                                    vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c1))));
-                const uint16x8_t energy = vmulq_u16(c16, w16);
-                energy0                 = vpadalq_u32(energy0, qm_square_sum16(energy));
+                if (need_energy) {
+                    const uint16x8_t c16    = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c0))),
+                                                        vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(c1))));
+                    const uint16x8_t energy = vmulq_u16(c16, w16);
+                    energy0                 = vpadalq_u32(energy0, qm_square_sum16(energy));
+                }
                 if (has_coeff) {
                     const uint16x8_t d16   = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(d0))),
                                                         vmovn_u32(vreinterpretq_u32_s32(vabsq_s32(d1))));
@@ -164,7 +177,9 @@ static INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon
             // differences. Smaller source/error products fit in signed 32 bits.
             if (max_magnitude >= (1u << 22)) {
                 for (unsigned j = 0; j < 8; ++j) {
-                    energy_tail += svt_qm_coeff_dist(c[x + j], 0, 0, w, x + j);
+                    if (need_energy) {
+                        energy_tail += svt_qm_coeff_dist(c[x + j], 0, 0, w, x + j);
+                    }
                     if (has_coeff) {
                         error_tail += svt_qm_coeff_dist(c[x + j], r[x + j], 0, w, x + j);
                     }
@@ -173,8 +188,10 @@ static INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon
             }
             const int32x4_t w0 = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(w16)));
             const int32x4_t w1 = vreinterpretq_s32_u32(vmovl_high_u16(w16));
-            energy0            = vaddq_u64(energy0, qm_square_sum(c0, w0));
-            energy1            = vaddq_u64(energy1, qm_square_sum(c1, w1));
+            if (need_energy) {
+                energy0 = vaddq_u64(energy0, qm_square_sum(c0, w0));
+                energy1 = vaddq_u64(energy1, qm_square_sum(c1, w1));
+            }
             if (has_coeff) {
                 error0 = vaddq_u64(error0, qm_square_sum(d0, w0));
                 error1 = vaddq_u64(error1, qm_square_sum(d1, w1));
@@ -183,20 +200,22 @@ static INLINE void qm_distortion_neon(const int32_t* coeff, const int32_t* recon
         // Width four and partial rows remain exact without loading beyond the
         // weight row; the preceding loops handle sixteen or eight at a time.
         for (; x < width; ++x) {
-            energy_tail += svt_qm_coeff_dist(c[x], 0, 0, w, x);
+            if (need_energy) {
+                energy_tail += svt_qm_coeff_dist(c[x], 0, 0, w, x);
+            }
             if (has_coeff) {
                 error_tail += svt_qm_coeff_dist(c[x], r[x], 0, w, x);
             }
         }
     }
     const uint64_t energy            = vaddvq_u64(vaddq_u64(energy0, energy1)) + energy_tail;
-    distortion[DIST_CALC_PREDICTION] = energy;
+    distortion[DIST_CALC_PREDICTION] = residual_only ? 0 : energy;
     distortion[DIST_CALC_RESIDUAL]   = has_coeff ? vaddvq_u64(vaddq_u64(error0, error1)) + error_tail : energy;
 }
 
 void svt_qm_full_distortion_neon(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
                                  uint32_t height, uint64_t* distortion, uint32_t eob, const QmVal* weights,
-                                 uint32_t weight_stride) {
+                                 uint32_t weight_stride, bool residual_only) {
     // Normal transform buffers are packed. Flatten them so 4-wide transforms
     // also use the sixteen-coefficient loop, without any overread across strides.
     if (stride == width && weight_stride == width) {
@@ -204,10 +223,14 @@ void svt_qm_full_distortion_neon(const int32_t* coeff, const int32_t* recon, uin
         height = 1;
     }
     if (!weights) {
-        svt_qm_full_distortion_c(coeff, recon, stride, width, height, distortion, eob, weights, weight_stride);
-    } else if (eob) {
-        qm_distortion_neon(coeff, recon, stride, width, height, distortion, true, weights, weight_stride);
+        svt_qm_full_distortion_c(
+            coeff, recon, stride, width, height, distortion, eob, weights, weight_stride, residual_only);
+    } else if (!eob) {
+        qm_distortion_neon(
+            coeff, NULL, stride, width, height, distortion, false, weights, weight_stride, residual_only);
+    } else if (residual_only) {
+        qm_distortion_neon(coeff, recon, stride, width, height, distortion, true, weights, weight_stride, true);
     } else {
-        qm_distortion_neon(coeff, recon, stride, width, height, distortion, false, weights, weight_stride);
+        qm_distortion_neon(coeff, recon, stride, width, height, distortion, true, weights, weight_stride, false);
     }
 }

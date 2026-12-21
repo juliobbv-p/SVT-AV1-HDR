@@ -147,6 +147,35 @@ void svt_full_distortion_kernel_cbf_zero32_bits_c(int32_t* coeff, uint32_t coeff
     distortion_result[DIST_CALC_PREDICTION] = prediction_distortion;
 }
 
+uint64_t svt_aom_coeff_sse_c(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
+                             uint32_t height) {
+    uint64_t sum = 0;
+    for (uint32_t y = 0; y < height; y++) {
+        for (uint32_t x = 0; x < width; x++) {
+            const int64_t d = (int64_t)coeff[y * stride + x] - recon[y * stride + x];
+            sum += (uint64_t)(d * d);
+        }
+    }
+    return sum;
+}
+
+static INLINE void intra_coeff_distortion(int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
+                                          uint32_t height, uint64_t* distortion, uint32_t eob) {
+    if (!eob || (eob == 1 && width >= 8 && height)) {
+        svt_full_distortion_kernel_cbf_zero32_bits(coeff, stride, distortion, width, height);
+        if (eob) {
+            // Only the DC term differs from the zero-coefficient distortion
+            const int64_t dc   = coeff[0];
+            const int64_t diff = dc - recon[0];
+            distortion[DIST_CALC_RESIDUAL] -= (uint64_t)(dc * dc);
+            distortion[DIST_CALC_RESIDUAL] += (uint64_t)(diff * diff);
+        }
+    } else {
+        distortion[DIST_CALC_RESIDUAL] = svt_aom_coeff_sse(coeff, recon, stride, width, height);
+    }
+    distortion[DIST_CALC_PREDICTION] = 0;
+}
+
 void svt_aom_picture_full_distortion32_bits_single(int32_t* coeff, int32_t* recon_coeff, uint32_t stride,
                                                    uint32_t bwidth, uint32_t bheight, uint64_t* distortion,
                                                    uint32_t cnt_nz_coeff) {
@@ -162,20 +191,22 @@ void svt_aom_picture_full_distortion32_bits_single(int32_t* coeff, int32_t* reco
 
 void svt_qm_full_distortion_c(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
                               uint32_t height, uint64_t* distortion, uint32_t eob, const QmVal* weights,
-                              uint32_t weight_stride) {
+                              uint32_t weight_stride, bool residual_only) {
     uint64_t error = 0, energy = 0;
     for (uint32_t y = 0; y < height; ++y) {
         for (uint32_t x = 0; x < width; ++x) {
             const uint32_t i  = y * stride + x;
             const uint32_t wi = y * weight_stride + x;
-            energy += svt_qm_coeff_dist(coeff[i], 0, 0, weights, wi);
+            if (!residual_only || !eob) {
+                energy += svt_qm_coeff_dist(coeff[i], 0, 0, weights, wi);
+            }
             if (eob) {
                 error += svt_qm_coeff_dist(coeff[i], recon[i], 0, weights, wi);
             }
         }
     }
     distortion[DIST_CALC_RESIDUAL]   = eob ? error : energy;
-    distortion[DIST_CALC_PREDICTION] = energy;
+    distortion[DIST_CALC_PREDICTION] = residual_only ? 0 : energy;
 }
 
 // Facade that wraps the distortion metric formula with "TX bias" adjustments
@@ -184,13 +215,23 @@ void svt_aom_picture_full_distortion32_bits_single_facade(int32_t* coeff, int32_
                                                           uint32_t area_height, uint64_t* distortion,
                                                           uint32_t cnt_nz_coeff, BlockModeInfo* block_mi,
                                                           bool is_chroma, uint8_t temporal_layer_index, double ac_bias,
-                                                          uint8_t tx_bias, const QmVal* qm) {
+                                                          uint8_t tx_bias, const QmVal* qm, bool residual_only) {
     PredictionMode   mode    = block_mi->mode;
     UvPredictionMode uv_mode = block_mi->uv_mode;
 
     if (qm) {
-        svt_qm_full_distortion(
-            coeff, recon_coeff, stride, bwidth, bheight, distortion, cnt_nz_coeff, qm, MIN(area_width, 32));
+        svt_qm_full_distortion(coeff,
+                               recon_coeff,
+                               stride,
+                               bwidth,
+                               bheight,
+                               distortion,
+                               cnt_nz_coeff,
+                               qm,
+                               MIN(area_width, 32),
+                               residual_only);
+    } else if (residual_only) {
+        intra_coeff_distortion(coeff, recon_coeff, stride, bwidth, bheight, distortion, cnt_nz_coeff);
     } else {
         svt_aom_picture_full_distortion32_bits_single(
             coeff, recon_coeff, stride, bwidth, bheight, distortion, cnt_nz_coeff);
