@@ -774,6 +774,42 @@ static void cdef_seg_search(CdefContext* ctx, PictureControlSet* pcs, SequenceCo
     }
 }
 
+static INLINE uint8_t cdef_scale_strength(uint8_t strength, uint8_t scaling) {
+    int pri_strength = strength / CDEF_SEC_STRENGTHS;
+    int sec_strength = strength % CDEF_SEC_STRENGTHS;
+
+    // Secondary strength 4 is signaled as 3
+    sec_strength += sec_strength == 3;
+    pri_strength = (pri_strength * scaling + 7) / 15;
+    sec_strength = (sec_strength * scaling + 7) / 15;
+
+    // Round secondary strength 3 down to 2 and encode 4 or more as 3
+    pri_strength = AOMMIN(pri_strength, CDEF_PRI_STRENGTHS - 1);
+    sec_strength = AOMMIN(sec_strength - (sec_strength == 3), CDEF_SEC_STRENGTHS - 1);
+    return pri_strength * CDEF_SEC_STRENGTHS + sec_strength;
+}
+
+static void finalize_cdef_strengths(PictureParentControlSet* ppcs, bool cdef_enabled) {
+    CdefParams*   params = &ppcs->frm_hdr.cdef_params;
+    const int32_t count  = ppcs->nb_cdef_strengths;
+
+    // Save unscaled strengths so reference reuse applies the multiplier only once
+    if (ppcs->ref_pic_wrapper) {
+        EbReferenceObject* ref      = (EbReferenceObject*)ppcs->ref_pic_wrapper->object_ptr;
+        ref->ref_cdef_strengths_num = count;
+        svt_memcpy(ref->ref_cdef_strengths[0], params->cdef_y_strength, count);
+        svt_memcpy(ref->ref_cdef_strengths[1], params->cdef_uv_strength, count);
+    }
+
+    const uint8_t scaling = ppcs->scs->static_config.cdef_scaling;
+    if (cdef_enabled && scaling != 15) {
+        for (int32_t i = 0; i < count; ++i) {
+            params->cdef_y_strength[i]  = cdef_scale_strength(params->cdef_y_strength[i], scaling);
+            params->cdef_uv_strength[i] = cdef_scale_strength(params->cdef_uv_strength[i], scaling);
+        }
+    }
+}
+
 /******************************************************
  * CDEF Kernel
  ******************************************************/
@@ -809,6 +845,7 @@ EbErrorType svt_aom_cdef_kernel_iter(void* context) {
             ppcs->nb_cdef_strengths                  = 1;
             frm_hdr->cdef_params.cdef_uv_strength[0] = 0;
         }
+        finalize_cdef_strengths(ppcs, cdef_enabled);
 
         if (search_cdef && context_ptr->syntax_entropy_fifo_ptr && svt_aom_avif_ec_can_overlap(ppcs)) {
             /* Finalized syntax can be coded while CDEF is applied. The
@@ -823,18 +860,12 @@ EbErrorType svt_aom_cdef_kernel_iter(void* context) {
             svt_post_full_object(syntax_wrapper);
         }
 
-        if (ppcs->enable_restoration || pcs->ppcs->is_ref || scs->static_config.recon_enabled ||
-            scs->static_config.stat_report) {
-            // Do application iff there are non-zero filters
-            if (frm_hdr->cdef_params.cdef_y_strength[0] != 0 || frm_hdr->cdef_params.cdef_uv_strength[0] != 0 ||
-                pcs->ppcs->nb_cdef_strengths != 1) {
-                svt_av1_cdef_frame(scs, pcs);
-            }
-        }
-
-        if (pcs->ppcs->nb_cdef_strengths == 1 && frm_hdr->cdef_params.cdef_y_strength[0] == 0 &&
+        if (ppcs->nb_cdef_strengths == 1 && frm_hdr->cdef_params.cdef_y_strength[0] == 0 &&
             frm_hdr->cdef_params.cdef_uv_strength[0] == 0) {
             pcs->cdef_dist_dev = 0;
+        } else if (ppcs->enable_restoration || ppcs->is_ref || scs->static_config.recon_enabled ||
+                   scs->static_config.stat_report) {
+            svt_av1_cdef_frame(scs, pcs);
         }
 
         //restoration prep
