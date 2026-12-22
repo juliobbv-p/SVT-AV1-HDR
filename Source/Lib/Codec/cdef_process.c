@@ -880,8 +880,8 @@ EbErrorType svt_aom_cdef_kernel_iter(void* context) {
         }
         // ------- end: Normative upscaling - super-resolution tool
 
-        pcs->rest_segments_column_count = scs->rest_segment_column_count;
-        pcs->rest_segments_row_count    = scs->rest_segment_row_count;
+        pcs->rest_segments_column_count = is_lr ? scs->rest_segment_column_count : 1;
+        pcs->rest_segments_row_count    = is_lr ? scs->rest_segment_row_count : 1;
         pcs->rest_segments_total_count  = (uint16_t)(pcs->rest_segments_column_count * pcs->rest_segments_row_count);
         pcs->tot_seg_searched_rest      = 0;
         pcs->ppcs->av1_cm->use_boundaries_in_rest_search = scs->use_boundaries_in_rest_search;

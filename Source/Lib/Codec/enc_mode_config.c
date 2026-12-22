@@ -2521,14 +2521,10 @@ void svt_aom_sig_deriv_multi_processes_rtc(SequenceControlSet* scs, PictureParen
     pcs->use_best_me_unipred_cand_only = 1;
 }
 
-void svt_aom_sig_deriv_multi_processes_allintra(SequenceControlSet* scs, PictureParentControlSet* pcs) {
-    FrameHeader*          frm_hdr          = &pcs->frm_hdr;
-    EncMode               enc_mode         = SVT_ENC_MODE(pcs->enc_mode);
-    const ResolutionRange input_resolution = pcs->input_resolution;
-    const uint8_t         fast_decode      = scs->static_config.fast_decode;
-    const uint8_t         sc_class5        = pcs->sc_class5;
-    // Set the Multi-Pass PD level
-    pcs->multi_pass_pd_level = MULTI_PASS_PD_ON;
+static void set_screen_content_controls_allintra(const SequenceControlSet* scs, PictureParentControlSet* pcs,
+                                                 EncMode enc_mode) {
+    FrameHeader*  frm_hdr   = &pcs->frm_hdr;
+    const uint8_t sc_class5 = pcs->sc_class5;
 
     // Set intra-bc level
     uint8_t intrabc_level = 0;
@@ -2578,13 +2574,13 @@ void svt_aom_sig_deriv_multi_processes_allintra(SequenceControlSet* scs, Picture
     set_palette_level(pcs, pcs->palette_level);
 
     frm_hdr->allow_screen_content_tools = (pcs->palette_level || frm_hdr->allow_intrabc) ? 1 : 0;
+}
 
-    // Set CDEF level
+uint8_t svt_aom_get_cdef_search_level_allintra(EncMode enc_mode, ResolutionRange input_resolution, uint8_t fast_decode,
+                                               int8_t config_level) {
     uint8_t cdef_search_level = 0;
-    if (!scs->seq_header.cdef_level || frm_hdr->allow_intrabc) {
-        cdef_search_level = 0;
-    } else if (scs->static_config.cdef_level != DEFAULT) {
-        cdef_search_level = (int8_t)(scs->static_config.cdef_level);
+    if (config_level != DEFAULT) {
+        cdef_search_level = config_level;
     } else {
         if ((fast_decode == 0 || input_resolution <= INPUT_SIZE_360p_RANGE)) {
             if (enc_mode <= ENC_MR) {
@@ -2612,6 +2608,25 @@ void svt_aom_sig_deriv_multi_processes_allintra(SequenceControlSet* scs, Picture
                 cdef_search_level = 0;
             }
         }
+    }
+    return cdef_search_level;
+}
+
+void svt_aom_sig_deriv_multi_processes_allintra(SequenceControlSet* scs, PictureParentControlSet* pcs) {
+    FrameHeader*          frm_hdr          = &pcs->frm_hdr;
+    EncMode               enc_mode         = SVT_ENC_MODE(pcs->enc_mode);
+    const ResolutionRange input_resolution = pcs->input_resolution;
+    const uint8_t         fast_decode      = scs->static_config.fast_decode;
+
+    // Set the Multi-Pass PD level
+    pcs->multi_pass_pd_level = MULTI_PASS_PD_ON;
+    set_screen_content_controls_allintra(scs, pcs, enc_mode);
+
+    // Set CDEF level
+    uint8_t cdef_search_level = 0;
+    if (scs->seq_header.cdef_level && !frm_hdr->allow_intrabc) {
+        cdef_search_level = svt_aom_get_cdef_search_level_allintra(
+            enc_mode, input_resolution, fast_decode, scs->static_config.cdef_level);
     }
     pcs->cdef_level = set_cdef_search_controls(pcs, cdef_search_level);
 
