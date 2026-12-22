@@ -206,11 +206,6 @@ static void copy_statistics_to_ref_obj_ect(PictureControlSet* pcs, SequenceContr
     obj->dlf_dist_dev    = pcs->dlf_dist_dev;
     obj->cdef_dist_dev   = pcs->cdef_dist_dev;
 
-    obj->ref_cdef_strengths_num = ppcs->nb_cdef_strengths;
-    for (int i = 0; i < ppcs->nb_cdef_strengths; i++) {
-        obj->ref_cdef_strengths[0][i] = frm_hdr->cdef_params.cdef_y_strength[i];
-        obj->ref_cdef_strengths[1][i] = frm_hdr->cdef_params.cdef_uv_strength[i];
-    }
     uint32_t sb_index;
     for (sb_index = 0; sb_index < pcs->b64_total_count; ++sb_index) {
         obj->sb_intra[sb_index]           = pcs->sb_intra[sb_index];
