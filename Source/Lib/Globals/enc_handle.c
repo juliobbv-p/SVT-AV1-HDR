@@ -257,12 +257,25 @@ void set_segments_numbers(SequenceControlSet* scs) {
         : (scs->super_block_size == 128) ? MAX((int32_t)((scs->max_input_luma_width + 64) / 128), 1)
                                          : MAX((int32_t)((scs->max_input_luma_width + 32) / 64), 1);
 
+    // Give a partial final SB its own wavefront segment for AVIF
+    if (scs->static_config.avif && lp > PARALLEL_LEVEL_1 &&
+        !is_pic_dimension_single_sb(scs->super_block_size, scs->max_input_luma_width) &&
+        !is_pic_dimension_single_sb(scs->super_block_size, scs->max_input_luma_height)) {
+        scs->enc_dec_segment_row_count_array = DIVIDE_AND_CEIL(scs->max_input_luma_height, scs->super_block_size);
+        scs->enc_dec_segment_col_count_array = DIVIDE_AND_CEIL(scs->max_input_luma_width, scs->super_block_size);
+    }
+
     scs->me_segment_row_count_array = scs->tf_segment_row_count = (lp == PARALLEL_LEVEL_1) ? 1
         : (((scs->max_input_luma_height + 32) / BLOCK_SIZE_64) < 6)                        ? 1
                                                                                            : 8;
     scs->me_segment_col_count_array = scs->tf_segment_column_count = (lp == PARALLEL_LEVEL_1) ? 1
         : (((scs->max_input_luma_width + 32) / BLOCK_SIZE_64) < 10)                           ? 1
                                                                                               : 6;
+
+    // AVIF needs only one ME completion task to reach initial rate control
+    if (scs->static_config.avif) {
+        scs->me_segment_row_count_array = scs->me_segment_col_count_array = 1;
+    }
 
     // Jing:
     // A tile group can be consisted by 1 tile or NxM tiles.
@@ -308,8 +321,23 @@ void set_segments_numbers(SequenceControlSet* scs) {
         : scs->input_resolution <= INPUT_SIZE_1080p_RANGE     ? MIN(rest_seg_w, 6)
                                                               : MIN(rest_seg_w, 9);
     scs->rest_segment_row_count    = (lp == PARALLEL_LEVEL_1) ? 1
-        : scs->input_resolution <= INPUT_SIZE_1080p_RANGE     ? MIN(rest_seg_h, 4)
+           : scs->input_resolution <= INPUT_SIZE_1080p_RANGE  ? MIN(rest_seg_h, 4)
                                                               : MIN(rest_seg_h, 6);
+
+    if (scs->static_config.avif) {
+        const EbSvtAv1EncConfiguration* config     = &scs->static_config;
+        const EncMode                   enc_mode   = SVT_ENC_MODE(config->enc_mode);
+        const uint8_t                   cdef_level = svt_aom_get_cdef_search_level_allintra(
+            enc_mode, scs->input_resolution, config->fast_decode, config->cdef_level);
+        // Keep one completion task for disabled or no-search CDEF
+        if (cdef_level == 0 || svt_aom_use_source_cdef(config) || (cdef_level == 10 && !config->alt_cdef)) {
+            scs->cdef_segment_column_count = scs->cdef_segment_row_count = 1;
+        }
+        if (!CONFIG_ENABLE_RESTORATION ||
+            !svt_aom_get_enable_restoration_allintra(enc_mode, config->enable_restoration_filtering)) {
+            scs->rest_segment_column_count = scs->rest_segment_row_count = 1;
+        }
+    }
 
     // Low-delay ME segment right-sizing, gated to <=540p (INPUT_SIZE_480p_RANGE).
     //
@@ -665,8 +693,9 @@ static EbErrorType load_default_buffer_configuration_settings(SequenceControlSet
     uint32_t max_pa_proc, max_me_proc, max_tpl_proc, max_mdc_proc, max_md_proc, max_ec_proc, max_dlf_proc,
         max_cdef_proc, max_rest_proc;
 
-    max_pa_proc  = max_input;
-    max_me_proc  = max_me * tot_me_segs;
+    // A still image needs one picture-analysis task and one ME completion task
+    max_pa_proc  = scs->static_config.avif ? 1 : max_input;
+    max_me_proc  = scs->static_config.avif ? 1 : max_me * tot_me_segs;
     max_tpl_proc = scs->tpl ? get_max_wavefronts(scs->max_input_luma_width, scs->max_input_luma_height, 64) : 1;
     max_mdc_proc = scs->picture_control_set_pool_init_count_child;
     max_md_proc  = scs->picture_control_set_pool_init_count_child *
@@ -715,9 +744,10 @@ static EbErrorType load_default_buffer_configuration_settings(SequenceControlSet
         scs->total_process_init_count += (scs->tpl_disp_process_init_count = clamp(6, 1, max_tpl_proc));
         scs->total_process_init_count += (scs->mode_decision_configuration_process_init_count = clamp(
                                               1, 1, max_mdc_proc));
-        scs->total_process_init_count +=
-            (scs->enc_dec_process_init_count = clamp(
-                 WORKERS_COUNT(3), scs->picture_control_set_pool_init_count_child, max_md_proc));
+        scs->total_process_init_count += (scs->enc_dec_process_init_count = clamp(
+                                              WORKERS_COUNT(scs->static_config.avif ? 7 : 3),
+                                              scs->picture_control_set_pool_init_count_child,
+                                              max_md_proc));
         scs->total_process_init_count += (scs->entropy_coding_process_init_count = clamp(
                                               WORKERS_COUNT(1), 1, max_ec_proc));
         scs->total_process_init_count += (scs->dlf_process_init_count = clamp(1, 1, max_dlf_proc));
@@ -732,9 +762,10 @@ static EbErrorType load_default_buffer_configuration_settings(SequenceControlSet
         scs->total_process_init_count += (scs->tpl_disp_process_init_count = clamp(6, 1, max_tpl_proc));
         scs->total_process_init_count += (scs->mode_decision_configuration_process_init_count = clamp(
                                               2, 1, max_mdc_proc));
-        scs->total_process_init_count +=
-            (scs->enc_dec_process_init_count = clamp(
-                 WORKERS_COUNT(5), scs->picture_control_set_pool_init_count_child, max_md_proc));
+        scs->total_process_init_count += (scs->enc_dec_process_init_count = clamp(
+                                              WORKERS_COUNT(scs->static_config.avif ? 7 : 5),
+                                              scs->picture_control_set_pool_init_count_child,
+                                              max_md_proc));
         scs->total_process_init_count += (scs->entropy_coding_process_init_count = clamp(
                                               WORKERS_COUNT(2), 1, max_ec_proc));
         scs->total_process_init_count += (scs->dlf_process_init_count = clamp(2, 1, max_dlf_proc));
@@ -752,9 +783,10 @@ static EbErrorType load_default_buffer_configuration_settings(SequenceControlSet
         scs->total_process_init_count += (scs->tpl_disp_process_init_count = clamp(6, 1, max_tpl_proc));
         scs->total_process_init_count += (scs->mode_decision_configuration_process_init_count = clamp(
                                               3, 1, max_mdc_proc));
-        scs->total_process_init_count +=
-            (scs->enc_dec_process_init_count = clamp(
-                 WORKERS_COUNT(6), scs->picture_control_set_pool_init_count_child, max_md_proc));
+        scs->total_process_init_count += (scs->enc_dec_process_init_count = clamp(
+                                              WORKERS_COUNT(scs->static_config.avif ? 8 : 6),
+                                              scs->picture_control_set_pool_init_count_child,
+                                              max_md_proc));
         scs->total_process_init_count += (scs->entropy_coding_process_init_count = clamp(
                                               WORKERS_COUNT(4), 1, max_ec_proc));
         scs->total_process_init_count += (scs->dlf_process_init_count = clamp(3, 1, max_dlf_proc));
