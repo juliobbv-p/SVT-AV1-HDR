@@ -1324,7 +1324,9 @@ EbErrorType svt_av1_pick_filter_level(EbPictureBufferDesc* srcBuffer, PictureCon
     if (frm_hdr->frame_type == KEY_FRAME &&
         (pcs->scs->static_config.tune == TUNE_VQ || pcs->scs->static_config.tune == TUNE_FILM_GRAIN)) {
         lf->sharpness_level = MIN(7, sharpness_val + 2);
-    } else if (pcs->scs->static_config.tune == TUNE_IQ || pcs->scs->static_config.tune == TUNE_MS_SSIM) {
+    }
+
+    if (pcs->scs->static_config.tune == TUNE_IQ || pcs->scs->static_config.tune == TUNE_MS_SSIM) {
         // Loop filter sharpness levels are highly nonlinear. Visually, lf sharpness 1 is closer to 7 than
         // it is to 0, so in practice let's choose between levels 0, 1 and 7 to keep it simple
         int32_t max_lf_sharpness;
@@ -1338,6 +1340,11 @@ EbErrorType svt_av1_pick_filter_level(EbPictureBufferDesc* srcBuffer, PictureCon
         }
 
         lf->sharpness_level = MIN(lf->sharpness_level, max_lf_sharpness);
+    } else {
+        // Increasingly reduce lf sharpness the higher the frame qindex to avoid blocking artifacts
+        const uint8_t qindex    = frm_hdr->quantization_params.base_q_idx;
+        const int32_t reduction = (qindex >= 160) + (qindex >= 200) + (qindex >= 240);
+        lf->sharpness_level     = MAX(0, lf->sharpness_level - reduction);
     }
     if (method == LPF_PICK_MINIMAL_LPF) {
         lf->filter_level[0] = lf->filter_level[1] = 0;
