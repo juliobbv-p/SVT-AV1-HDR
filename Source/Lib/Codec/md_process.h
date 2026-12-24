@@ -976,9 +976,17 @@ typedef struct ModeDecisionContext {
     ModeDecisionCandidateBuffer*  cand_bf_tx_depth_2;
     MdRateEstimationContext*      md_rate_est_ctx;
     MdRateEstimationContext*      rate_est_table;
-    BlkStruct*                    md_blk_arr_nsq;
-    // Backing pools for the per-block bypass-encdec coeff/recon buffers (one alloc each
-    // instead of one per block); populated only when bypass_encdec is enabled.
+    // Map geometry indices to the blocks visited in the current SB
+    uint16_t*    md_blk_index;
+    uint16_t     md_blk_count;
+    BlkStruct*   md_blk_arr_nsq;
+    MacroBlockD* md_av1xd;
+    uint8_t*     md_recon_edges;
+    uint16_t*    md_recon_edges_16bit;
+    uint32_t     md_recon_offset;
+    // Bypass buffers are grouped by block size
+    uint16_t          bypass_start[BLOCK_SIZES_ALL];
+    uint16_t          bypass_next[BLOCK_SIZES_ALL];
     SvtPicBufDescPool coeff_tmp_pool;
     SvtPicBufDescPool recon_tmp_pool;
     // Backing pools for the candidate buffers' pred/rec_coeff/quant (one alloc each
@@ -1344,7 +1352,7 @@ typedef struct ModeDecisionContext {
     // when plane_residual_sad < th * blk_area_uv -> skip that plane's TX/Q/RDOQ. Evaluated
     // per-plane; can collapse to whole-block SKIP if luma also has zero coeffs. 0: OFF.
     uint16_t lpd1_chroma_skip_energy_th; // skip chroma via chroma residual energy
-    // Parallel-to-md_blk_arr_nsq array of VLPD0 full-pel variances, consumed by LPD1.
+    // VLPD0 full-pel variances indexed by geometry and consumed by LPD1
     Pd0FullpelVar* pd0_fullpel_var;
     // Incremented per SB so that pd0_fullpel_var entries written for previous SBs never match.
     uint32_t sb_epoch;

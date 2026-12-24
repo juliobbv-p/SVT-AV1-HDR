@@ -2971,10 +2971,6 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
 
                     if (SVT_EFFECTIVE_PALETTE(pcs->ppcs->palette_level)) {
                         rtime_alloc_palette_search_buffers(md_ctx);
-                        // Status of palette info alloc
-                        for (int i = 0; i < scs->max_block_cnt; ++i) {
-                            ed_ctx->md_ctx->md_blk_arr_nsq[i].palette_mem = 0;
-                        }
                     }
 
                     ed_ctx->md_ctx->sb_epoch++;
@@ -3157,15 +3153,13 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                     svt_aom_update_intrabc_reference(pcs, sb_origin_x, sb_origin_y);
                     // free MD palette info buffer
                     if (pcs->ppcs->palette_level) {
-                        const uint16_t max_block_cnt = scs->max_block_cnt;
-                        uint32_t       blk_index     = 0;
-                        while (blk_index < max_block_cnt) {
-                            if (md_ctx->md_blk_arr_nsq[blk_index].palette_mem) {
-                                EB_FREE_ARRAY(md_ctx->md_blk_arr_nsq[blk_index].palette_info->color_idx_map);
-                                EB_FREE_ARRAY(md_ctx->md_blk_arr_nsq[blk_index].palette_info);
-                                md_ctx->md_blk_arr_nsq[blk_index].palette_mem = 0;
+                        for (uint16_t i = 0; i < md_ctx->md_blk_count; ++i) {
+                            BlkStruct* blk = &md_ctx->md_blk_arr_nsq[i];
+                            if (blk->palette_mem) {
+                                EB_FREE_ARRAY(blk->palette_info->color_idx_map);
+                                EB_FREE_ARRAY(blk->palette_info);
+                                blk->palette_mem = 0;
                             }
-                            blk_index++;
                         }
                     }
 
