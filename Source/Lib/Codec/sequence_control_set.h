@@ -302,8 +302,8 @@ typedef struct SequenceControlSet {
     QpBasedThScaling qp_based_th_scaling_ctrls;
     // If true, intra_period_length is 0 and every frame is coded with intra tools only
     bool allintra;
-    // If true, enables fast anti-alias aware screen detection
-    bool fast_aa_aware_screen_detection_mode;
+    // Horizontal block step for anti-aliasing-aware screen content detection (1, 2 or 4)
+    uint8_t sc_aa_block_step;
 #if CONFIG_ENABLE_FAST_DECODE_3
     // Decoder-complexity RD terms, see DecCostCtrls
     DecCostCtrls dec_cost_ctrls;
