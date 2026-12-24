@@ -9733,7 +9733,8 @@ void svt_aom_sig_deriv_mode_decision_config_default(SequenceControlSet* scs, Pic
     // There is another check before PD1 is called; pred_depth_only is not checked here, because some modes
     // may force pred_depth_only at the light-pd1 detector
     if (pcs->pic_lpd1_lvl &&
-        !(SVT_EFFECTIVE_HBD_MD(ppcs->hbd_md) == 0 && pcs->pic_disallow_4x4 == true && scs->super_block_size == 64)) {
+        (pcs->scs->static_config.complex_hvs == 1 ||
+         !(SVT_EFFECTIVE_HBD_MD(ppcs->hbd_md) == 0 && pcs->pic_disallow_4x4 == true && scs->super_block_size == 64))) {
         pcs->pic_lpd1_lvl = 0;
     }
 
@@ -10101,7 +10102,9 @@ void svt_aom_sig_deriv_mode_decision_config_rtc(SequenceControlSet* scs, Picture
     }
     pcs->pme_subpel_level = 2;
     // Set the level for mds0
-    if (enc_mode <= ENC_M9) {
+    if (pcs->scs->static_config.complex_hvs == 1) {
+        pcs->mds0_level = 3;
+    } else if (enc_mode <= ENC_M9) {
         pcs->mds0_level = is_islice ? 0 : 2;
     } else {
         pcs->mds0_level = 2;
@@ -10188,7 +10191,8 @@ void svt_aom_sig_deriv_mode_decision_config_rtc(SequenceControlSet* scs, Picture
     // There is another check before PD1 is called; pred_depth_only is not checked here, because some modes
     // may force pred_depth_only at the light-pd1 detector
     if (pcs->pic_lpd1_lvl &&
-        !(SVT_EFFECTIVE_HBD_MD(ppcs->hbd_md) == 0 && pcs->pic_disallow_4x4 == true && scs->super_block_size == 64)) {
+        (pcs->scs->static_config.complex_hvs == 1 ||
+         !(SVT_EFFECTIVE_HBD_MD(ppcs->hbd_md) == 0 && pcs->pic_disallow_4x4 == true && scs->super_block_size == 64))) {
         pcs->pic_lpd1_lvl = 0;
     }
 
