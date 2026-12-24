@@ -20,6 +20,7 @@
 #include "svt_log.h"
 #include "rd_cost.h"
 #include "rc_process.h"
+#include "perceptual_cdef/perceptual_cdef.h"
 
 static INLINE uint64_t mse_8xn_16bit_c(const uint16_t* src, const uint16_t* dst, const int32_t dstride,
                                        const int32_t height, uint8_t subsampling_factor) {
@@ -369,10 +370,9 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
     CdefList*      dlist;
     uint8_t *      row_cdef, *prev_row_cdef, *curr_row_cdef;
     int32_t        cdef_count;
-    const uint32_t sb_size = scs->super_block_size;
-    // Reuse the dlist/count computed by the search (SB=64 and the frame was actually searched).
-    const bool use_dlist_cache = sb_size == 64 && !ppcs->cdef_search_ctrls.use_reference_cdef_fs &&
-        ppcs->cdef_search_ctrls.qp_strength_level < CDEF_QP_STRENGTH_YUV;
+    const uint32_t sb_size         = scs->super_block_size;
+    const bool     searched        = svt_aom_cdef_requires_search(&ppcs->cdef_search_ctrls);
+    const bool     use_dlist_cache = sb_size == 64 && searched;
     int32_t        mi_wide_l2[3];
     int32_t        mi_high_l2[3];
     int32_t        xdec[3];
@@ -488,8 +488,7 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
             const int32_t frame_bottom = (fbr == nvfb - 1);
             const int32_t frame_right  = (fbc == nhfb - 1);
 
-            int dirinit = !(ppcs->cdef_search_ctrls.use_reference_cdef_fs ||
-                            ppcs->cdef_search_ctrls.qp_strength_level == CDEF_QP_STRENGTH_YUV);
+            int dirinit = searched;
             // When SB 128 is used, the search for certain blocks is skipped, so dir/var info is not generated
             // In those cases, must generate info here
             if (sb_size == 128) {
@@ -941,6 +940,9 @@ static INLINE void propagate_cdef_strength(PictureControlSet* pcs, int32_t sb_in
 #define CDEF_DAMPING_FROM_QP(base_q_idx) (3 + ((base_q_idx) >> 6))
 
 void finish_cdef_search(PictureControlSet* pcs) {
+    if (pcs->use_source_cdef) {
+        return;
+    }
     PictureParentControlSet* ppcs    = pcs->ppcs;
     FrameHeader*             frm_hdr = &ppcs->frm_hdr;
     Av1Common*               cm      = ppcs->av1_cm;
@@ -1088,9 +1090,10 @@ void finish_cdef_search(PictureControlSet* pcs) {
     uint64_t zero_cost = RDCOST(lambda, av1_cost_literal(CDEF_STRENGTH_BITS * 2), zero_dist << 4);
 
     // Use the signalling bias to choose the number of strengths
-    const int min_index_bits   = pcs->scs->static_config.alt_cdef ? (ppcs->is_ref ? 3 : 1) : 0;
-    uint64_t  best_cost        = UINT64_MAX;
-    uint64_t  selected_rd_cost = zero_cost;
+    const uint8_t alt_cdef         = pcs->scs->static_config.alt_cdef;
+    const int     min_index_bits   = alt_cdef && alt_cdef < ALT_CDEF_SOURCE_ONLY ? (ppcs->is_ref ? 3 : 1) : 0;
+    uint64_t      best_cost        = UINT64_MAX;
+    uint64_t      selected_rd_cost = zero_cost;
     for (i = 0; i <= 3; i++) {
         int32_t best_lev0[CDEF_MAX_STRENGTHS] = {0};
         int32_t best_lev1[CDEF_MAX_STRENGTHS] = {0};
@@ -1148,35 +1151,6 @@ void finish_cdef_search(PictureControlSet* pcs) {
     for (i = 0; i < ppcs->nb_cdef_strengths; i++) {
         frm_hdr->cdef_params.cdef_y_strength[i]  = filter_map[frm_hdr->cdef_params.cdef_y_strength[i]];
         frm_hdr->cdef_params.cdef_uv_strength[i] = filter_map[frm_hdr->cdef_params.cdef_uv_strength[i]];
-
-        // Scale CDEF luma and chroma primary and secondary strengths
-        if (ppcs->scs->static_config.cdef_scaling != 15) {
-            uint8_t pri_y_strength  = frm_hdr->cdef_params.cdef_y_strength[i] / CDEF_SEC_STRENGTHS;
-            uint8_t sec_y_strength  = frm_hdr->cdef_params.cdef_y_strength[i] % CDEF_SEC_STRENGTHS;
-            uint8_t pri_uv_strength = frm_hdr->cdef_params.cdef_uv_strength[i] / CDEF_SEC_STRENGTHS;
-            uint8_t sec_uv_strength = frm_hdr->cdef_params.cdef_uv_strength[i] % CDEF_SEC_STRENGTHS;
-
-            // Secondary strengths take values in {0, 1, 2, 4}. If sec_strength are equal to 3 from the step above, change them to 4
-            sec_y_strength += sec_y_strength == 3;
-            sec_uv_strength += sec_uv_strength == 3;
-
-            pri_y_strength  = (pri_y_strength * ppcs->scs->static_config.cdef_scaling + 7) / 15;
-            sec_y_strength  = (sec_y_strength * ppcs->scs->static_config.cdef_scaling + 7) / 15;
-            pri_uv_strength = (pri_uv_strength * ppcs->scs->static_config.cdef_scaling + 7) / 15;
-            sec_uv_strength = (sec_uv_strength * ppcs->scs->static_config.cdef_scaling + 7) / 15;
-
-            // Map strength value of 3 to 2
-            sec_y_strength -= sec_y_strength == 3;
-            sec_uv_strength -= sec_uv_strength == 3;
-
-            pri_y_strength  = AOMMIN(pri_y_strength, CDEF_PRI_STRENGTHS - 1);
-            sec_y_strength  = AOMMIN(sec_y_strength, CDEF_SEC_STRENGTHS - 1);
-            pri_uv_strength = AOMMIN(pri_uv_strength, CDEF_PRI_STRENGTHS - 1);
-            sec_uv_strength = AOMMIN(sec_uv_strength, CDEF_SEC_STRENGTHS - 1);
-
-            frm_hdr->cdef_params.cdef_y_strength[i]  = pri_y_strength * CDEF_SEC_STRENGTHS + sec_y_strength;
-            frm_hdr->cdef_params.cdef_uv_strength[i] = pri_uv_strength * CDEF_SEC_STRENGTHS + sec_uv_strength;
-        }
     }
 
     frm_hdr->cdef_params.cdef_damping = CDEF_DAMPING_FROM_QP(frm_hdr->quantization_params.base_q_idx);

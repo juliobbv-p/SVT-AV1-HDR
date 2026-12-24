@@ -16,6 +16,7 @@
 #define COMMON_DSP_RTCD_H_
 
 #include "definitions.h"
+#include "perceptual_cdef/analysis.h"
 
 #ifdef RTCD_C
 #define RTCD_EXTERN                //CHKN RTCD call in effect. declare the function pointers in  encHandle.
@@ -177,10 +178,20 @@ RTCD_EXTERN void(*svt_residual_kernel8bit)(uint8_t *input, uint32_t input_stride
 RTCD_EXTERN uint64_t(*compute8x8_satd_u8)(uint8_t *diff, uint64_t *dc_value, uint32_t src_stride);
 RTCD_EXTERN int32_t(*sum_residual8bit)(int16_t *in_ptr, uint32_t size, uint32_t stride_in);
 RTCD_EXTERN void(*svt_full_distortion_kernel_cbf_zero32_bits)(int32_t *coeff, uint32_t coeff_stride, uint64_t distortion_result[DIST_CALC_TOTAL], uint32_t area_width, uint32_t area_height);
-void svt_qm_full_distortion_c(const int32_t *coeff, const int32_t *recon, uint32_t stride, uint32_t width, uint32_t height, uint64_t *distortion, uint32_t eob, const QmVal *weights, uint32_t weight_stride);
-void svt_qm_full_distortion_avx2(const int32_t *coeff, const int32_t *recon, uint32_t stride, uint32_t width, uint32_t height, uint64_t *distortion, uint32_t eob, const QmVal *weights, uint32_t weight_stride);
-void svt_qm_full_distortion_avx512(const int32_t *coeff, const int32_t *recon, uint32_t stride, uint32_t width, uint32_t height, uint64_t *distortion, uint32_t eob, const QmVal *weights, uint32_t weight_stride);
-RTCD_EXTERN void(*svt_qm_full_distortion)(const int32_t *coeff, const int32_t *recon, uint32_t stride, uint32_t width, uint32_t height, uint64_t *distortion, uint32_t eob, const QmVal *weights, uint32_t weight_stride);
+void svt_qm_full_distortion_c(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
+                              uint32_t height, uint64_t* distortion, uint32_t eob, const QmVal* weights,
+                              uint32_t weight_stride, bool residual_only);
+void svt_qm_full_distortion_avx2(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
+                                 uint32_t height, uint64_t* distortion, uint32_t eob, const QmVal* weights,
+                                 uint32_t weight_stride, bool residual_only);
+void svt_qm_full_distortion_avx512(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
+                                   uint32_t height, uint64_t* distortion, uint32_t eob, const QmVal* weights,
+                                   uint32_t weight_stride, bool residual_only);
+RTCD_EXTERN void(*svt_qm_full_distortion)(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
+                                          uint32_t height, uint64_t* distortion, uint32_t eob, const QmVal* weights,
+                                          uint32_t weight_stride, bool residual_only);
+RTCD_EXTERN uint64_t(*svt_aom_coeff_sse)(const int32_t* coeff, const int32_t* recon, uint32_t stride,
+    uint32_t width, uint32_t height);
 RTCD_EXTERN void(*svt_full_distortion_kernel32_bits)(int32_t *coeff, int32_t *recon_coeff, uint32_t stride, uint32_t area_width, uint32_t area_height, uint64_t distortion_result[DIST_CALC_TOTAL]);
 uint64_t svt_spatial_full_distortion_kernel_c(uint8_t *input, uint32_t input_offset, uint32_t input_stride, uint8_t *recon, int32_t recon_offset, uint32_t recon_stride, uint32_t area_width, uint32_t area_height);
 RTCD_EXTERN uint64_t(*svt_spatial_full_distortion_kernel)(uint8_t *input, uint32_t input_offset, uint32_t input_stride, uint8_t *recon, int32_t recon_offset, uint32_t recon_stride, uint32_t area_width, uint32_t area_height);
@@ -1835,7 +1846,11 @@ void svt_aom_paeth_predictor_64x64_neon(uint8_t *dst, ptrdiff_t stride, const ui
 
 uint64_t svt_full_distortion_kernel16_bits_neon(uint8_t* input, uint32_t input_offset, uint32_t input_stride, uint8_t* recon, int32_t recon_offset, uint32_t recon_stride, uint32_t area_width, uint32_t area_height);
 uint64_t svt_full_distortion_kernel16_bits_sve(uint8_t* input, uint32_t input_offset, uint32_t input_stride, uint8_t* recon, int32_t recon_offset, uint32_t recon_stride, uint32_t area_width, uint32_t area_height);
-void svt_qm_full_distortion_neon(const int32_t *coeff, const int32_t *recon, uint32_t stride, uint32_t width, uint32_t height, uint64_t *distortion, uint32_t eob, const QmVal *weights, uint32_t weight_stride);
+void svt_qm_full_distortion_neon(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
+                                 uint32_t height, uint64_t* distortion, uint32_t eob, const QmVal* weights,
+                                 uint32_t weight_stride, bool residual_only);
+uint64_t svt_aom_coeff_sse_neon(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
+    uint32_t height);
 void svt_full_distortion_kernel32_bits_neon(int32_t *coeff, int32_t *recon_coeff, uint32_t stride, uint32_t area_width, uint32_t area_height, uint64_t distortion_result[DIST_CALC_TOTAL]);
 
 void svt_full_distortion_kernel_cbf_zero32_bits_neon(int32_t *coeff, uint32_t coeff_stride,
@@ -3296,6 +3311,13 @@ void svt_aom_highbd_hadamard_8x8_avx2(const int16_t *src_diff, ptrdiff_t src_str
 void svt_aom_highbd_hadamard_8x8_sse4_1(const int16_t *src_diff, ptrdiff_t src_stride, int32_t *coeff);
 #endif
 #endif
+
+int svt_aom_source_cdef_cell_c(const uint8_t*, ptrdiff_t, SourceCdefCell*);
+int svt_aom_source_cdef_cell_neon(const uint8_t*, ptrdiff_t, SourceCdefCell*);
+RTCD_EXTERN int (*svt_aom_source_cdef_cell)(const uint8_t*, ptrdiff_t, SourceCdefCell*);
+void svt_aom_source_cdef_accumulate_luma_c(const uint8_t*, int, int, int, SourceCdefRegion*);
+void svt_aom_source_cdef_accumulate_luma_neon(const uint8_t*, int, int, int, SourceCdefRegion*);
+RTCD_EXTERN void (*svt_aom_source_cdef_accumulate_luma)(const uint8_t*, int, int, int, SourceCdefRegion*);
 
 #if defined(SVT_COMMON_DSP_RTCD_DEVIRT_H) && CONFIG_ARM_NEON_IS_GUARANTEED && !defined(RTCD_C)
 #include SVT_STRINGIFY(SVT_COMMON_DSP_RTCD_DEVIRT_H)

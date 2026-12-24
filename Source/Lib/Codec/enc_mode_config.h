@@ -60,18 +60,23 @@ uint8_t svt_aom_get_enable_restoration_default(EncMode enc_mode, int8_t config_e
                                                uint8_t input_resolution, uint8_t fast_decode);
 uint8_t svt_aom_get_enable_restoration_rtc(int8_t config_enable_restoration, uint8_t input_resolution,
                                            uint8_t fast_decode);
+uint8_t svt_aom_get_cdef_search_level_allintra(EncMode enc_mode, ResolutionRange input_resolution, uint8_t fast_decode,
+                                               int8_t config_level);
 uint8_t svt_aom_get_enable_restoration_allintra(EncMode enc_mode, int8_t config_enable_restoration);
 void    svt_aom_set_dist_based_ref_pruning_controls(ModeDecisionContext* ctx, uint8_t dist_based_ref_pruning_level);
 bool    svt_aom_get_disallow_4x4_default(EncMode enc_mode);
 bool    svt_aom_get_disallow_4x4_rtc();
 bool    svt_aom_get_disallow_4x4_allintra(EncMode enc_mode);
+bool    svt_aom_get_disallow_4x4(EncMode enc_mode, bool allintra, bool rtc);
 
 bool    svt_aom_get_disallow_8x8_default();
 bool    svt_aom_get_disallow_8x8_rtc(EncMode enc_mode, const uint16_t aligned_width, const uint16_t aligned_height);
 bool    svt_aom_get_disallow_8x8_allintra();
 uint8_t svt_aom_get_nsq_geom_level_default(EncMode enc_mode, InputCoeffLvl coeff_lvl);
 uint8_t svt_aom_get_nsq_geom_level_rtc();
-uint8_t svt_aom_get_nsq_geom_level_allintra(EncMode enc_mode);
+uint8_t svt_aom_get_sobel_partition_level(EncMode enc_mode, bool allintra);
+uint8_t svt_aom_get_nsq_geom_level_for_alloc(EncMode enc_mode, InputCoeffLvl coeff_lvl, bool allintra, bool rtc,
+                                             bool sobel);
 
 uint8_t svt_aom_get_nsq_search_level_default(PictureControlSet* pcs, EncMode enc_mode, InputCoeffLvl coeff_lvl,
                                              uint32_t qp);

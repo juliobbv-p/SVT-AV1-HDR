@@ -502,6 +502,14 @@ void svt_aom_setup_common_rtcd_internal(EbCpuFlags flags) {
     //to use C: flags=0
 #endif
 
+#ifdef ARCH_AARCH64
+    SET_NEON(svt_aom_source_cdef_cell, svt_aom_source_cdef_cell_c, svt_aom_source_cdef_cell_neon);
+    SET_NEON(svt_aom_source_cdef_accumulate_luma, svt_aom_source_cdef_accumulate_luma_c, svt_aom_source_cdef_accumulate_luma_neon);
+#else
+    SET_ONLY_C(svt_aom_source_cdef_cell, svt_aom_source_cdef_cell_c);
+    SET_ONLY_C(svt_aom_source_cdef_accumulate_luma, svt_aom_source_cdef_accumulate_luma_c);
+#endif
+
 #ifdef ARCH_X86_64
     SET_SSE41_AVX2(svt_aom_blend_a64_mask, svt_aom_blend_a64_mask_c, svt_aom_blend_a64_mask_sse4_1, svt_aom_blend_a64_mask_avx2);
     SET_SSE41_AVX2(svt_aom_blend_a64_hmask, svt_aom_blend_a64_hmask_c, svt_aom_blend_a64_hmask_sse4_1, svt_av1_blend_a64_hmask_avx2);
@@ -585,6 +593,7 @@ void svt_aom_setup_common_rtcd_internal(EbCpuFlags flags) {
     SET_SSE41_AVX2_AVX512(svt_full_distortion_kernel_cbf_zero32_bits, svt_full_distortion_kernel_cbf_zero32_bits_c, svt_full_distortion_kernel_cbf_zero32_bits_sse4_1, svt_full_distortion_kernel_cbf_zero32_bits_avx2, svt_full_distortion_kernel_cbf_zero32_bits_avx512);
     SET_AVX2_AVX512(svt_qm_full_distortion, svt_qm_full_distortion_c, svt_qm_full_distortion_avx2, svt_qm_full_distortion_avx512);
     SET_SSE41_AVX2_AVX512(svt_full_distortion_kernel32_bits, svt_full_distortion_kernel32_bits_c, svt_full_distortion_kernel32_bits_sse4_1, svt_full_distortion_kernel32_bits_avx2, svt_full_distortion_kernel32_bits_avx512);
+    SET_ONLY_C(svt_aom_coeff_sse, svt_aom_coeff_sse_c);
     SET_SSE41_AVX2_AVX512(svt_spatial_full_distortion_kernel, svt_spatial_full_distortion_kernel_c, svt_spatial_full_distortion_kernel_sse4_1, svt_spatial_full_distortion_kernel_avx2, svt_spatial_full_distortion_kernel_avx512);
     SET_SSE41_AVX2(svt_full_distortion_kernel16_bits, svt_full_distortion_kernel16_bits_c, svt_full_distortion_kernel16_bits_sse4_1, svt_full_distortion_kernel16_bits_avx2);
     SET_SSE41_AVX2_AVX512(svt_residual_kernel8bit, svt_residual_kernel8bit_c, svt_residual_kernel8bit_sse4_1, svt_residual_kernel8bit_avx2, svt_residual_kernel8bit_avx512);
@@ -1200,6 +1209,7 @@ void svt_aom_setup_common_rtcd_internal(EbCpuFlags flags) {
     SET_NEON(svt_full_distortion_kernel_cbf_zero32_bits, svt_full_distortion_kernel_cbf_zero32_bits_c, svt_full_distortion_kernel_cbf_zero32_bits_neon);
     SET_NEON(svt_qm_full_distortion, svt_qm_full_distortion_c, svt_qm_full_distortion_neon);
     SET_NEON(svt_full_distortion_kernel32_bits, svt_full_distortion_kernel32_bits_c, svt_full_distortion_kernel32_bits_neon);
+    SET_NEON(svt_aom_coeff_sse, svt_aom_coeff_sse_c, svt_aom_coeff_sse_neon);
     SET_NEON_NEON_DOTPROD(svt_spatial_full_distortion_kernel, svt_spatial_full_distortion_kernel_c, svt_spatial_full_distortion_kernel_neon, svt_spatial_full_distortion_kernel_neon_dotprod);
     SET_NEON_SVE(svt_full_distortion_kernel16_bits, svt_full_distortion_kernel16_bits_c, svt_full_distortion_kernel16_bits_neon, svt_full_distortion_kernel16_bits_sve);
     SET_NEON(svt_residual_kernel8bit, svt_residual_kernel8bit_c, svt_residual_kernel8bit_neon);
@@ -1796,6 +1806,7 @@ void svt_aom_setup_common_rtcd_internal(EbCpuFlags flags) {
     SET_ONLY_C(svt_full_distortion_kernel_cbf_zero32_bits, svt_full_distortion_kernel_cbf_zero32_bits_c);
     SET_ONLY_C(svt_qm_full_distortion, svt_qm_full_distortion_c);
     SET_ONLY_C(svt_full_distortion_kernel32_bits, svt_full_distortion_kernel32_bits_c);
+    SET_ONLY_C(svt_aom_coeff_sse, svt_aom_coeff_sse_c);
     SET_ONLY_C(svt_spatial_full_distortion_kernel, svt_spatial_full_distortion_kernel_c);
     SET_ONLY_C(svt_full_distortion_kernel16_bits, svt_full_distortion_kernel16_bits_c);
     SET_ONLY_C(svt_residual_kernel8bit, svt_residual_kernel8bit_c);

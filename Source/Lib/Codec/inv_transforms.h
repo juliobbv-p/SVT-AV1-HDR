@@ -365,6 +365,13 @@ void     svt_aom_invert_quant(int16_t* quant, int16_t* shift, int32_t d);
 int16_t  svt_aom_dc_quant_qtx(int32_t qindex, int32_t delta, EbBitDepth bit_depth);
 int16_t  svt_aom_ac_quant_qtx(int32_t qindex, int32_t delta, EbBitDepth bit_depth);
 TxfmFunc svt_aom_inv_txfm_type_to_func(TxfmType txfmtype);
+
+// Match the native quantization step to the upper-eight-bit luma samples
+static INLINE int svt_aom_get_intra_qstep(int32_t qindex, EbBitDepth bit_depth) {
+    const int qstep = svt_aom_ac_quant_qtx(qindex, 0, bit_depth) >> (bit_depth - 8);
+    return qstep > 0 ? qstep : 1;
+}
+
 #ifdef __cplusplus
 }
 #endif

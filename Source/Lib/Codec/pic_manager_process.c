@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "enc_handle.h"
+#include "enc_mode_config.h"
 #include "utility.h"
 #include "pcs.h"
 #include "sequence_control_set.h"
@@ -665,12 +666,7 @@ EbErrorType svt_aom_picture_manager_kernel_iter(void* context) {
         child_pcs->ppcs->av1_cm->child_pcs = child_pcs;
 
         // 2. Have some common information between  ChildPCS and ParentPCS.
-        child_pcs->scs = entry_ppcs->scs;
-        // if resolution has changed, and the child_pcs settings do not match scs settings, update pcs params
-        if (child_pcs->frame_width != child_pcs->scs->max_input_luma_width ||
-            child_pcs->frame_height != child_pcs->scs->max_input_luma_height) {
-            pcs_update_param(child_pcs, entry_ppcs->enc_mode);
-        }
+        child_pcs->scs                  = entry_ppcs->scs;
         child_pcs->picture_number       = entry_ppcs->picture_number;
         child_pcs->slice_type           = entry_ppcs->slice_type;
         child_pcs->temporal_layer_index = entry_ppcs->temporal_layer_index;
@@ -678,6 +674,21 @@ EbErrorType svt_aom_picture_manager_kernel_iter(void* context) {
         child_pcs->ppcs->total_num_bits = 0;
         child_pcs->enc_mode             = entry_ppcs->enc_mode;
         child_pcs->b64_total_count      = entry_ppcs->b64_total_count;
+
+        // A pooled child PCS can switch between intra and inter pictures
+        const bool sobel = child_pcs->slice_type == I_SLICE &&
+            svt_aom_get_sobel_partition_level(entry_scs_ptr->static_config.enc_mode, entry_scs_ptr->allintra);
+        const bool sobel_changed = child_pcs->sobel_partition_enabled != sobel && child_pcs->color_format != EB_YUV444;
+        child_pcs->sobel_partition_enabled = sobel;
+        const bool resolution_changed      = child_pcs->frame_width != entry_scs_ptr->max_input_luma_width ||
+            child_pcs->frame_height != entry_scs_ptr->max_input_luma_height;
+        EbErrorType err = EB_ErrorNone;
+        if (resolution_changed) {
+            err = pcs_update_param(child_pcs, entry_ppcs->enc_mode);
+        } else if (sobel_changed) {
+            err = svt_aom_setup_mi_grid(child_pcs, entry_scs_ptr->sb_size);
+        }
+        CHECK_REPORT_ERROR(err == EB_ErrorNone, enc_ctx->app_callback_ptr, err);
 
         child_pcs->enc_dec_coded_sb_count = 0;
         child_pcs->sb_final_blk_arr_used  = 0;
@@ -729,31 +740,32 @@ EbErrorType svt_aom_picture_manager_kernel_iter(void* context) {
 
         child_pcs->sb_total_count = pic_width_in_sb * pic_height_in_sb;
 
-        // force re-ctor sb_ptr since child_pcs_ptrs are reused, and sb_ptr could be
-        // altered by superres tool when coding previous pictures
-        if (scs->static_config.superres_mode > SUPERRES_NONE || scs->static_config.resize_mode > RESIZE_NONE) {
+        const bool resize = scs->static_config.superres_mode > SUPERRES_NONE ||
+            scs->static_config.resize_mode > RESIZE_NONE;
+        if (sobel_changed || resolution_changed || resize) {
             // Modify sb_prt_array in child pcs
             uint16_t sb_index;
             uint16_t sb_origin_x = 0;
             uint16_t sb_origin_y = 0;
             for (sb_index = 0; sb_index < child_pcs->sb_total_count; ++sb_index) {
                 svt_aom_largest_coding_unit_dctor(child_pcs->sb_ptr_array[sb_index]);
-                svt_aom_largest_coding_unit_ctor(child_pcs->sb_ptr_array[sb_index],
-                                                 (uint8_t)scs->sb_size,
-                                                 (uint16_t)(sb_origin_x * scs->sb_size),
-                                                 (uint16_t)(sb_origin_y * scs->sb_size),
-                                                 (uint16_t)sb_index,
-                                                 child_pcs->enc_mode,
-                                                 scs->static_config.rtc,
-                                                 scs->allintra,
-                                                 child_pcs);
+                err = svt_aom_largest_coding_unit_ctor(child_pcs->sb_ptr_array[sb_index],
+                                                       (uint8_t)scs->sb_size,
+                                                       (uint16_t)(sb_origin_x * scs->sb_size),
+                                                       (uint16_t)(sb_origin_y * scs->sb_size),
+                                                       (uint16_t)sb_index,
+                                                       child_pcs->enc_mode,
+                                                       scs->static_config.rtc,
+                                                       scs->allintra,
+                                                       child_pcs);
+                CHECK_REPORT_ERROR(err == EB_ErrorNone, enc_ctx->app_callback_ptr, err);
                 // Increment the Order in coding order (Raster Scan Order)
                 sb_origin_y = (sb_origin_x == pic_width_in_sb - 1) ? sb_origin_y + 1 : sb_origin_y;
                 sb_origin_x = (sb_origin_x == pic_width_in_sb - 1) ? 0 : sb_origin_x + 1;
             }
 
             // reset input_frame16bit to align with enhanced_pic
-            if (SVT_EFFECTIVE_BIT_DEPTH(scs->static_config.encoder_bit_depth) > EB_EIGHT_BIT) {
+            if (resize && SVT_EFFECTIVE_BIT_DEPTH(scs->static_config.encoder_bit_depth) > EB_EIGHT_BIT) {
                 svt_aom_copy_buffer_info(entry_ppcs->enhanced_pic, child_pcs->input_frame16bit);
             }
         }

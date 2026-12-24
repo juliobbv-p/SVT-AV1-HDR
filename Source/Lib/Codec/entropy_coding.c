@@ -3956,6 +3956,10 @@ static void av1_write_delta_q_index(FRAME_CONTEXT* frame_context, int32_t delta_
 
 static void write_cdef(SequenceControlSet* scs, PictureControlSet* pcs, EntropyCodingContext* ctx, AomWriter* w,
                        int32_t skip, int32_t mi_col, int32_t mi_row) {
+    // Source CDEF provides indices with each MD row, while single-strength frames need no tile bits
+    if (ctx->avif_row_coding && !ctx->cdef_syntax_ready) {
+        return;
+    }
     Av1Common*   cm      = pcs->ppcs->av1_cm;
     FrameHeader* frm_hdr = &pcs->ppcs->frm_hdr;
 
@@ -5447,7 +5451,7 @@ void svt_aom_write_modes_sb(EntropyCodingContext* ec_ctx, SuperBlock* sb_ptr, Pi
 
         if (bsize >= BLOCK_8X8) {
 #if CONFIG_ENABLE_RESTORATION || !MOBILE_BUILD
-            for (int32_t plane = 0; plane < 3; ++plane) {
+            for (int32_t plane = 0; !ec_ctx->avif_row_coding && plane < 3; ++plane) {
                 int32_t rcol0, rcol1, rrow0, rrow1, tile_tl_idx;
                 if (svt_av1_loop_restoration_corners_in_sb(cm,
                                                            &pcs->scs->seq_header,

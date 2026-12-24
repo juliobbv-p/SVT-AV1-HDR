@@ -31,7 +31,7 @@ void svt_aom_picture_full_distortion32_bits_single_facade(int32_t* coeff, int32_
                                                           uint32_t area_height, uint64_t* distortion,
                                                           uint32_t cnt_nz_coeff, BlockModeInfo* block_mi,
                                                           bool is_chroma, uint8_t temporal_layer_index, double ac_bias,
-                                                          uint8_t tx_bias, const QmVal* qm);
+                                                          uint8_t tx_bias, const QmVal* qm, bool residual_only);
 
 uint64_t svt_spatial_full_distortion_kernel_facade(uint8_t* input, uint32_t input_offset, uint32_t input_stride,
                                                    uint8_t* recon, int32_t recon_offset, uint32_t recon_stride,
@@ -70,6 +70,9 @@ static INLINE void memset32bit(uint32_t* in_ptr, uint32_t value, uint64_t num_of
 void svt_full_distortion_kernel_cbf_zero32_bits_c(int32_t* coeff, uint32_t coeff_stride,
                                                   uint64_t distortion_result[DIST_CALC_TOTAL], uint32_t area_width,
                                                   uint32_t area_height);
+
+uint64_t svt_aom_coeff_sse_c(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
+                             uint32_t height);
 
 void svt_full_distortion_kernel32_bits_c(int32_t* coeff, int32_t* recon_coeff, uint32_t stride, uint32_t area_width,
                                          uint32_t area_height, uint64_t distortion_result[DIST_CALC_TOTAL]);

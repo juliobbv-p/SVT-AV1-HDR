@@ -180,16 +180,26 @@ EbErrorType svt_aom_entropy_coding_kernel_iter(void* context) {
         pcs->entropy_coding_pic_reset_flag = false;
 
         reset_entropy_coding_picture(context_ptr, pcs, scs);
+        context_ptr->coded_rows        = 0;
+        context_ptr->avif_row_coding   = rest_results->row_end != 0;
+        context_ptr->cdef_syntax_ready = rest_results->cdef_syntax_ready;
+        context_ptr->tot_qindex        = 0;
+        context_ptr->valid_area        = 0;
     }
     svt_release_mutex(pcs->entropy_coding_pic_mutex);
 
     if (!svt_aom_is_pic_skipped(pcs->ppcs)) {
-        context_ptr->tot_qindex = 0;
-        context_ptr->valid_area = 0;
-        for (uint32_t y_sb_index = 0; y_sb_index < tile_height_in_sb; ++y_sb_index) {
+        const uint32_t first_row = context_ptr->avif_row_coding ? context_ptr->coded_rows : 0;
+        const uint32_t end_row   = rest_results->row_end ? rest_results->row_end : tile_height_in_sb;
+        if (!context_ptr->avif_row_coding) {
+            context_ptr->tot_qindex = 0;
+            context_ptr->valid_area = 0;
+        }
+        assert(!rest_results->row_end || (first_row < end_row && end_row <= tile_height_in_sb));
+        for (uint32_t y_sb_index = first_row; y_sb_index < end_row; ++y_sb_index) {
             for (uint32_t x_sb_index = 0; x_sb_index < tile_width_in_sb; ++x_sb_index) {
                 uint16_t    sb_index = (uint16_t)((x_sb_index + tile_sb_start_x) +
-                                                  (y_sb_index + tile_sb_start_y) * pic_width_in_sb);
+                                               (y_sb_index + tile_sb_start_y) * pic_width_in_sb);
                 SuperBlock* sb_ptr   = pcs->sb_ptr_array[sb_index];
 
                 const uint32_t sb_origin_x = (x_sb_index + tile_sb_start_x) << sb_size_log2;
@@ -219,7 +229,15 @@ EbErrorType svt_aom_entropy_coding_kernel_iter(void* context) {
             }
         }
     }
-    bool pic_ready = true;
+    if (rest_results->row_end) {
+        context_ptr->coded_rows = rest_results->row_end;
+        svt_release_object(rest_results_wrapper);
+        return EB_ErrorNone;
+    }
+    /* Filter completion is the lifetime barrier. Keep frame output, reference
+     * release and statistics after it even when all rows were already coded. */
+    context_ptr->avif_row_coding = false;
+    bool pic_ready               = true;
 
     // Current tile ready
     svt_aom_encode_slice_finish(pcs->ec_info[tile_idx]->ec);

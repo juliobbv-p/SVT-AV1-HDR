@@ -26,6 +26,11 @@ bool         svt_use_qmpsnr(PictureControlSet* pcs, ModeDecisionContext* ctx, in
 const QmVal* svt_get_qmpsnr_matrix(PictureControlSet* pcs, ModeDecisionContext* ctx, TxSize tx_size, TxType tx_type,
                                    int plane, bool tx_search);
 
+// Ordinary intra candidates in PD1 never compare the reconstruction with a forced skip
+static INLINE bool svt_aom_skip_intra_pred_dist(PdPass pd_pass, const ModeDecisionCandidate* cand) {
+    return pd_pass == PD_PASS_1 && is_intra_mode(cand->block_mi.mode) && !cand->block_mi.use_intrabc;
+}
+
 // Partial transforms discard residual energy which spatial SSE measures
 // QM-PSNR needs the full coefficient region, including when the quantized EOB is zero
 static INLINE TxCoeffShape svt_get_qmpsnr_coeff_shape(PictureControlSet* pcs, ModeDecisionContext* ctx, int plane,
@@ -60,6 +65,31 @@ void svt_aom_get_quantizer(const Quants* quants, const Dequants* deq, int plane,
                            int16_t params[7][8], MacroblockPlane* result);
 
 extern const int av1_get_tx_scale_tab[TX_SIZES_ALL];
+
+static INLINE void svt_aom_scale_ssim_distortion(uint64_t* distortion, bool residual_only, bool reuse_pred) {
+    distortion[DIST_CALC_RESIDUAL] <<= 4;
+    if (residual_only) {
+        distortion[DIST_CALC_PREDICTION] = 0;
+    } else if (reuse_pred) {
+        distortion[DIST_CALC_PREDICTION] = distortion[DIST_CALC_RESIDUAL];
+    } else {
+        distortion[DIST_CALC_PREDICTION] <<= 4;
+    }
+}
+
+// Restore discarded transform energy before scaling and add spatial psy distortion afterwards
+static INLINE void svt_aom_scale_coeff_distortion(uint64_t* distortion, TxSize tx_size, uint64_t three_quad_energy,
+                                                  const uint64_t* psy_dist, bool residual_only) {
+    const int shift                = (MAX_TX_SCALE - av1_get_tx_scale_tab[tx_size]) * 2;
+    distortion[DIST_CALC_RESIDUAL] = RIGHT_SIGNED_SHIFT(distortion[DIST_CALC_RESIDUAL] + three_quad_energy, shift) +
+        psy_dist[DIST_CALC_RESIDUAL];
+    if (!residual_only) {
+        distortion[DIST_CALC_PREDICTION] = RIGHT_SIGNED_SHIFT(distortion[DIST_CALC_PREDICTION] + three_quad_energy,
+                                                              shift) +
+            psy_dist[DIST_CALC_PREDICTION];
+    }
+}
+
 #ifdef __cplusplus
 }
 #endif

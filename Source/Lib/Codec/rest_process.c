@@ -206,11 +206,6 @@ static void copy_statistics_to_ref_obj_ect(PictureControlSet* pcs, SequenceContr
     obj->dlf_dist_dev    = pcs->dlf_dist_dev;
     obj->cdef_dist_dev   = pcs->cdef_dist_dev;
 
-    obj->ref_cdef_strengths_num = ppcs->nb_cdef_strengths;
-    for (int i = 0; i < ppcs->nb_cdef_strengths; i++) {
-        obj->ref_cdef_strengths[0][i] = frm_hdr->cdef_params.cdef_y_strength[i];
-        obj->ref_cdef_strengths[1][i] = frm_hdr->cdef_params.cdef_uv_strength[i];
-    }
     uint32_t sb_index;
     for (sb_index = 0; sb_index < pcs->b64_total_count; ++sb_index) {
         obj->sb_intra[sb_index]           = pcs->sb_intra[sb_index];
@@ -487,9 +482,11 @@ EbErrorType svt_aom_rest_kernel_iter(void* context) {
                 const int        tile_idx = tile_row_idx * tile_cols + tile_col_idx;
                 EbObjectWrapper* rest_results_wrapper;
                 svt_get_empty_object(context_ptr->rest_output_fifo_ptr, &rest_results_wrapper);
-                RestResults* rest_results = (RestResults*)rest_results_wrapper->object_ptr;
-                rest_results->pcs_wrapper = cdef_results->pcs_wrapper;
-                rest_results->tile_index  = tile_idx;
+                RestResults* rest_results       = (RestResults*)rest_results_wrapper->object_ptr;
+                rest_results->pcs_wrapper       = cdef_results->pcs_wrapper;
+                rest_results->tile_index        = tile_idx;
+                rest_results->row_end           = 0;
+                rest_results->cdef_syntax_ready = false;
                 // Post Rest Results
                 svt_post_full_object(rest_results_wrapper);
             }

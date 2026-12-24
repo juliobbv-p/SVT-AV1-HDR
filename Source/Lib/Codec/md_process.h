@@ -20,6 +20,8 @@
 #include "neighbor_arrays.h"
 #include "object.h"
 #include "enc_inter_prediction.h"
+#include "intra_classifier.h"
+#include "sobel_partition.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -273,6 +275,8 @@ typedef struct DepthRefinementCtrls {
     // 1 - cap s_depth and e_depth to -1 and 1
     // 2 - set s_depth and e_depth to 0
     uint32_t pd0_unavail_mode_depth;
+    // Minimum size for all-intra adaptive refinement, or zero for the preset default
+    uint8_t refine_min_size;
 } DepthRefinementCtrls;
 
 typedef struct SubresCtrls {
@@ -775,6 +779,13 @@ typedef struct MdRateEstCtrls {
     uint8_t pd0_fast_coeff_est_level;
 } MdRateEstCtrls;
 
+typedef struct IntraClassifierCtrls {
+    IntraClassifierMode mode;
+    uint8_t             max_candidates; // Includes filter intra, zero disables the classifier
+    bool                enable_pd0; // Test a single mode using source samples at PD0
+    bool                prune_using_gradients; // Use sampled gradients for DC-only pruning
+} IntraClassifierCtrls;
+
 typedef struct IntraCtrls {
     uint8_t enable_intra;
     // the last intra prediciton mode generated starting from DC_PRED, min: DC_PRED, max: PAETH_PRED
@@ -786,6 +797,8 @@ typedef struct IntraCtrls {
     int8_t  skip_angular_delta1_th;
     int8_t  skip_angular_delta2_th;
     int8_t  skip_angular_delta3_th;
+
+    IntraClassifierCtrls classifier;
 } IntraCtrls;
 
 typedef struct TxShortcutCtrls {
@@ -854,6 +867,9 @@ typedef struct CompoundPredictionStore {
     uint8_t* pred1_buf[4];
     Mv       pred1_mv[4];
 } CompoundPredictionStore;
+
+static const Part sobel_encoder_shape[SOBEL_SPLIT] = {
+    PART_N, PART_H, PART_V, PART_H4, PART_V4, PART_HA, PART_HB, PART_VA, PART_VB};
 
 // struct that specifies which blocks should be tested during MD
 typedef struct MdScan {
@@ -966,9 +982,17 @@ typedef struct ModeDecisionContext {
     ModeDecisionCandidateBuffer*  cand_bf_tx_depth_2;
     MdRateEstimationContext*      md_rate_est_ctx;
     MdRateEstimationContext*      rate_est_table;
-    BlkStruct*                    md_blk_arr_nsq;
-    // Backing pools for the per-block bypass-encdec coeff/recon buffers (one alloc each
-    // instead of one per block); populated only when bypass_encdec is enabled.
+    // Map geometry indices to the blocks visited in the current SB
+    uint16_t*    md_blk_index;
+    uint16_t     md_blk_count;
+    BlkStruct*   md_blk_arr_nsq;
+    MacroBlockD* md_av1xd;
+    uint8_t*     md_recon_edges;
+    uint16_t*    md_recon_edges_16bit;
+    uint32_t     md_recon_offset;
+    // Bypass buffers are grouped by block size
+    uint16_t          bypass_start[BLOCK_SIZES_ALL];
+    uint16_t          bypass_next[BLOCK_SIZES_ALL];
     SvtPicBufDescPool coeff_tmp_pool;
     SvtPicBufDescPool recon_tmp_pool;
     // Backing pools for the candidate buffers' pred/rec_coeff/quant (one alloc each
@@ -1165,6 +1189,7 @@ typedef struct ModeDecisionContext {
     uint8_t*       above_txfm_context;
     uint8_t*       left_txfm_context;
     IntraCtrls     intra_ctrls;
+    bool           intra_modes_ranked; // The current block used the classifier shortlist
     MdRateEstCtrls rate_est_ctrls;
     // use coeff rate and slipt flag rate only (no MVP derivation)
     uint8_t shut_fast_rate;
@@ -1333,7 +1358,7 @@ typedef struct ModeDecisionContext {
     // when plane_residual_sad < th * blk_area_uv -> skip that plane's TX/Q/RDOQ. Evaluated
     // per-plane; can collapse to whole-block SKIP if luma also has zero coeffs. 0: OFF.
     uint16_t lpd1_chroma_skip_energy_th; // skip chroma via chroma residual energy
-    // Parallel-to-md_blk_arr_nsq array of VLPD0 full-pel variances, consumed by LPD1.
+    // VLPD0 full-pel variances indexed by geometry and consumed by LPD1
     Pd0FullpelVar* pd0_fullpel_var;
     // Incremented per SB so that pd0_fullpel_var entries written for previous SBs never match.
     uint32_t sb_epoch;
@@ -1351,7 +1376,8 @@ typedef struct ModeDecisionContext {
     uint16_t min_nz_v;
     // SSIM_LVL_0: off
     // SSIM_LVL_1: use ssim cost to find best candidate in product_full_mode_decision()
-    // SSIM_LVL_2: addition to level 1, also use ssim cost to find best tx type in tx_type_search()
+    // SSIM_LVL_2: use ssim cost to find best tx type in tx_type_search()
+    // SSIM_LVL_3: use ssim cost for both decisions
     SsimLevel tune_ssim_level;
     // OBMC control signals (flags related to OBMC prediction readiness and bit depth)
     bool obmc_weighted_pred_ready; // Flag indicating if weighted prediction is prepared
@@ -1365,6 +1391,7 @@ typedef struct ModeDecisionContext {
     SrcVarCtx src_var;
     bool      src_var_on;
     DECLARE_ALIGNED(16, int8_t, md_coeff_contexts[MAX_TX_SQUARE]);
+    SobelPartitionPlan* sobel_partition;
 } ModeDecisionContext;
 
 // Returns the VLPD0 full-pel variance/SSE of the current block if VLPD0 evaluated the same reference and MV.

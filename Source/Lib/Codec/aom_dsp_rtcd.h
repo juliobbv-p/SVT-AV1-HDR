@@ -18,6 +18,8 @@
 #include "common_dsp_rtcd.h"
 #include "definitions.h"
 #include "coding_unit.h"
+#include "intra_classifier.h"
+#include "sobel_partition.h"
 
 #include "noise_model.h"
 
@@ -48,6 +50,44 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags);
 RTCD_EXTERN bool svt_aom_use_avx2;
 #endif
 RTCD_EXTERN bool svt_aom_use_avx512;
+
+void svt_aom_intra_sample_grid_c(const uint8_t* src, ptrdiff_t stride, uint8_t* dst, int width, int height,
+    int step, int phase);
+void svt_aom_intra_gradients_c(const uint8_t* src, ptrdiff_t stride, int width, int height, IntraGradients* gradients);
+void svt_aom_intra_prune_gradients_c(const uint8_t* src, ptrdiff_t stride, int width, int height,
+    IntraGradients* gradients);
+void svt_aom_intra_hog_c(const uint8_t* src, ptrdiff_t stride, int width, int height, uint32_t histogram[8]);
+void svt_aom_intra_sobel_gradients_c(const uint8_t* src, ptrdiff_t stride, int width, int height,
+    IntraGradients* gradients, uint32_t histogram[8]);
+uint32_t svt_aom_intra_satd_8x8_c(const uint8_t* src, ptrdiff_t src_stride, const uint8_t* pred,
+    ptrdiff_t pred_stride, int width, int height);
+void svt_aom_intra_axis_satd_8x8_c(const uint8_t* src, ptrdiff_t stride, const uint8_t* top, const uint8_t* left,
+    int width, int height, uint8_t dc, bool include_dc, uint32_t costs[3]);
+// PD0 cost order is DC, V, H, Smooth, Smooth V, Smooth H, and Paeth
+void svt_aom_intra_pd0_satd_4x4_c(const uint8_t* src, ptrdiff_t stride, const uint8_t* top, const uint8_t* left,
+    int width, int height, uint8_t dc, uint32_t costs[7]);
+RTCD_EXTERN void(*svt_aom_intra_gradients)(const uint8_t* src, ptrdiff_t stride, int width, int height,
+    IntraGradients* gradients);
+RTCD_EXTERN void(*svt_aom_intra_prune_gradients)(const uint8_t* src, ptrdiff_t stride, int width, int height,
+    IntraGradients* gradients);
+RTCD_EXTERN void(*svt_aom_intra_hog)(const uint8_t* src, ptrdiff_t stride, int width, int height,
+    uint32_t histogram[8]);
+RTCD_EXTERN void(*svt_aom_intra_sobel_gradients)(const uint8_t* src, ptrdiff_t stride, int width, int height,
+    IntraGradients* gradients, uint32_t histogram[8]);
+RTCD_EXTERN void(*svt_aom_intra_sample_grid)(const uint8_t* src, ptrdiff_t stride, uint8_t* dst, int width,
+    int height, int step, int phase);
+RTCD_EXTERN uint32_t(*svt_aom_intra_satd_8x8)(const uint8_t* src, ptrdiff_t src_stride, const uint8_t* pred,
+    ptrdiff_t pred_stride, int width, int height);
+RTCD_EXTERN void(*svt_aom_intra_axis_satd_8x8)(const uint8_t* src, ptrdiff_t stride, const uint8_t* top,
+    const uint8_t* left, int width, int height, uint8_t dc, bool include_dc, uint32_t costs[3]);
+RTCD_EXTERN void(*svt_aom_intra_pd0_satd_4x4)(const uint8_t* src, ptrdiff_t stride, const uint8_t* top,
+    const uint8_t* left, int width, int height, uint8_t dc, uint32_t costs[7]);
+
+// Build the two-pixel Sobel lattice from upper-eight-bit luma with clamped frame edges
+void svt_aom_sobel_partition_build_c(SobelPartitionMap* map, const uint8_t* src, ptrdiff_t stride, int frame_width,
+                                    int frame_height, int x, int y, int size);
+RTCD_EXTERN void (*svt_aom_sobel_partition_build)(SobelPartitionMap* map, const uint8_t* src, ptrdiff_t stride,
+                                                 int frame_width, int frame_height, int x, int y, int size);
 
 int64_t svt_aom_sse_c(const uint8_t *a, int a_stride, const uint8_t *b, int b_stride, int width, int height);
 RTCD_EXTERN int64_t(*svt_aom_sse)(const uint8_t *a, int a_stride, const uint8_t *b, int b_stride, int width, int height);
@@ -1002,6 +1042,10 @@ RTCD_EXTERN EbErrorType(*svt_av1_resize_plane)(const uint8_t *const input, int h
 EbErrorType svt_av1_resize_plane_c(const uint8_t *const input, int height, int width, int in_stride, uint8_t *output, int height2, int width2, int out_stride);
 RTCD_EXTERN int32_t(*svt_av1_compute_cul_level)(const int16_t* const scan, const int32_t* const quant_coeff, int32_t eob, int32_t n_coeffs);
 int32_t svt_av1_compute_cul_level_c(const int16_t* const scan, const int32_t* const quant_coeff, int32_t eob, int32_t n_coeffs);
+RTCD_EXTERN void (*svt_aom_ssim_4x4_pair)(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp, double out[2]);
+void svt_aom_ssim_4x4_pair_c(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp, double out[2]);
+RTCD_EXTERN void (*svt_aom_ssim_8x8_pair)(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp, double out[2]);
+void svt_aom_ssim_8x8_pair_c(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp, double out[2]);
 RTCD_EXTERN double (*svt_ssim_8x8)(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp);
 double svt_ssim_8x8_c(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp);
 RTCD_EXTERN double (*svt_ssim_4x4)(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp);
@@ -1016,6 +1060,25 @@ double svt_ssim_8x8_hbd_neon(const uint16_t* s, uint32_t sp, const uint16_t* r, 
 double svt_ssim_4x4_hbd_neon(const uint16_t* s, uint32_t sp, const uint16_t* r, uint32_t rp);
 
 #ifdef ARCH_AARCH64
+void svt_aom_intra_sample_grid_neon(const uint8_t* src, ptrdiff_t stride, uint8_t* dst, int width, int height,
+    int step, int phase);
+void svt_aom_sobel_partition_build_neon(SobelPartitionMap* map, const uint8_t* src, ptrdiff_t stride, int frame_width,
+                                       int frame_height, int x, int y, int size);
+void svt_aom_intra_gradients_neon(const uint8_t* src, ptrdiff_t stride, int width, int height,
+    IntraGradients* gradients);
+void svt_aom_intra_prune_gradients_neon(const uint8_t* src, ptrdiff_t stride, int width, int height,
+    IntraGradients* gradients);
+void svt_aom_intra_hog_neon(const uint8_t* src, ptrdiff_t stride, int width, int height, uint32_t histogram[8]);
+void svt_aom_intra_sobel_gradients_neon(const uint8_t* src, ptrdiff_t stride, int width, int height,
+    IntraGradients* gradients, uint32_t histogram[8]);
+uint32_t svt_aom_intra_satd_8x8_neon(const uint8_t* src, ptrdiff_t src_stride, const uint8_t* pred,
+    ptrdiff_t pred_stride, int width, int height);
+void svt_aom_intra_axis_satd_8x8_neon(const uint8_t* src, ptrdiff_t stride, const uint8_t* top,
+    const uint8_t* left, int width, int height, uint8_t dc, bool include_dc, uint32_t costs[3]);
+void svt_aom_intra_pd0_satd_4x4_neon(const uint8_t* src, ptrdiff_t stride, const uint8_t* top,
+    const uint8_t* left, int width, int height, uint8_t dc, uint32_t costs[7]);
+void svt_aom_ssim_4x4_pair_neon_dotprod(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp, double out[2]);
+void svt_aom_ssim_8x8_pair_neon_dotprod(const uint8_t* s, uint32_t sp, const uint8_t* r, uint32_t rp, double out[2]);
 void svt_av1_k_means_dim1_neon(const int* data, int* centroids, uint8_t* indices, int n, int k, int max_itr);
 void svt_av1_k_means_dim2_neon(const int* data, int* centroids, uint8_t* indices, int n, int k, int max_itr);
 void svt_av1_calc_indices_dim1_neon(const int* data, const int* centroids, uint8_t* indices, int n, int k);

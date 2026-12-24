@@ -48,9 +48,8 @@ EbErrorType svt_aom_largest_coding_unit_ctor(SuperBlock* larget_coding_unit_ptr,
     bool disallow_sub_8x8_nsq     = true;
     bool disallow_sub_16x16_nsq   = true;
     for (uint8_t coeff_lvl = 0; coeff_lvl <= HIGH_LVL + 1; coeff_lvl++) {
-        uint8_t nsq_geom_lvl = allintra ? svt_aom_get_nsq_geom_level_allintra(enc_mode)
-            : rtc                       ? svt_aom_get_nsq_geom_level_rtc()
-                                        : svt_aom_get_nsq_geom_level_default(enc_mode, coeff_lvl);
+        uint8_t nsq_geom_lvl = svt_aom_get_nsq_geom_level_for_alloc(
+            enc_mode, coeff_lvl, allintra, rtc, pcs->sobel_partition_enabled);
         // nsq_geom_lvl level 0 means NSQ shapes are disallowed so don't adjust based on the level
         if (nsq_geom_lvl) {
             uint8_t allow_HVA_HVB, allow_HV4, min_nsq_bsize;
@@ -69,6 +68,9 @@ EbErrorType svt_aom_largest_coding_unit_ctor(SuperBlock* larget_coding_unit_ptr,
     bool disallow_8x8 = allintra ? svt_aom_get_disallow_8x8_allintra()
         : rtc                    ? svt_aom_get_disallow_8x8_rtc(enc_mode, pcs->frame_width, pcs->frame_height)
                                  : svt_aom_get_disallow_8x8_default();
+    if (pcs->sobel_partition_enabled) {
+        disallow_4x4 = false;
+    }
     if (pcs->color_format == EB_YUV444) {
         disallow_4x4 = disallow_8x8 = false;
     }

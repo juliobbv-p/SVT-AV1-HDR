@@ -1496,6 +1496,18 @@ void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs
     if (SVT_EFFECTIVE_OBMC(ctx->obmc_ctrls.enabled) && ctx->obmc_ctrls.trans_face_off == 1) {
         obmc_trans_face_off(cand_bf, pcs, ctx, input_pic, loc);
     }
+    if (ctx->intra_ctrls.classifier.max_candidates && ctx->pd_pass == PD_PASS_1 && is_intra_mode(cand->block_mi.mode) &&
+        !cand->block_mi.use_intrabc && !cand->palette_info && ctx->blk_geom->bwidth >= 8 &&
+        ctx->blk_geom->bheight >= 8 && *cand_bf->fast_cost < MAX_MODE_COST) {
+        // Q8 weights affect fast ranking only, including blocks that use the preset search
+        static const uint16_t intra_weight[INTRA_MODES] = {
+            236, 260, 263, 266, 259, 258, 260, 266, 266, 240, 260, 258, 264};
+        static const uint16_t filter_weight[FILTER_INTRA_MODES] = {243, 257, 257, 236, 260};
+        const FilterIntraMode filter_mode                       = cand->block_mi.filter_intra_mode;
+        const uint16_t        weight = filter_mode < FILTER_INTRA_MODES ? filter_weight[filter_mode]
+                                                                        : intra_weight[cand->block_mi.mode];
+        *cand_bf->fast_cost          = ROUND_POWER_OF_TWO(*cand_bf->fast_cost * weight, 8);
+    }
     // Init full cost in case we bypass stage1/stage2
     *(cand_bf->full_cost) = *(cand_bf->fast_cost);
 }
@@ -1565,6 +1577,9 @@ static void sort_fast_cost_based_candidates(
     ModeDecisionContext* ctx, uint32_t input_buffer_start_idx,
     uint32_t  input_buffer_count, //how many cand buffers to sort. one of the buffer can have max cost.
     uint32_t* cand_buff_indices) {
+    if (!input_buffer_count) {
+        return;
+    }
     ModeDecisionCandidateBuffer** buffer_ptr_array     = ctx->cand_bf_ptr_array;
     uint32_t                      input_buffer_end_idx = input_buffer_start_idx + input_buffer_count - 1;
     uint32_t                      buffer_index, i, j;
@@ -1572,10 +1587,12 @@ static void sort_fast_cost_based_candidates(
     for (buffer_index = input_buffer_start_idx; buffer_index <= input_buffer_end_idx; buffer_index++, k++) {
         cand_buff_indices[k] = buffer_index;
     }
-    for (i = 0; i < input_buffer_count - 1; ++i) {
+    for (i = 0; i + 1 < input_buffer_count; ++i) {
+        uint64_t best_cost = *buffer_ptr_array[cand_buff_indices[i]]->fast_cost;
         for (j = i + 1; j < input_buffer_count; ++j) {
-            if (*(buffer_ptr_array[cand_buff_indices[j]]->fast_cost) <
-                *(buffer_ptr_array[cand_buff_indices[i]]->fast_cost)) {
+            const uint64_t cost = *buffer_ptr_array[cand_buff_indices[j]]->fast_cost;
+            if (cost < best_cost) {
+                best_cost            = cost;
                 buffer_index         = cand_buff_indices[i];
                 cand_buff_indices[i] = (uint32_t)cand_buff_indices[j];
                 cand_buff_indices[j] = (uint32_t)buffer_index;
@@ -1588,10 +1605,12 @@ void sort_full_cost_based_candidates(ModeDecisionContext* ctx, uint32_t num_of_c
                                      uint32_t* cand_buff_indices) {
     uint32_t                      i, j, index;
     ModeDecisionCandidateBuffer** buffer_ptr_array = ctx->cand_bf_ptr_array;
-    for (i = 0; i < num_of_cand_to_sort - 1; ++i) {
+    for (i = 0; i + 1 < num_of_cand_to_sort; ++i) {
+        uint64_t best_cost = *buffer_ptr_array[cand_buff_indices[i]]->full_cost;
         for (j = i + 1; j < num_of_cand_to_sort; ++j) {
-            if (*(buffer_ptr_array[cand_buff_indices[j]]->full_cost) <
-                *(buffer_ptr_array[cand_buff_indices[i]]->full_cost)) {
+            const uint64_t cost = *buffer_ptr_array[cand_buff_indices[j]]->full_cost;
+            if (cost < best_cost) {
+                best_cost            = cost;
                 index                = cand_buff_indices[i];
                 cand_buff_indices[i] = (uint32_t)cand_buff_indices[j];
                 cand_buff_indices[j] = (uint32_t)index;
@@ -1823,6 +1842,9 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
     uint64_t       best_reg_intra_cost = MAX_CU_COST; // Derived at the 1st itr
     PredictionMode best_reg_intra_mode = INTRA_INVALID; // Derived at the 1st itr
     uint64_t       regular_intra_cost[PAETH_PRED + 1];
+    if (ctx->intra_modes_ranked) {
+        tot_itr = 1;
+    }
     for (unsigned i = 0; i < PAETH_PRED + 1; i++) {
         regular_intra_cost[i] = MAX_CU_COST;
     }
@@ -4608,7 +4630,8 @@ static void perform_tx_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
                                                              pcs->temporal_layer_index,
                                                              pcs->scs->static_config.ac_bias,
                                                              pcs->scs->static_config.tx_bias,
-                                                             qm);
+                                                             qm,
+                                                             false);
         distortion[DIST_CALC_RESIDUAL] += ctx->three_quad_energy;
         y_full_distortion[DIST_CALC_RESIDUAL] += RIGHT_SIGNED_SHIFT(distortion[DIST_CALC_RESIDUAL], shift)
             << ctx->mds_subres_step;
@@ -4747,6 +4770,7 @@ static INLINE void check_dct_dct_reuse(PictureControlSet* pcs, ModeDecisionConte
 static void tx_type_search(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_bf,
                            uint32_t qindex, uint8_t tx_search_skip_flag, uint64_t* y_coeff_bits,
                            uint64_t y_full_distortion[DIST_TOTAL][DIST_CALC_TOTAL]) {
+    const bool residual_only  = svt_aom_skip_intra_pred_dist(ctx->pd_pass, cand_bf->cand);
     const bool qmpsnr_enabled = svt_use_qmpsnr(pcs, ctx, PLANE_Y, true);
     // A spatial skip estimate has no transform coefficients to weight.
     if (qmpsnr_enabled) {
@@ -4896,11 +4920,15 @@ static void tx_type_search(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
     // Video uses spatial SSE for zero EOB, 64-point transforms and DCT-only searches.
     const bool qmpsnr_search = qmpsnr_enabled &&
         (!spatial_mode_decision || (txbwidth < 64 && txbheight < 64 && !only_dct_dct));
+    // Video mode decisions rescore the winning QM transform in pixel space
+    const bool rescore_qm_winner   = qmpsnr_search && spatial_mode_decision;
+    const bool coeff_residual_only = residual_only || rescore_qm_winner;
+    const bool need_spatial_pred   = spatial_distortion && !residual_only;
 
     // Prediction stays fixed throughout the search. QM-PSNR adds only its psy term;
     // spatial costs also need SSE, including the final video mode/partition cost.
     uint64_t prediction_spatial_dist = 0;
-    if (spatial_distortion && (!qmpsnr_enabled || spatial_mode_decision)) {
+    if (need_spatial_pred && (!qmpsnr_search || spatial_mode_decision)) {
         prediction_spatial_dist = svt_spatial_full_distortion_kernel_facade(input_pic->y_buffer,
                                                                             input_txb_origin_index,
                                                                             input_pic->y_stride,
@@ -4916,7 +4944,7 @@ static void tx_type_search(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
                                                                             pcs->scs->static_config.ac_bias,
                                                                             pcs->scs->static_config.tx_bias);
     }
-    const uint64_t prediction_psy_dist = spatial_distortion && effective_ac_bias
+    const uint64_t prediction_psy_dist = need_spatial_pred && effective_ac_bias
         ? get_svt_psy_full_dist(input_pic->y_buffer,
                                 input_txb_origin_index,
                                 input_pic->y_stride,
@@ -5067,7 +5095,7 @@ static void tx_type_search(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
                 txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_PREDICTION] = qmpsnr ? prediction_psy_dist
                                                                                           : prediction_spatial_dist;
                 // With no coefficients, reconstruction is the copied prediction.
-                if (!y_has_coeff) {
+                if (!residual_only && !y_has_coeff) {
                     txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_RESIDUAL] =
                         txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_PREDICTION];
                 } else {
@@ -5134,18 +5162,13 @@ static void tx_type_search(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
                     pcs->temporal_layer_index,
                     pcs->scs->static_config.ac_bias,
                     pcs->scs->static_config.tx_bias,
-                    svt_get_qmpsnr_matrix(pcs, ctx, tx_size, tx_type, 0, true));
-                txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_RESIDUAL] += ctx->three_quad_energy;
-                txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_PREDICTION] += ctx->three_quad_energy;
-                //assert(ctx->three_quad_energy == 0 && ctx->cu_stats->size < 64);
-                const int32_t shift = (MAX_TX_SCALE - av1_get_tx_scale_tab[tx_size]) * 2;
-                txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_RESIDUAL] = RIGHT_SIGNED_SHIFT(
-                    txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_RESIDUAL], shift);
-                txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_PREDICTION] = RIGHT_SIGNED_SHIFT(
-                    txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_PREDICTION], shift);
-
-                txb_full_distortion_txt[DIST_SSD][tx_type][0] += psy_dist[0];
-                txb_full_distortion_txt[DIST_SSD][tx_type][1] += psy_dist[1];
+                    svt_get_qmpsnr_matrix(pcs, ctx, tx_size, tx_type, 0, true),
+                    coeff_residual_only);
+                svt_aom_scale_coeff_distortion(txb_full_distortion_txt[DIST_SSD][tx_type],
+                                               tx_size,
+                                               ctx->three_quad_energy,
+                                               psy_dist,
+                                               coeff_residual_only);
             }
             txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_RESIDUAL] =
                 txb_full_distortion_txt[DIST_SSD][tx_type][DIST_CALC_RESIDUAL] << ctx->mds_subres_step;
@@ -5280,7 +5303,7 @@ static void tx_type_search(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
     // decisions must compare the winner with predictions in pixel-space units.
     // In particular, a skipped block signals neither coefficients nor a TX type.
     // A spatial winner (including zero EOB) already has the required distortion.
-    if (qmpsnr_search && spatial_mode_decision && eob_txt[best_tx_type]) {
+    if (rescore_qm_winner && eob_txt[best_tx_type]) {
         EbPictureBufferDesc* recon_ptr = best_tx_type == DCT_DCT ? cand_bf->recon : ctx->recon_ptr[best_tx_type];
         uint64_t             dist      = svt_spatial_full_distortion_kernel_facade(input_pic->y_buffer,
                                                                   input_txb_origin_index,
@@ -5317,9 +5340,7 @@ static void tx_type_search(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
     cand_bf->cand->transform_type[ctx->txb_itr] = best_tx_type;
     // update with best_tx_type data
     (*y_coeff_bits) += y_txb_coeff_bits_txt[best_tx_type];
-    if (ssim_level == SSIM_LVL_1) {
-        EbPictureBufferDesc* recon_ptr = (best_tx_type == DCT_DCT) ? cand_bf->recon : ctx->recon_ptr[best_tx_type];
-
+    if (!residual_only && (ssim_level == SSIM_LVL_1 || ssim_level == SSIM_LVL_3)) {
         uint64_t ssim_pred_dist = svt_spatial_full_distortion_ssim_kernel(input_pic->y_buffer,
                                                                           input_txb_origin_index,
                                                                           input_pic->y_stride,
@@ -5330,6 +5351,10 @@ static void tx_type_search(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
                                                                           cropped_tx_height,
                                                                           SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
                                                                           effective_ac_bias);
+        y_full_distortion[DIST_SSIM][DIST_CALC_PREDICTION] += ssim_pred_dist << (4 + ctx->mds_subres_step);
+    }
+    if (ssim_level == SSIM_LVL_1) {
+        EbPictureBufferDesc* recon_ptr = (best_tx_type == DCT_DCT) ? cand_bf->recon : ctx->recon_ptr[best_tx_type];
 
         uint64_t ssim_residual_dist = svt_spatial_full_distortion_ssim_kernel(input_pic->y_buffer,
                                                                               input_txb_origin_index,
@@ -5341,27 +5366,12 @@ static void tx_type_search(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
                                                                               cropped_tx_height,
                                                                               SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
                                                                               effective_ac_bias);
-        ssim_pred_dist <<= (4 + ctx->mds_subres_step);
         ssim_residual_dist <<= (4 + ctx->mds_subres_step);
 
-        y_full_distortion[DIST_SSIM][DIST_CALC_PREDICTION] += ssim_pred_dist;
         y_full_distortion[DIST_SSIM][DIST_CALC_RESIDUAL] += ssim_residual_dist;
     } else if (ssim_level == SSIM_LVL_3) {
-        uint64_t ssim_pred_dist = svt_spatial_full_distortion_ssim_kernel(input_pic->y_buffer,
-                                                                          input_txb_origin_index,
-                                                                          input_pic->y_stride,
-                                                                          cand_bf->pred->y_buffer,
-                                                                          (int32_t)txb_origin_index,
-                                                                          cand_bf->pred->y_stride,
-                                                                          cropped_tx_width,
-                                                                          cropped_tx_height,
-                                                                          SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                                                                          effective_ac_bias);
-        ssim_pred_dist <<= (4 + ctx->mds_subres_step);
-
         y_full_distortion[DIST_SSIM][DIST_CALC_RESIDUAL] +=
             txb_full_distortion_txt[DIST_SSIM][best_tx_type][DIST_CALC_RESIDUAL];
-        y_full_distortion[DIST_SSIM][DIST_CALC_PREDICTION] += ssim_pred_dist;
     } else if (ssim_level == SSIM_LVL_2) {
         // it doesn't need to update y_full_distortion[DIST_SSIM] since ssim is only used to select best tx type
     }
@@ -5847,7 +5857,8 @@ static void perform_dct_dct_tx_light_pd1(PictureControlSet* pcs, ModeDecisionCon
                                                          pcs->temporal_layer_index,
                                                          pcs->scs->static_config.ac_bias,
                                                          pcs->scs->static_config.tx_bias,
-                                                         svt_get_qmpsnr_matrix(pcs, ctx, tx_size, DCT_DCT, 0, false));
+                                                         svt_get_qmpsnr_matrix(pcs, ctx, tx_size, DCT_DCT, 0, false),
+                                                         false);
     const int32_t shift                   = (MAX_TX_SCALE - av1_get_tx_scale_tab[tx_size]) * 2;
     y_full_distortion[DIST_CALC_RESIDUAL] = RIGHT_SIGNED_SHIFT(
         y_full_distortion[DIST_CALC_RESIDUAL] + ctx->three_quad_energy, shift);
@@ -5910,6 +5921,7 @@ static void perform_dct_dct_tx_light_pd1(PictureControlSet* pcs, ModeDecisionCon
 static void perform_dct_dct_tx(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_bf,
                                uint8_t tx_search_skip_flag, uint32_t qindex, uint64_t* y_coeff_bits,
                                uint64_t y_full_distortion[DIST_TOTAL][DIST_CALC_TOTAL]) {
+    const bool residual_only = svt_aom_skip_intra_pred_dist(ctx->pd_pass, cand_bf->cand);
     // A spatial skip estimate has no transform coefficients to weight.
     if (svt_use_qmpsnr(pcs, ctx, PLANE_Y, false)) {
         tx_search_skip_flag = 0;
@@ -6114,18 +6126,21 @@ static void perform_dct_dct_tx(PictureControlSet* pcs, ModeDecisionContext* ctx,
         const int32_t cropped_tx_width = MIN((uint8_t)tx_width, pcs->ppcs->aligned_width - (ctx->blk_org_x + tx_org_x));
         const int32_t cropped_tx_height = MIN((uint8_t)(tx_height >> ctx->mds_subres_step),
                                               pcs->ppcs->aligned_height - (ctx->blk_org_y + tx_org_y));
+        const bool    reuse_pred        = !residual_only && !cand_bf->eob.y[txb_itr];
         if (ssim_level == SSIM_LVL_1 || ssim_level == SSIM_LVL_3) {
-            y_full_distortion[DIST_SSIM][DIST_CALC_PREDICTION] = svt_spatial_full_distortion_ssim_kernel(
-                input_pic->y_buffer,
-                input_txb_origin_index,
-                input_pic->y_stride,
-                cand_bf->pred->y_buffer,
-                (int32_t)txb_origin_index,
-                cand_bf->pred->y_stride,
-                cropped_tx_width,
-                cropped_tx_height,
-                SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                effective_ac_bias);
+            if (!residual_only && !reuse_pred) {
+                y_full_distortion[DIST_SSIM][DIST_CALC_PREDICTION] = svt_spatial_full_distortion_ssim_kernel(
+                    input_pic->y_buffer,
+                    input_txb_origin_index,
+                    input_pic->y_stride,
+                    cand_bf->pred->y_buffer,
+                    (int32_t)txb_origin_index,
+                    cand_bf->pred->y_stride,
+                    cropped_tx_width,
+                    cropped_tx_height,
+                    SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
+                    effective_ac_bias);
+            }
             y_full_distortion[DIST_SSIM][DIST_CALC_RESIDUAL] = svt_spatial_full_distortion_ssim_kernel(
                 input_pic->y_buffer,
                 input_txb_origin_index,
@@ -6137,10 +6152,9 @@ static void perform_dct_dct_tx(PictureControlSet* pcs, ModeDecisionContext* ctx,
                 cropped_tx_height,
                 SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
                 effective_ac_bias);
-            y_full_distortion[DIST_SSIM][DIST_CALC_PREDICTION] <<= 4;
-            y_full_distortion[DIST_SSIM][DIST_CALC_RESIDUAL] <<= 4;
+            svt_aom_scale_ssim_distortion(y_full_distortion[DIST_SSIM], residual_only, reuse_pred);
         }
-        y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] = qmpsnr
+        y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] = residual_only || qmpsnr
             ? 0
             : svt_spatial_full_distortion_kernel_facade(input_pic->y_buffer,
                                                         input_txb_origin_index,
@@ -6156,7 +6170,7 @@ static void perform_dct_dct_tx(PictureControlSet* pcs, ModeDecisionContext* ctx,
                                                         pcs->temporal_layer_index,
                                                         pcs->scs->static_config.ac_bias,
                                                         pcs->scs->static_config.tx_bias);
-        if (effective_ac_bias) {
+        if (!residual_only && effective_ac_bias) {
             y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] += get_svt_psy_full_dist(
                 input_pic->y_buffer,
                 input_txb_origin_index,
@@ -6171,7 +6185,7 @@ static void perform_dct_dct_tx(PictureControlSet* pcs, ModeDecisionContext* ctx,
         }
 
         // With no coefficients, reconstruction is the copied prediction.
-        if (!cand_bf->eob.y[txb_itr]) {
+        if (reuse_pred) {
             y_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] = y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION];
         } else {
             y_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] = qmpsnr
@@ -6241,18 +6255,10 @@ static void perform_dct_dct_tx(PictureControlSet* pcs, ModeDecisionContext* ctx,
             pcs->temporal_layer_index,
             pcs->scs->static_config.ac_bias,
             pcs->scs->static_config.tx_bias,
-            svt_get_qmpsnr_matrix(pcs, ctx, tx_size, DCT_DCT, 0, false));
-        y_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] += ctx->three_quad_energy;
-        y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] += ctx->three_quad_energy;
-
-        const int32_t shift                             = (MAX_TX_SCALE - av1_get_tx_scale_tab[tx_size]) * 2;
-        y_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] = RIGHT_SIGNED_SHIFT(
-            y_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL], shift);
-        y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] = RIGHT_SIGNED_SHIFT(
-            y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION], shift);
-
-        y_full_distortion[DIST_SSD][0] += psy_dist[0];
-        y_full_distortion[DIST_SSD][1] += psy_dist[1];
+            svt_get_qmpsnr_matrix(pcs, ctx, tx_size, DCT_DCT, 0, false),
+            residual_only);
+        svt_aom_scale_coeff_distortion(
+            y_full_distortion[DIST_SSD], tx_size, ctx->three_quad_energy, psy_dist, residual_only);
     }
     y_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] <<= ctx->mds_subres_step;
     y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] <<= ctx->mds_subres_step;
@@ -7677,6 +7683,7 @@ static void move_blk_data_redund(PictureControlSet* pcs, ModeDecisionContext* ct
     dst->drl_ctx_near[1] = src->drl_ctx_near[1];
     dst->cnt_nz_coeff    = src->cnt_nz_coeff;
     dst->full_dist       = src->full_dist;
+    dst->total_rate      = src->total_rate;
     dst->cost            = src->cost;
     // only for MD
     uint16_t bwidth     = ctx->blk_geom->bwidth;
@@ -9788,6 +9795,17 @@ static bool get_enable_use_best_me(PictureControlSet* pcs, ModeDecisionContext* 
     return enable_best_me;
 }
 
+static INLINE SsimLevel get_mds3_ssim_level(const EbSvtAv1EncConfiguration* config, EncMode enc_mode,
+                                            SliceType slice_type, PdPass pd_pass) {
+    if (pd_pass != PD_PASS_1 || (config->tune != TUNE_SSIM && config->tune != TUNE_IQ)) {
+        return SSIM_LVL_0;
+    }
+    if (config->alt_ssim_tuning) {
+        return SSIM_LVL_1;
+    }
+    return slice_type != I_SLICE || enc_mode <= ENC_M7 ? SSIM_LVL_3 : SSIM_LVL_0;
+}
+
 static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
                             const MdScan* const mds, EbPictureBufferDesc* input_pic) {
     const int                     chroma_ss              = ctx->subsampling_x;
@@ -10150,15 +10168,9 @@ static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, co
         loc.input_origin_index = (ctx->blk_org_y) * input_pic->y_stride + (ctx->blk_org_x);
     }
     // 3rd Full-Loop
-    ctx->md_stage = MD_STAGE_3;
-    if ((pcs->scs->static_config.tune == TUNE_SSIM || pcs->scs->static_config.tune == TUNE_IQ) &&
-        pcs->slice_type != I_SLICE && ctx->pd_pass == PD_PASS_1 && !pcs->scs->static_config.alt_ssim_tuning) {
-        ctx->tune_ssim_level = SSIM_LVL_3;
-    } else if (pcs->scs->static_config.alt_ssim_tuning && ctx->pd_pass == PD_PASS_1) {
-        ctx->tune_ssim_level = SSIM_LVL_1;
-    } else {
-        ctx->tune_ssim_level = SSIM_LVL_0;
-    }
+    ctx->md_stage        = MD_STAGE_3;
+    ctx->tune_ssim_level = get_mds3_ssim_level(
+        &pcs->scs->static_config, pcs->ppcs->enc_mode, pcs->slice_type, ctx->pd_pass);
 
     md_stage_3(pcs, ctx, input_pic, &loc, ctx->md_stage_3_total_count);
 
@@ -10730,6 +10742,46 @@ static EbErrorType md_rtime_alloc_palette_info(BlkStruct* md_blk_arr_nsq) {
     return EB_ErrorNone;
 }
 
+// Keep the same block and reconstructed edges across partition passes
+static INLINE BlkStruct* get_md_block(ModeDecisionContext* ctx, uint32_t mds_idx) {
+    assert(mds_idx < ctx->init_max_block_cnt);
+    uint16_t idx = ctx->md_blk_index[mds_idx];
+    if (idx != UINT16_MAX) {
+        return &ctx->md_blk_arr_nsq[idx];
+    }
+
+    assert(ctx->md_blk_count < ctx->init_max_block_cnt);
+    idx                        = ctx->md_blk_count++;
+    ctx->md_blk_index[mds_idx] = idx;
+    BlkStruct*       blk       = &ctx->md_blk_arr_nsq[idx];
+    const BlockGeom* geom      = ctx->blk_geom;
+    blk->av1xd                 = &ctx->md_av1xd[idx];
+    blk->segment_id            = 0;
+    if (ctx->coeff_tmp_pool.descs) {
+        const uint16_t tmp_idx = ctx->bypass_next[geom->bsize]++;
+        assert(tmp_idx < ctx->coeff_tmp_pool.count);
+        blk->coeff_tmp = &ctx->coeff_tmp_pool.descs[tmp_idx];
+        blk->recon_tmp = &ctx->recon_tmp_pool.descs[tmp_idx];
+    }
+
+    uint32_t offset = ctx->md_recon_offset;
+    for (int plane = 0; plane < MAX_PLANES; ++plane) {
+        const uint32_t width  = plane ? geom->bwidth_uv : geom->bwidth;
+        const uint32_t height = plane ? geom->bheight_uv : geom->bheight;
+        if (ctx->md_recon_edges) {
+            blk->neigh_top_recon[plane]  = ctx->md_recon_edges + offset;
+            blk->neigh_left_recon[plane] = ctx->md_recon_edges + offset + width;
+        }
+        if (ctx->md_recon_edges_16bit) {
+            blk->neigh_top_recon_16bit[plane]  = ctx->md_recon_edges_16bit + offset;
+            blk->neigh_left_recon_16bit[plane] = ctx->md_recon_edges_16bit + offset + width;
+        }
+        offset += width + height;
+    }
+    ctx->md_recon_offset = offset;
+    return blk;
+}
+
 /*
  * Initialize data needed for processing each block.  Update neighbour array if the block
  * is the first d1 block.  Called before process each block.
@@ -10856,8 +10908,89 @@ static bool update_redundant(PictureControlSet* pcs, ModeDecisionContext* ctx, P
     return 1;
 }
 
+#include "postsq_partition_rules.h"
+
+// A zero mask leaves all proposed shapes eligible when the square has no usable RD result
+static uint16_t get_postsq_skip_mask(PictureControlSet* pcs, ModeDecisionContext* ctx, const MdScan* node,
+                                     const PC_TREE* tree, int mi_row, int mi_col, int64_t sq_part_rate) {
+    SobelPartitionPlan* p = ctx->sobel_partition;
+    if (!p || !p->ready || ctx->pd_pass != PD_PASS_1) {
+        return 0;
+    }
+
+    const ptrdiff_t index  = node - ctx->mds;
+    const uint16_t  shapes = p->shapes[index];
+    if (!shapes) {
+        return 0;
+    }
+    const int size = block_size_wide[node->bsize], gx = mi_col * 4, gy = mi_row * 4;
+    if (size < 8 || size > 32 || !tree->tested_blk[PART_N][0] || gx + size > pcs->ppcs->aligned_width ||
+        gy + size > pcs->ppcs->aligned_height) {
+        return 0;
+    }
+    const BlkStruct* sq = tree->block_data[PART_N][0];
+    if (!sq || !sq->cost || sq->cost == UINT64_MAX) {
+        return 0;
+    }
+    const int            x = gx - ctx->sb_origin_x, y = gy - ctx->sb_origin_y, area = size * size;
+    const int            qstep = svt_aom_get_intra_qstep(ctx->qp_index, pcs->scs->encoder_bit_depth);
+    const int            noise = MAX(1, qstep / 8);
+    const SobelStructure a     = svt_aom_sobel_partition_structure_cached(&p->map, x, y, size);
+    const SobelSpatial   b     = svt_aom_sobel_partition_spatial(&p->map, x, y, size);
+
+    PostSqFeatures f = {
+        .size               = size,
+        .qstep              = qstep,
+        .global             = a.global,
+        .local              = a.local,
+        .peaks              = a.peaks,
+        .concentration      = a.concentration,
+        .energy_q8          = MIN(4096, 256 * (uint64_t)a.energy / (noise * noise)),
+        .quadrant_coherence = b.quadrant_coherence,
+        .energy_imbalance   = b.energy_imbalance,
+        .quiet_fraction     = b.quiet_fraction,
+        .axis               = b.axis,
+        .sq_rate_q8         = MIN(32767, (sq->total_rate + sq_part_rate) / (2 * (uint64_t)area)),
+        .nz_fraction_q8     = MIN(256, 256 * (uint64_t)sq->cnt_nz_coeff / area),
+        .local_global_gap   = (int)a.local - (int)a.global,
+        .sq_angular         = sq->block_mi.mode >= V_PRED && sq->block_mi.mode <= D67_PRED,
+    };
+    uint16_t       skip_mask = 0;
+    uint64_t       cost[SOBEL_SHAPES];
+    const unsigned hv_mask = (1u << PART_H) | (1u << PART_V);
+    const unsigned flags   = (p->recovered_index == index ? SOBEL_COST_RELAX_CONFIDENCE : 0) |
+        (shapes & ~hv_mask ? 0 : SOBEL_COST_HV_ONLY);
+    svt_aom_sobel_partition_costs(&p->map, x, y, size, qstep, flags, cost);
+    for (int shape = SOBEL_H2; shape < SOBEL_SPLIT; ++shape) {
+        const Part encoder_shape = sobel_encoder_shape[shape];
+        if (!(shapes & (1u << encoder_shape))) {
+            continue;
+        }
+        f.shape          = shape;
+        f.proxy_gain_q10 = 0;
+        if (cost[SOBEL_SQ] && cost[SOBEL_SQ] != UINT64_MAX && cost[shape] != UINT64_MAX) {
+            f.proxy_gain_q10 = CLIP3(
+                -1024, 1024, 1024 * ((int64_t)cost[SOBEL_SQ] - (int64_t)cost[shape]) / (int64_t)cost[SOBEL_SQ]);
+        }
+        const bool vertical = shape == SOBEL_V2 || shape == SOBEL_V4 || shape == SOBEL_VA || shape == SOBEL_VB;
+        f.shape_axis        = vertical ? b.axis : -b.axis;
+        const bool keep     = node->split_flag ? postsq_nsq(&f) : postsq_nsq_unsplit(&f);
+        if (!keep) {
+            skip_mask |= 1u << encoder_shape;
+        }
+    }
+    return skip_mask;
+}
+
 static bool get_skip_processing_nsq_block(PictureControlSet* pcs, ModeDecisionContext* ctx,
-                                          const PC_TREE* const pc_tree, const MdScan* const mds) {
+                                          const PC_TREE* const pc_tree, const MdScan* const mds,
+                                          uint16_t postsq_skip_mask) {
+    const SobelPartitionPlan* plan  = ctx->sobel_partition;
+    const ptrdiff_t           index = mds - ctx->mds;
+    if (plan && plan->ready && (plan->shapes[index] & (1u << ctx->shape))) {
+        return (postsq_skip_mask & (1u << ctx->shape)) != 0;
+    }
+
     int skip_processing_block = false;
     if (update_skip_nsq_based_on_split_rate(pcs, ctx, pc_tree, mds)) {
         return true;
@@ -11053,7 +11186,7 @@ bool svt_aom_pick_partition_pd0(SequenceControlSet* scs, PictureControlSet* pcs,
         const uint32_t blk_idx_mds = mds->mds_idx + ns_blk_offset_md[shape];
 
         ctx->blk_geom                 = get_blk_geom_mds(scs->blk_geom_mds, blk_idx_mds);
-        pc_tree->block_data[shape][0] = ctx->blk_ptr = &ctx->md_blk_arr_nsq[blk_idx_mds];
+        pc_tree->block_data[shape][0] = ctx->blk_ptr = get_md_block(ctx, blk_idx_mds);
 
         // LPD0 always uses one block (first block in the shape) so no NSQ offset to mi_row/col needed
         init_block_data(pcs, ctx, mi_row, mi_col, shape, blk_idx_mds);
@@ -11138,7 +11271,7 @@ void svt_aom_pick_partition_lpd1(SequenceControlSet* scs, PictureControlSet* pcs
 
         // Get the blk_geom and blk_ptr for the current block within the shape being tested
         ctx->blk_geom                 = get_blk_geom_mds(scs->blk_geom_mds, blk_idx_mds);
-        pc_tree->block_data[shape][0] = ctx->blk_ptr = &ctx->md_blk_arr_nsq[blk_idx_mds];
+        pc_tree->block_data[shape][0] = ctx->blk_ptr = get_md_block(ctx, blk_idx_mds);
 
         // LPD1 assumes a fixed partition structure, so partition neighbour arrays (blk_ptr->left_neighbor_partition and
         // blk_ptr->above_neighbor_partition) are not updated, and the neighbour arrays will not be accessed, since the
@@ -11396,6 +11529,7 @@ static bool test_depth(SequenceControlSet* scs, PictureControlSet* pcs, ModeDeci
     const uint32_t full_lambda        = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) || used_10bit_at_mds3
                ? ctx->full_sb_lambda_md[EB_10_BIT_MD]
                : ctx->full_sb_lambda_md[EB_8_BIT_MD];
+    uint16_t       postsq_skip_mask   = 0;
     // Loop over all shapes set to be tested at the current depth
     for (uint32_t shape_idx = 0; shape_idx < mds->tot_shapes; shape_idx++) {
         const Part shape           = mds->shapes[shape_idx];
@@ -11427,7 +11561,7 @@ static bool test_depth(SequenceControlSet* scs, PictureControlSet* pcs, ModeDeci
         for (uint32_t nsi = 0; nsi < shape_block_cnt; nsi++, blk_idx_mds++) {
             // Get the blk_geom and blk_ptr for the current block within the shape being tested
             ctx->blk_geom                   = get_blk_geom_mds(scs->blk_geom_mds, blk_idx_mds);
-            pc_tree->block_data[shape][nsi] = ctx->blk_ptr = &ctx->md_blk_arr_nsq[blk_idx_mds];
+            pc_tree->block_data[shape][nsi] = ctx->blk_ptr = get_md_block(ctx, blk_idx_mds);
 
             // Get the origin of the current block (within the NSQ shape). Don't want to overwrite
             // mi_row/col, which should remain the SQ origin since that will be reused for processing
@@ -11445,7 +11579,7 @@ static bool test_depth(SequenceControlSet* scs, PictureControlSet* pcs, ModeDeci
                 }
 
                 // call nsq-reduction func if NSQ is on
-                if (get_skip_processing_nsq_block(pcs, ctx, pc_tree, mds)) {
+                if (get_skip_processing_nsq_block(pcs, ctx, pc_tree, mds, postsq_skip_mask)) {
                     valid_part = false;
                     break;
                 }
@@ -11503,6 +11637,9 @@ static bool test_depth(SequenceControlSet* scs, PictureControlSet* pcs, ModeDeci
                 pc_tree->rdc.valid   = 1;
             }
         }
+        if (shape == PART_N && valid_part) {
+            postsq_skip_mask = get_postsq_skip_mask(pcs, ctx, mds, pc_tree, mi_row, mi_col, part_rate);
+        }
     }
 
     return pc_tree->rdc.valid;
@@ -11531,7 +11668,9 @@ bool svt_aom_pick_partition(SequenceControlSet* scs, PictureControlSet* pcs, Mod
     if (mds->tot_shapes) {
         test_depth(scs, pcs, ctx, mds, pc_tree, mi_row, mi_col);
 
-        if (ctx->skip_sub_depth_ctrls.enabled && ctx->blk_geom->sq_size <= ctx->skip_sub_depth_ctrls.max_size &&
+        if (!(ctx->sobel_partition && ctx->sobel_partition->ready &&
+              ctx->sobel_partition->preserve_split[mds - ctx->mds]) &&
+            ctx->skip_sub_depth_ctrls.enabled && ctx->blk_geom->sq_size <= ctx->skip_sub_depth_ctrls.max_size &&
             mds->split_flag && // could be further splitted
             pc_tree->tested_blk[PART_N][0] && // valid block
             eval_sub_depth_skip_cond1(ctx, pc_tree)) {

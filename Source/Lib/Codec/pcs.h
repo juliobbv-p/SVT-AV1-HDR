@@ -13,6 +13,7 @@
 #define EbPictureControlSet_h
 
 #include "EbSvtAv1Enc.h"
+#include "perceptual_cdef/source_cdef.h"
 #include "definitions.h"
 #include "sys_resource_manager.h"
 #include "pic_buffer_desc.h"
@@ -197,6 +198,9 @@ typedef struct PictureControlSet {
     uint64_t          skip_coded_area;
     uint64_t          hp_coded_area;
     uint64_t          avg_cnt_zeromv;
+    SourceCdefContext source_cdef;
+    bool              use_source_cdef;
+    bool              row_based_cdef_search;
     uint32_t          tot_seg_searched_cdef;
     EbHandle          cdef_search_mutex;
 
@@ -308,13 +312,12 @@ typedef struct PictureControlSet {
     MbModeInfo** mi_grid_base;
     MbModeInfo*  mip;
 
-    int32_t mi_stride;
-    // true if 4x4 blocks are disallowed for all frames, and NSQ is disabled (since granularity is
-    // needed for 8x8 NSQ blocks).  Used to compute the offset for mip.
-    uint8_t  disallow_4x4_all_frames;
-    uint8_t  disallow_8x8_all_frames;
+    int32_t  mi_stride;
+    uint8_t  mi_alloc_shift; // Default MI storage granularity for the preset
+    uint8_t  mi_shift; // Active granularity for this picture
     uint8_t  wm_level; // warped motion level
     uint8_t  cand_reduction_level;
+    bool     sobel_partition_enabled;
     uint8_t  nsq_geom_level;
     uint8_t  nsq_search_level;
     uint8_t  txt_level;
@@ -811,6 +814,7 @@ typedef struct PictureParentControlSet {
     int8_t    transition_present; // -1: not computed
     bool      end_of_sequence_flag;
     uint8_t   picture_qp;
+    uint8_t   base_q_idx_before_aq;
     uint32_t  tot_qindex;
     uint32_t  valid_qindex_area;
     uint8_t   avg_qp;
@@ -1294,6 +1298,7 @@ EbErrorType svt_aom_me_creator(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr
 EbErrorType svt_aom_me_sb_results_ctor(MeSbResults* obj_ptr, PictureControlSetInitData* init_data_ptr,
                                        MotionEstimationData* me_data, uint16_t sb_index, uint16_t all_sb);
 EbErrorType ppcs_update_param(PictureParentControlSet* ppcs);
+EbErrorType svt_aom_setup_mi_grid(PictureControlSet* pcs, uint32_t sb_size);
 EbErrorType pcs_update_param(PictureControlSet* pcs, int8_t enc_mode);
 EbErrorType me_update_param(MotionEstimationData* me_data, struct SequenceControlSet* scs);
 void        me_reset_carryover(MotionEstimationData* me_data);

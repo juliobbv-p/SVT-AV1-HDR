@@ -27,6 +27,7 @@ target_sources(
   PUBLIC cdef_block_neon.c
   PUBLIC cdef_filter_block_neon.c
   PUBLIC cdef_neon.c
+  PUBLIC perceptual_cdef_neon.c
   PUBLIC cdef_search_neon.c
   PUBLIC cfl_neon.c
   PUBLIC compound_convolve_neon.c
@@ -60,6 +61,7 @@ target_sources(
   PUBLIC highbd_warp_plane_neon.c
   PUBLIC highbd_wiener_convolve_neon.c
   PUBLIC inter_prediction_neon.c
+  PUBLIC intra_classifier_neon.c
   PUBLIC intra_prediction_neon.c
   PUBLIC itx.S
   PUBLIC lowbd_fwd_txfm2d_neon.c
@@ -75,6 +77,7 @@ target_sources(
   PUBLIC restoration_pick_neon.c
   PUBLIC sad_neon.c
   PUBLIC selfguided_neon.c
+  PUBLIC sobel_partition_neon.c
   PUBLIC sse_neon.c
   PUBLIC subtract_block_neon.c
   PUBLIC temporal_filtering_neon.c

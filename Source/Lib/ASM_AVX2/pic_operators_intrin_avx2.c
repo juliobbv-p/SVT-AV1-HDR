@@ -1769,7 +1769,7 @@ static INLINE uint64_t sum_squares_lanes(__m256i v) {
 
 static INLINE void coeff_distortion_rows(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
                                          uint32_t height, uint64_t* distortion, int has_recon, const QmVal* weights,
-                                         uint32_t weight_stride, int weighted) {
+                                         uint32_t weight_stride, int weighted, bool residual_only) {
     __m256i energy = _mm256_setzero_si256(), error = energy;
     if (stride == width && (!weighted || weight_stride == width) && height && (uint64_t)width * height <= UINT32_MAX) {
         width *= height;
@@ -1783,7 +1783,9 @@ static INLINE void coeff_distortion_rows(const int32_t* coeff, const int32_t* re
                                                                     : _mm_loadl_epi64((const __m128i*)(weights + x)));
             const __m256i c    = half ? _mm256_zextsi128_si256(_mm_loadu_si128((const __m128i*)(coeff + x)))
                                       : _mm256_loadu_si256((const __m256i*)(coeff + x));
-            energy             = _mm256_add_epi64(energy, coefficient_squares(_mm256_abs_epi32(c), w, weighted));
+            if (!residual_only || !has_recon) {
+                energy = _mm256_add_epi64(energy, coefficient_squares(_mm256_abs_epi32(c), w, weighted));
+            }
             if (has_recon) {
                 const __m256i r = half ? _mm256_zextsi128_si256(_mm_loadu_si128((const __m128i*)(recon + x)))
                                        : _mm256_loadu_si256((const __m256i*)(recon + x));
@@ -1799,19 +1801,23 @@ static INLINE void coeff_distortion_rows(const int32_t* coeff, const int32_t* re
             weights += weight_stride;
         }
     }
-    distortion[DIST_CALC_PREDICTION] = sum_squares_lanes(energy);
-    distortion[DIST_CALC_RESIDUAL]   = has_recon ? sum_squares_lanes(error) : distortion[DIST_CALC_PREDICTION];
+    const uint64_t pred              = sum_squares_lanes(energy);
+    distortion[DIST_CALC_PREDICTION] = residual_only ? 0 : pred;
+    distortion[DIST_CALC_RESIDUAL]   = has_recon ? sum_squares_lanes(error) : pred;
 }
 
 void svt_qm_full_distortion_avx2(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t width,
                                  uint32_t height, uint64_t* distortion, uint32_t eob, const QmVal* weights,
-                                 uint32_t weight_stride) {
+                                 uint32_t weight_stride, bool residual_only) {
     if (!weights || (width & 3)) {
-        svt_qm_full_distortion_c(coeff, recon, stride, width, height, distortion, eob, weights, weight_stride);
+        svt_qm_full_distortion_c(
+            coeff, recon, stride, width, height, distortion, eob, weights, weight_stride, residual_only);
     } else if (eob) {
-        coeff_distortion_rows(coeff, recon, stride, width, height, distortion, 1, weights, weight_stride, 1);
+        coeff_distortion_rows(
+            coeff, recon, stride, width, height, distortion, 1, weights, weight_stride, 1, residual_only);
     } else {
-        coeff_distortion_rows(coeff, NULL, stride, width, height, distortion, 0, weights, weight_stride, 1);
+        coeff_distortion_rows(
+            coeff, NULL, stride, width, height, distortion, 0, weights, weight_stride, 1, residual_only);
     }
 }
 
@@ -1821,7 +1827,7 @@ void svt_full_distortion_kernel32_bits_avx2(int32_t* coeff, int32_t* recon, uint
         svt_full_distortion_kernel32_bits_c(coeff, recon, stride, w, h, distortion);
         return;
     }
-    coeff_distortion_rows(coeff, recon, stride, w, h, distortion, 1, NULL, 0, 0);
+    coeff_distortion_rows(coeff, recon, stride, w, h, distortion, 1, NULL, 0, 0, false);
 }
 
 void svt_full_distortion_kernel_cbf_zero32_bits_avx2(int32_t* coeff, uint32_t stride,
@@ -1830,5 +1836,5 @@ void svt_full_distortion_kernel_cbf_zero32_bits_avx2(int32_t* coeff, uint32_t st
         svt_full_distortion_kernel_cbf_zero32_bits_c(coeff, stride, distortion, w, h);
         return;
     }
-    coeff_distortion_rows(coeff, NULL, stride, w, h, distortion, 0, NULL, 0, 0);
+    coeff_distortion_rows(coeff, NULL, stride, w, h, distortion, 0, NULL, 0, 0, false);
 }

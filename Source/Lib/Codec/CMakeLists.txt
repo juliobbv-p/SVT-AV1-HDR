@@ -161,6 +161,12 @@ set(all_files
         initial_rc_results.h
         inter_prediction.c
         inter_prediction.h
+        sobel_partition.c
+        sobel_partition.h
+        sobel_partition_common.h
+        postsq_partition_rules.h
+        intra_classifier.c
+        intra_classifier.h
         intra_prediction.c
         intra_prediction.h
         inv_transforms.c
@@ -208,6 +214,10 @@ set(all_files
         noise_generation.c
         noise_generation.h
         pic_analysis_process.c
+        perceptual_cdef/analysis.c
+        perceptual_cdef/source_cdef.c
+        perceptual_cdef/palette.c
+        perceptual_cdef/strength.c
         pic_analysis_process.h
         pic_analysis_results.c
         pic_analysis_results.h

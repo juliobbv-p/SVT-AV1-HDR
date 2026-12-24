@@ -354,8 +354,8 @@ static INLINE __m512i square_pairs(__m512i v, bool weighted) {
 }
 
 static AOM_FORCE_INLINE void coeff_distortion(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t w,
-                                              uint32_t h, uint64_t* result, const QmVal* qm, uint32_t qs, bool residual,
-                                              bool weighted) {
+                                              uint32_t h, uint64_t* result, const QmVal* qm, uint32_t qs,
+                                              bool has_recon, bool weighted, bool residual_only) {
     if (stride == w && (!weighted || qs == w)) {
         w *= h;
         h = 1;
@@ -365,16 +365,18 @@ static AOM_FORCE_INLINE void coeff_distortion(const int32_t* coeff, const int32_
     __m512i         energy = _mm512_setzero_si512(), error = _mm512_setzero_si512();
     for (uint32_t y = 0; y < h; ++y) {
         for (uint32_t x = 0; x < w; x += 16) {
-            const __mmask16 k   = x < w - tail ? 0xffff : last;
-            const __m512i   c   = _mm512_maskz_loadu_epi32(k, coeff + x);
-            const __m512i   wt  = weighted ? _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(k, qm + x))
-                                           : _mm512_setzero_si512();
-            __m512i         mag = _mm512_abs_epi32(c);
-            if (weighted) {
-                mag = _mm512_mullo_epi32(mag, wt);
+            const __mmask16 k  = x < w - tail ? 0xffff : last;
+            const __m512i   c  = _mm512_maskz_loadu_epi32(k, coeff + x);
+            const __m512i   wt = weighted ? _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(k, qm + x))
+                                          : _mm512_setzero_si512();
+            if (!residual_only || !has_recon) {
+                __m512i mag = _mm512_abs_epi32(c);
+                if (weighted) {
+                    mag = _mm512_mullo_epi32(mag, wt);
+                }
+                energy = _mm512_add_epi64(energy, square_pairs(mag, weighted));
             }
-            energy = _mm512_add_epi64(energy, square_pairs(mag, weighted));
-            if (residual) {
+            if (has_recon) {
                 const __m512i r = _mm512_maskz_loadu_epi32(k, recon + x);
                 __m512i       d = _mm512_sub_epi32(_mm512_max_epi32(c, r), _mm512_min_epi32(c, r));
                 if (weighted) {
@@ -384,39 +386,40 @@ static AOM_FORCE_INLINE void coeff_distortion(const int32_t* coeff, const int32_
             }
         }
         coeff += stride;
-        if (residual) {
+        if (has_recon) {
             recon += stride;
         }
         if (weighted) {
             qm += qs;
         }
     }
-    result[DIST_CALC_PREDICTION] = _mm512_reduce_add_epi64(energy);
-    result[DIST_CALC_RESIDUAL]   = residual ? (uint64_t)_mm512_reduce_add_epi64(error) : result[DIST_CALC_PREDICTION];
+    const uint64_t pred          = _mm512_reduce_add_epi64(energy);
+    result[DIST_CALC_PREDICTION] = residual_only ? 0 : pred;
+    result[DIST_CALC_RESIDUAL]   = has_recon ? (uint64_t)_mm512_reduce_add_epi64(error) : pred;
 }
 
 void svt_full_distortion_kernel32_bits_avx512(int32_t* coeff, int32_t* recon, uint32_t stride, uint32_t w, uint32_t h,
                                               uint64_t result[DIST_CALC_TOTAL]) {
-    coeff_distortion(coeff, recon, stride, w, h, result, NULL, 0, true, false);
+    coeff_distortion(coeff, recon, stride, w, h, result, NULL, 0, true, false, false);
 }
 
 void svt_full_distortion_kernel_cbf_zero32_bits_avx512(int32_t* coeff, uint32_t stride,
                                                        uint64_t result[DIST_CALC_TOTAL], uint32_t w, uint32_t h) {
-    coeff_distortion(coeff, NULL, stride, w, h, result, NULL, 0, false, false);
+    coeff_distortion(coeff, NULL, stride, w, h, result, NULL, 0, false, false, false);
 }
 
 void svt_qm_full_distortion_avx512(const int32_t* coeff, const int32_t* recon, uint32_t stride, uint32_t w, uint32_t h,
-                                   uint64_t* result, uint32_t eob, const QmVal* qm, uint32_t qs) {
+                                   uint64_t* result, uint32_t eob, const QmVal* qm, uint32_t qs, bool residual_only) {
     if (!qm) {
         if (eob) {
-            coeff_distortion(coeff, recon, stride, w, h, result, NULL, 0, true, false);
+            coeff_distortion(coeff, recon, stride, w, h, result, NULL, 0, true, false, residual_only);
         } else {
-            coeff_distortion(coeff, NULL, stride, w, h, result, NULL, 0, false, false);
+            coeff_distortion(coeff, NULL, stride, w, h, result, NULL, 0, false, false, residual_only);
         }
     } else if (eob) {
-        coeff_distortion(coeff, recon, stride, w, h, result, qm, qs, true, true);
+        coeff_distortion(coeff, recon, stride, w, h, result, qm, qs, true, true, residual_only);
     } else {
-        coeff_distortion(coeff, NULL, stride, w, h, result, qm, qs, false, true);
+        coeff_distortion(coeff, NULL, stride, w, h, result, qm, qs, false, true, residual_only);
     }
 }
 

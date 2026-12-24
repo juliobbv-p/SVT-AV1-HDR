@@ -25,6 +25,7 @@
 
 #include "resource_coordination_results.h"
 #include "pic_analysis_process.h"
+#include "perceptual_cdef/perceptual_cdef.h"
 #include "pic_analysis_results.h"
 #include "reference_object.h"
 #include "utility.h"
@@ -412,7 +413,8 @@ static void compute_b64_variance(SequenceControlSet* scs, PictureParentControlSe
         2;
 
     double* sb_var = pcs->variance[b64_idx];
-    if (scs->allintra || scs->static_config.aq_mode == 1 || scs->static_config.variance_octile) {
+    if (scs->allintra || scs->static_config.aq_mode == 1 || scs->static_config.variance_octile ||
+        svt_aom_use_source_cdef(&scs->static_config)) {
         // 8x8 variances
         for (int blk_8x8_idx = 0, me_pu_idx = ME_TIER_ZERO_PU_8x8_0; blk_8x8_idx < 64; blk_8x8_idx++, me_pu_idx++) {
             sb_var[me_pu_idx] = (double)(mean_of_8x8_squared_values_blocks[blk_8x8_idx] -

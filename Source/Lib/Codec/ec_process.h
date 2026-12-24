@@ -20,6 +20,8 @@
 #include "enc_inter_prediction.h"
 #include "coding_unit.h"
 #include "object.h"
+#include "pcs.h"
+#include "sequence_control_set.h"
 
 /**************************************
  * Enc Dec Context
@@ -51,6 +53,10 @@ typedef struct EntropyCodingContext {
      * pcs->mi_grid_base).
      */
     bool cdef_transmitted[4];
+    // Carry the AVIF tile writer until filter completion
+    bool     avif_row_coding;
+    bool     cdef_syntax_ready;
+    uint16_t coded_rows;
 
     /**
    * \name Default values for the two restoration filters for each plane.
@@ -71,6 +77,19 @@ typedef struct EntropyCodingContext {
     int16_t cached_level[MAX_TX_SQUARE];
     uint8_t cached_sign[MAX_TX_SQUARE];
 } EntropyCodingContext;
+
+// AVIF uses one child PCS and one entropy coding worker
+static INLINE bool svt_aom_use_avif_row_fifos(const SequenceControlSet* scs) {
+    return scs->static_config.avif && scs->lp > 1 && scs->enc_ctx->recode_loop == DISALLOW_RECODE &&
+        scs->static_config.resize_mode == RESIZE_NONE;
+}
+
+// Check frame eligibility only when the row FIFOs are available
+static INLINE bool svt_aom_avif_ec_can_overlap(const PictureParentControlSet* ppcs) {
+    return ppcs->av1_cm->tiles_info.tile_rows == 1 && ppcs->av1_cm->tiles_info.tile_cols == 1 &&
+        !ppcs->frame_superres_enabled && !ppcs->enable_restoration && !ppcs->frm_hdr.allow_intrabc &&
+        !ppcs->frm_hdr.coded_lossless;
+}
 
 /**************************************
  * Extern Function Declarations
