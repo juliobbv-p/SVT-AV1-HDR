@@ -8103,7 +8103,7 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
                                                                                 pcs->scs->static_config.tx_bias);
             const double effective_ac_bias = get_effective_ac_bias_mds0(
                 pcs->scs->static_config.ac_bias, pcs->slice_type == I_SLICE, pcs->temporal_layer_index);
-            if (effective_ac_bias && ctx->blk_geom->bwidth_uv >= 4 && ctx->blk_geom->bheight_uv >= 4) {
+            if (effective_ac_bias) {
                 chroma_fast_distortion += get_svt_psy_full_dist(input_pic->u_buffer,
                                                                 input_cb_origin_in_index,
                                                                 input_pic->u_stride,
