@@ -1248,7 +1248,7 @@ static void obmc_trans_face_off(ModeDecisionCandidateBuffer* cand_bf, PictureCon
                                                                      effective_ac_bias);
                 }
 
-                luma_fast_dist = cand_bf->luma_fast_dist << 4;
+                luma_fast_dist = cand_bf->luma_fast_dist << (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? 0 : 4);
 
                 // Fast Cost
                 cand_bf->fast_luma_rate = obmc_fast_luma_rate;
@@ -1414,7 +1414,7 @@ void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs
                                                              effective_ac_bias);
         }
 
-        luma_fast_dist = cand_bf->luma_fast_dist << 4;
+        luma_fast_dist = cand_bf->luma_fast_dist << (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? 0 : 4);
     } else if (ctx->mds0_use_hadamard_blk) {
         uint32_t satd           = hadamard_path(cand_bf, ctx, input_pic, loc);
         cand_bf->luma_fast_dist = satd;
