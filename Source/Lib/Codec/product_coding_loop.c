@@ -10741,6 +10741,46 @@ static EbErrorType md_rtime_alloc_palette_info(BlkStruct* md_blk_arr_nsq) {
     return EB_ErrorNone;
 }
 
+// Keep the same block and reconstructed edges across partition passes
+static INLINE BlkStruct* get_md_block(ModeDecisionContext* ctx, uint32_t mds_idx) {
+    assert(mds_idx < ctx->init_max_block_cnt);
+    uint16_t idx = ctx->md_blk_index[mds_idx];
+    if (idx != UINT16_MAX) {
+        return &ctx->md_blk_arr_nsq[idx];
+    }
+
+    assert(ctx->md_blk_count < ctx->init_max_block_cnt);
+    idx                        = ctx->md_blk_count++;
+    ctx->md_blk_index[mds_idx] = idx;
+    BlkStruct*       blk       = &ctx->md_blk_arr_nsq[idx];
+    const BlockGeom* geom      = ctx->blk_geom;
+    blk->av1xd                 = &ctx->md_av1xd[idx];
+    blk->segment_id            = 0;
+    if (ctx->coeff_tmp_pool.descs) {
+        const uint16_t tmp_idx = ctx->bypass_next[geom->bsize]++;
+        assert(tmp_idx < ctx->coeff_tmp_pool.count);
+        blk->coeff_tmp = &ctx->coeff_tmp_pool.descs[tmp_idx];
+        blk->recon_tmp = &ctx->recon_tmp_pool.descs[tmp_idx];
+    }
+
+    uint32_t offset = ctx->md_recon_offset;
+    for (int plane = 0; plane < MAX_PLANES; ++plane) {
+        const uint32_t width  = plane ? geom->bwidth_uv : geom->bwidth;
+        const uint32_t height = plane ? geom->bheight_uv : geom->bheight;
+        if (ctx->md_recon_edges) {
+            blk->neigh_top_recon[plane]  = ctx->md_recon_edges + offset;
+            blk->neigh_left_recon[plane] = ctx->md_recon_edges + offset + width;
+        }
+        if (ctx->md_recon_edges_16bit) {
+            blk->neigh_top_recon_16bit[plane]  = ctx->md_recon_edges_16bit + offset;
+            blk->neigh_left_recon_16bit[plane] = ctx->md_recon_edges_16bit + offset + width;
+        }
+        offset += width + height;
+    }
+    ctx->md_recon_offset = offset;
+    return blk;
+}
+
 /*
  * Initialize data needed for processing each block.  Update neighbour array if the block
  * is the first d1 block.  Called before process each block.
@@ -11064,7 +11104,7 @@ bool svt_aom_pick_partition_pd0(SequenceControlSet* scs, PictureControlSet* pcs,
         const uint32_t blk_idx_mds = mds->mds_idx + ns_blk_offset_md[shape];
 
         ctx->blk_geom                 = get_blk_geom_mds(scs->blk_geom_mds, blk_idx_mds);
-        pc_tree->block_data[shape][0] = ctx->blk_ptr = &ctx->md_blk_arr_nsq[blk_idx_mds];
+        pc_tree->block_data[shape][0] = ctx->blk_ptr = get_md_block(ctx, blk_idx_mds);
 
         // LPD0 always uses one block (first block in the shape) so no NSQ offset to mi_row/col needed
         init_block_data(pcs, ctx, mi_row, mi_col, shape, blk_idx_mds);
@@ -11149,7 +11189,7 @@ void svt_aom_pick_partition_lpd1(SequenceControlSet* scs, PictureControlSet* pcs
 
         // Get the blk_geom and blk_ptr for the current block within the shape being tested
         ctx->blk_geom                 = get_blk_geom_mds(scs->blk_geom_mds, blk_idx_mds);
-        pc_tree->block_data[shape][0] = ctx->blk_ptr = &ctx->md_blk_arr_nsq[blk_idx_mds];
+        pc_tree->block_data[shape][0] = ctx->blk_ptr = get_md_block(ctx, blk_idx_mds);
 
         // LPD1 assumes a fixed partition structure, so partition neighbour arrays (blk_ptr->left_neighbor_partition and
         // blk_ptr->above_neighbor_partition) are not updated, and the neighbour arrays will not be accessed, since the
@@ -11438,7 +11478,7 @@ static bool test_depth(SequenceControlSet* scs, PictureControlSet* pcs, ModeDeci
         for (uint32_t nsi = 0; nsi < shape_block_cnt; nsi++, blk_idx_mds++) {
             // Get the blk_geom and blk_ptr for the current block within the shape being tested
             ctx->blk_geom                   = get_blk_geom_mds(scs->blk_geom_mds, blk_idx_mds);
-            pc_tree->block_data[shape][nsi] = ctx->blk_ptr = &ctx->md_blk_arr_nsq[blk_idx_mds];
+            pc_tree->block_data[shape][nsi] = ctx->blk_ptr = get_md_block(ctx, blk_idx_mds);
 
             // Get the origin of the current block (within the NSQ shape). Don't want to overwrite
             // mi_row/col, which should remain the SQ origin since that will be reused for processing
