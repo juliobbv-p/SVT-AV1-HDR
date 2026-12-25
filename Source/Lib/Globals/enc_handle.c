@@ -4059,6 +4059,7 @@ void set_qp_based_th_scaling_ctrls_all_intra(SequenceControlSet* scs) {
 static void set_param_based_on_input(SequenceControlSet* scs) {
     const bool allintra = scs->allintra;
     const bool rtc_tune = scs->static_config.rtc;
+    const bool vbr      = scs->static_config.rate_control_mode == SVT_AV1_RC_MODE_VBR;
     set_multi_pass_params(scs);
 
     // superres_mode and resize_mode may be updated,
@@ -4488,7 +4489,8 @@ static void set_param_based_on_input(SequenceControlSet* scs) {
 
     scs->stats_based_sb_lambda_modulation = (scs->static_config.enc_mode <= (rtc_tune ? ENC_M10 : ENC_M11)) ? 1 : 0;
 
-    scs->fast_aa_aware_screen_detection_mode = (scs->static_config.enc_mode >= ENC_M3) ? 1 : 0;
+    const EncMode preset  = scs->static_config.enc_mode;
+    scs->sc_aa_block_step = vbr && scs->passes == 2 ? 2 : preset < ENC_M3 ? 1 : preset < ENC_M6 ? 2 : 4;
 }
 
 #if CONFIG_ENABLE_FAST_DECODE_3
@@ -4825,43 +4827,32 @@ static void copy_api_from_app(SequenceControlSet* scs, EbSvtAv1EncConfiguration*
     scs->is_16bit_pipeline = ((config_struct->encoder_bit_depth) > EB_EIGHT_BIT) ? true : false;
     scs->subsampling_x     = (scs->chroma_format_idc == EB_YUV444 ? 0 : 1);
     scs->subsampling_y     = (scs->chroma_format_idc >= EB_YUV422 ? 0 : 1);
-    // Force screen-content detection OFF when allintra
-    const bool allintra = scs->allintra;
-    const bool rtc      = SVT_RTC_TUNE(scs);
-    if (allintra) {
-        if (config_struct->screen_content_mode <= 1) {
-            scs->static_config.screen_content_mode = config_struct->screen_content_mode;
-        } else if (scs->static_config.enc_mode <= ENC_M7) {
-            scs->static_config.screen_content_mode = 3;
-        } else {
-            scs->static_config.screen_content_mode = 0;
+
+    const uint32_t scm = config_struct->screen_content_mode;
+    if (scs->allintra && scs->static_config.enc_mode > ENC_M7) {
+        scs->static_config.screen_content_mode = scm <= 1 ? scm : 0;
+        if (scm > 1) {
             SVT_WARN(
-                "Screen-content detection and tools are disabled for all-intra coding at M8 and above; forcing NSC "
-                "path\n");
+                "Screen-content detection and tools are disabled for all-intra coding at M8 and above; "
+                "forcing NSC path\n");
         }
-    } else if (rtc) {
-        if (config_struct->screen_content_mode <= 1 && scs->static_config.enc_mode <= ENC_M8) {
-            scs->static_config.screen_content_mode = config_struct->screen_content_mode;
-        } else if (scs->static_config.enc_mode <= ENC_M8) {
-            scs->static_config.screen_content_mode = 3;
-        } else {
-            scs->static_config.screen_content_mode = 0;
-            SVT_WARN(
-                "Screen-content detection and tools are disabled for RTC mode coding at M9 and above; forcing NSC "
-                "path\n");
+    } else if (scs->static_config.tune == TUNE_IQ) {
+        scs->static_config.screen_content_mode = 3;
+        if (scm <= 1) {
+            SVT_WARN("Tune IQ overrides SCM with anti-aliasing-aware screen-content detection\n");
         }
+    } else if (scs->static_config.enc_mode > ENC_M8) {
+        scs->static_config.screen_content_mode = 0;
+        SVT_WARN(
+            "Screen-content detection and tools are disabled for %s mode coding at M9 and above; "
+            "forcing NSC path\n",
+            SVT_RTC_TUNE(scs)                                    ? "RTC"
+                : scs->static_config.pred_structure == LOW_DELAY ? "LD"
+                                                                 : "RA");
     } else {
-        if (config_struct->screen_content_mode <= 1 && scs->static_config.enc_mode <= ENC_M8) {
-            scs->static_config.screen_content_mode = config_struct->screen_content_mode;
-        } else if (scs->static_config.enc_mode <= ENC_M8) {
-            scs->static_config.screen_content_mode = 3;
-        } else {
-            scs->static_config.screen_content_mode = 0;
-            SVT_WARN(
-                "Screen-content detection and tools are disabled for RA mode coding at M9 and above; forcing NSC "
-                "path\n");
-        }
+        scs->static_config.screen_content_mode = scm <= 1 ? scm : 3;
     }
+
     // Annex A parameters
     scs->static_config.profile = config_struct->profile;
     // The default Main Profile cannot signal full-resolution chroma. Resolve
@@ -5113,9 +5104,7 @@ static void copy_api_from_app(SequenceControlSet* scs, EbSvtAv1EncConfiguration*
 
     // Override settings for Still IQ tune
     if (scs->static_config.tune == TUNE_IQ) {
-        SVT_WARN(
-            "Tune IQ overrides: sharpness, Var. Boost strength/curve, enable-qm and min/max level, max TX size and "
-            "SCM\n");
+        SVT_WARN("Tune IQ overrides: sharpness, Var. Boost strength/curve, enable-qm and min/max level, max TX size\n");
         scs->static_config.enable_qm               = 1;
         scs->static_config.min_qm_level            = 4;
         scs->static_config.max_qm_level            = 10;
@@ -5126,7 +5115,6 @@ static void copy_api_from_app(SequenceControlSet* scs, EbSvtAv1EncConfiguration*
         scs->static_config.variance_boost_strength = 3;
         scs->static_config.variance_boost_curve    = 2;
         scs->static_config.max_tx_size             = scs->static_config.qp <= 45 ? 32 : 64;
-        scs->static_config.screen_content_mode     = 3;
     } else if (scs->static_config.tune == TUNE_MS_SSIM) {
         SVT_WARN("Tune MS_SSIM overrides: sharpness, Var. Boost strength/curve, enable-qm and min/max level\n");
         scs->static_config.enable_qm               = 1;
