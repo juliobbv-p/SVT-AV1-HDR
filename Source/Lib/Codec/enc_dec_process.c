@@ -171,15 +171,6 @@ EbErrorType svt_aom_enc_dec_context_ctor(EbThreadContext* thread_ctx, const EbEn
 }
 
 /**************************************************
- * Reset Segmentation Map
- *************************************************/
-static void reset_segmentation_map(SegmentationNeighborMap* segmentation_map) {
-    if (segmentation_map->data != NULL) {
-        EB_MEMSET(segmentation_map->data, ~0, segmentation_map->map_size);
-    }
-}
-
-/**************************************************
  * Reset Mode Decision Neighbor Arrays
  *************************************************/
 static void reset_encode_pass_neighbor_arrays(PictureControlSet* pcs, uint16_t tile_idx) {
@@ -231,10 +222,6 @@ static void reset_enc_dec(EncDecContext* ed_ctx, PictureControlSet* pcs, Sequenc
                           pcs->ppcs->frm_hdr.quantization_params.base_q_idx,
                           true);
     if (segment_index == 0) {
-        if (ed_ctx->tile_group_index == 0) {
-            reset_segmentation_map(pcs->segmentation_neighbor_map);
-        }
-
         for (uint16_t r = pcs->ppcs->tile_group_info[tile_group_idx].tile_group_tile_start_y;
              r < pcs->ppcs->tile_group_info[tile_group_idx].tile_group_tile_end_y;
              r++) {
@@ -3068,8 +3055,8 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
     const bool               search_cdef   = can_overlap && scs->seq_header.cdef_level && ppcs->cdef_level &&
         svt_aom_cdef_requires_search(&ppcs->cdef_search_ctrls);
     const bool stream_ec   = can_overlap && !search_cdef;
-    const bool stream_cdef = search_cdef && ed_ctx->row_cdef_fifo_ptr && scs->sb_size == 64 &&
-        !SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline) &&
+    const bool stream_cdef = search_cdef && ppcs->tile_group_cols == 1 && ppcs->tile_group_rows == 1 &&
+        scs->sb_size == 64 && !SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline) &&
         (!ppcs->dlf_ctrls.enabled || ppcs->dlf_ctrls.sb_based_dlf);
     md_ctx->encoder_bit_depth  = (uint8_t)scs->static_config.encoder_bit_depth;
     md_ctx->corrupted_mv_check = (pcs->ppcs->aligned_width >= (1 << (MV_IN_USE_BITS - 3))) ||
@@ -3529,17 +3516,16 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         row->segment_index = y_sb_index - 1;
                         svt_post_full_object(row_wrapper);
                     }
-                    if (stream_ec && x_sb_index + 1 == tile_group_width_in_sb) {
-                        /* Publishing precedes dependency release: subsequent row
-                         * notifications cannot overtake this completed row. */
-                        EbObjectWrapper* row_wrapper;
-                        svt_get_empty_object(ed_ctx->row_entropy_fifo_ptr, &row_wrapper);
-                        RestResults* row       = row_wrapper->object_ptr;
-                        row->pcs_wrapper       = enc_dec_tasks->pcs_wrapper;
-                        row->tile_index        = 0;
-                        row->row_end           = y_sb_index + 1;
-                        row->cdef_syntax_ready = pcs->use_source_cdef;
-                        svt_post_full_object(row_wrapper);
+                    const TileInfo* tile = &sb_ptr->tile_info;
+                    if (stream_ec && ((sb_origin_x + sb_size) >> MI_SIZE_LOG2) >= (uint32_t)tile->mi_col_end) {
+                        // Publish before releasing dependencies to preserve row order within the tile
+                        const uint16_t row_end = y_sb_index + tile_group_y_sb_start + 1 -
+                            (tile->mi_row_start >> scs->seq_header.sb_size_log2);
+                        svt_aom_post_ec_result(ed_ctx->row_entropy_fifo_ptr,
+                                               enc_dec_tasks->pcs_wrapper,
+                                               tile->tile_rs_index,
+                                               row_end,
+                                               pcs->use_source_cdef);
                     }
                     ed_ctx->coded_sb_count++;
                 }

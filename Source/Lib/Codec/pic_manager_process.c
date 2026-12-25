@@ -257,15 +257,13 @@ void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
                                           enc_dec_seg_row_cnt,
                                           tg_info_ptr->tile_group_width_in_sb,
                                           tg_info_ptr->tile_group_height_in_sb);
-            // Enable tile parallelism in Entropy Coding stage
-            for (uint16_t s = top_left_tile_row_idx; s < bottom_right_tile_row_idx; s++) {
-                for (uint16_t d = top_left_tile_col_idx; d < bottom_right_tile_col_idx; d++) {
-                    uint16_t tileIdx                                            = s * tile_cols + d;
-                    ppcs->child_pcs->ec_info[tileIdx]->entropy_coding_tile_done = false;
-                }
-            }
-            ppcs->child_pcs->entropy_coding_pic_reset_flag = true;
         }
+    }
+
+    ppcs->child_pcs->entropy_tiles_remaining = 0;
+    for (int i = 0; i < tile_rows * tile_cols; ++i) {
+        EntropyTileInfo* tile = ppcs->child_pcs->ec_info[i];
+        tile->coded_rows      = 0;
     }
 }
 
