@@ -89,15 +89,12 @@ EbErrorType svt_aom_dlf_kernel_iter(void* context) {
     }
     // Initialize dev to negative value to indicate it was not computed.
     // SB-based DLF does not compute the distortion
-    pcs->zero_filt_sse             = -1;
-    pcs->best_filt_sse             = -1;
-    pcs->dlf_dist_dev              = -1;
-    FrameHeader*   frm_hdr         = &pcs->ppcs->frm_hdr;
-    bool           dlf_enable_flag = (bool)pcs->ppcs->dlf_ctrls.enabled;
-    const uint16_t tg_count        = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows;
-    // Move sb level lf to here if tile_parallel
-    if ((dlf_enable_flag && !pcs->ppcs->dlf_ctrls.sb_based_dlf) ||
-        (dlf_enable_flag && pcs->ppcs->dlf_ctrls.sb_based_dlf && tg_count > 1)) {
+    pcs->zero_filt_sse           = -1;
+    pcs->best_filt_sse           = -1;
+    pcs->dlf_dist_dev            = -1;
+    FrameHeader* frm_hdr         = &ppcs->frm_hdr;
+    const bool   lf_recon_needed = ppcs->dlf_ctrls.enabled && svt_av1_lf_recon_needed(pcs);
+    if (ppcs->dlf_ctrls.enabled && !svt_aom_use_sb_dlf(ppcs, lf_recon_needed)) {
         EbPictureBufferDesc* recon_buffer;
         svt_aom_get_recon_pic(pcs, &recon_buffer, is_16bit);
         svt_av1_loop_filter_init(pcs);
@@ -124,7 +121,7 @@ EbErrorType svt_aom_dlf_kernel_iter(void* context) {
         const bool need_filt_sse = pcs->best_filt_sse == -1 &&
             (frm_hdr->loop_filter_params.filter_level[0] || frm_hdr->loop_filter_params.filter_level[1]);
         // The levels are final; only filter the recon if something uses it
-        if (svt_av1_lf_recon_needed(pcs) || need_filt_sse) {
+        if (lf_recon_needed || need_filt_sse) {
             svt_av1_loop_filter_frame(recon_buffer, pcs, 0, 3);
         }
         if (need_filt_sse) {

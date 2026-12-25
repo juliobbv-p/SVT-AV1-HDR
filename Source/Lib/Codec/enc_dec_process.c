@@ -3058,6 +3058,8 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
     const bool stream_cdef = search_cdef && ppcs->tile_group_cols == 1 && ppcs->tile_group_rows == 1 &&
         scs->sb_size == 64 && !SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline) &&
         (!ppcs->dlf_ctrls.enabled || ppcs->dlf_ctrls.sb_based_dlf);
+    const bool lf_recon_needed = ppcs->dlf_ctrls.enabled && svt_av1_lf_recon_needed(pcs);
+    const bool use_sb_dlf      = ppcs->dlf_ctrls.enabled && svt_aom_use_sb_dlf(ppcs, lf_recon_needed);
     md_ctx->encoder_bit_depth  = (uint8_t)scs->static_config.encoder_bit_depth;
     md_ctx->corrupted_mv_check = (pcs->ppcs->aligned_width >= (1 << (MV_IN_USE_BITS - 3))) ||
         (pcs->ppcs->aligned_height >= (1 << (MV_IN_USE_BITS - 3)));
@@ -3413,9 +3415,6 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         ed_ctx->input_samples    = pcs->ppcs->enhanced_pic;
                         prepare_input_picture(scs, pcs, ed_ctx, pcs->ppcs->enhanced_pic, sb_origin_x, sb_origin_y);
                     }
-                    if (sb_index == 0) {
-                        pcs->ppcs->pcs_total_rate = 0;
-                    }
                     ed_ctx->coded_area_sb_update    = 0;
                     ed_ctx->coded_area_sb_uv_update = 0;
                     if (!scs->allintra) {
@@ -3473,38 +3472,22 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                                 pcs->cdef_input_source[plane] = ppcs->enhanced_pic->buffer[plane];
                             }
                         }
-                    }
-
-                    // When DLF filters are derived without a frame-level search, we can apply the filters here
-                    // to take advantage of the MD multi-threading.
-                    // TODO: Add segments to DLF so this can be moved to that process (where is belongs) without
-                    // losing the multi-threaded performance.
-                    const uint16_t tg_count   = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows;
-                    const bool     enable_dlf = pcs->ppcs->dlf_ctrls.enabled && pcs->ppcs->dlf_ctrls.sb_based_dlf;
-                    if (enable_dlf && tg_count == 1) {
-                        //Generate the loop filter parameters
-                        if (sb_index == 0) {
+                        if (use_sb_dlf) {
                             svt_av1_loop_filter_init(pcs);
-                            svt_av1_pick_filter_level((EbPictureBufferDesc*)pcs->ppcs->enhanced_pic, pcs);
+                            svt_av1_pick_filter_level(ppcs->enhanced_pic, pcs);
                             EB_DELETE(pcs->temp_lf_recon_pic);
                             EB_DELETE(pcs->temp_lf_recon_pic_16bit);
-                            svt_av1_loop_filter_frame_init(&pcs->ppcs->frm_hdr, &pcs->ppcs->lf_info, 0, 3);
+                            svt_av1_loop_filter_frame_init(&ppcs->frm_hdr, &ppcs->lf_info, 0, 3);
                         }
+                    }
 
-                        // Apply the loop filter
-                        //Jing: Don't work for tile_parallel since the SB of bottom tile comes early than the bottom SB of top tile
-
-                        if (svt_av1_lf_recon_needed(pcs)) {
-                            if (pcs->ppcs->frm_hdr.loop_filter_params.filter_level[0] ||
-                                pcs->ppcs->frm_hdr.loop_filter_params.filter_level[1]) {
-                                EbPictureBufferDesc* recon_buffer;
-                                svt_aom_get_recon_pic(pcs, &recon_buffer, ed_ctx->is_16bit);
-                                uint32_t sb_width = MIN(scs->sb_size, pcs->ppcs->aligned_width - sb_origin_x);
-                                uint8_t  last_col = ((sb_origin_x + sb_width) == pcs->ppcs->aligned_width) ? 1 : 0;
-                                svt_aom_loop_filter_sb(
-                                    recon_buffer, pcs, sb_origin_y >> 2, sb_origin_x >> 2, 0, 3, last_col);
-                            }
-                        }
+                    if (use_sb_dlf && lf_recon_needed &&
+                        (ppcs->frm_hdr.loop_filter_params.filter_level[0] ||
+                         ppcs->frm_hdr.loop_filter_params.filter_level[1])) {
+                        EbPictureBufferDesc* recon_buffer;
+                        svt_aom_get_recon_pic(pcs, &recon_buffer, ed_ctx->is_16bit);
+                        const bool last_col = sb_origin_x + sb_size >= ppcs->aligned_width;
+                        svt_aom_loop_filter_sb(recon_buffer, pcs, sb_origin_y >> 2, sb_origin_x >> 2, 0, 3, last_col);
                     }
 
                     // The completed row fixes the bottom border of the preceding CDEF segment
