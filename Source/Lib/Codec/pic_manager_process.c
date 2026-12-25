@@ -263,7 +263,8 @@ void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
     ppcs->child_pcs->entropy_tiles_remaining = 0;
     for (int i = 0; i < tile_rows * tile_cols; ++i) {
         EntropyTileInfo* tile = ppcs->child_pcs->ec_info[i];
-        tile->coded_rows      = 0;
+        tile->coded_rows = tile->ready_rows = 0;
+        tile->filters_done                  = false;
     }
 }
 

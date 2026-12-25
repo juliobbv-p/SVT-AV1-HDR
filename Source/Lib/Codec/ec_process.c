@@ -198,8 +198,8 @@ EbErrorType svt_aom_entropy_coding_kernel_iter(void* context) {
         reset_entropy_coding_picture(pcs);
     }
     const uint16_t first_row     = tile->coded_rows;
-    const uint16_t end_row       = rest_results->row_end ? rest_results->row_end : tile_height;
-    context_ptr->avif_row_coding = rest_results->row_end != 0;
+    uint16_t       end_row       = tile->ready_rows ? tile->ready_rows : tile_height;
+    context_ptr->avif_row_coding = tile->ready_rows != 0;
     svt_release_mutex(pcs->entropy_coding_pic_mutex);
 
     if (!svt_aom_is_pic_skipped(pcs->ppcs)) {
@@ -236,12 +236,20 @@ EbErrorType svt_aom_entropy_coding_kernel_iter(void* context) {
                                        sb_origin_y >> MI_SIZE_LOG2,
                                        sb_origin_x >> MI_SIZE_LOG2);
             }
+            if (context_ptr->avif_row_coding && y_sb_index + 1 == end_row) {
+                // Drain rows published during coding before handing the tile back
+                svt_block_on_mutex(pcs->entropy_coding_pic_mutex);
+                tile->coded_rows = end_row;
+                end_row          = tile->ready_rows;
+                if (tile->coded_rows == end_row && !tile->filters_done) {
+                    flush_qindex_stats(context_ptr, pcs->ppcs);
+                    svt_release_mutex(pcs->entropy_coding_pic_mutex);
+                    svt_release_object(rest_results_wrapper);
+                    return EB_ErrorNone;
+                }
+                svt_release_mutex(pcs->entropy_coding_pic_mutex);
+            }
         }
-    }
-    if (rest_results->row_end) {
-        tile->coded_rows = end_row;
-        svt_release_object(rest_results_wrapper);
-        return EB_ErrorNone;
     }
     // Finish the tile only after filtering completes, even if all rows were already coded
     svt_aom_encode_slice_finish(tile->ec);

@@ -36,7 +36,10 @@ typedef struct EntropyCoder {
 typedef struct EntropyTileInfo {
     EbDctor       dctor;
     EntropyCoder* ec;
-    uint16_t      coded_rows;
+    // A tile has one queued or active writer while coded_rows < ready_rows
+    uint16_t coded_rows;
+    uint16_t ready_rows;
+    bool     filters_done;
 } EntropyTileInfo;
 
 EbErrorType svt_aom_entropy_tile_info_ctor(EntropyTileInfo* entropy_tile_info_ptr, uint32_t buf_size);
