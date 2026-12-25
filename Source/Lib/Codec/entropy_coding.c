@@ -1212,7 +1212,6 @@ EbErrorType svt_aom_entropy_tile_info_ctor(EntropyTileInfo* eti, uint32_t buf_si
     EbErrorType return_error = EB_ErrorNone;
     eti->dctor               = entropy_tile_info_dctor;
     EB_NEW(eti->ec, svt_aom_entropy_coder_ctor, buf_size);
-    eti->entropy_coding_tile_done = false;
     return return_error;
 }
 

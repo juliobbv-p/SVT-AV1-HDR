@@ -15,6 +15,7 @@
 #include "enc_handle.h"
 #include "rest_process.h"
 #include "enc_dec_results.h"
+#include "ec_process.h"
 #include "svt_threads.h"
 #include "pic_demux_results.h"
 #include "reference_object.h"
@@ -474,23 +475,7 @@ EbErrorType svt_aom_rest_kernel_iter(void* context) {
             }
         }
 
-        int tile_cols = ppcs->av1_cm->tiles_info.tile_cols;
-        int tile_rows = ppcs->av1_cm->tiles_info.tile_rows;
-
-        for (int tile_row_idx = 0; tile_row_idx < tile_rows; tile_row_idx++) {
-            for (int tile_col_idx = 0; tile_col_idx < tile_cols; tile_col_idx++) {
-                const int        tile_idx = tile_row_idx * tile_cols + tile_col_idx;
-                EbObjectWrapper* rest_results_wrapper;
-                svt_get_empty_object(context_ptr->rest_output_fifo_ptr, &rest_results_wrapper);
-                RestResults* rest_results       = (RestResults*)rest_results_wrapper->object_ptr;
-                rest_results->pcs_wrapper       = cdef_results->pcs_wrapper;
-                rest_results->tile_index        = tile_idx;
-                rest_results->row_end           = 0;
-                rest_results->cdef_syntax_ready = false;
-                // Post Rest Results
-                svt_post_full_object(rest_results_wrapper);
-            }
-        }
+        svt_aom_post_ec_tiles(context_ptr->rest_output_fifo_ptr, cdef_results->pcs_wrapper, false);
     }
     svt_release_mutex(pcs->rest_search_mutex);
 

@@ -850,14 +850,7 @@ EbErrorType svt_aom_cdef_kernel_iter(void* context) {
         if (search_cdef && context_ptr->syntax_entropy_fifo_ptr && svt_aom_avif_ec_can_overlap(ppcs)) {
             /* Finalized syntax can be coded while CDEF is applied. The
              * ordinary REST completion still owns output and lifetimes. */
-            EbObjectWrapper* syntax_wrapper;
-            svt_get_empty_object(context_ptr->syntax_entropy_fifo_ptr, &syntax_wrapper);
-            RestResults* syntax       = syntax_wrapper->object_ptr;
-            syntax->pcs_wrapper       = dlf_results->pcs_wrapper;
-            syntax->tile_index        = 0;
-            syntax->row_end           = (ppcs->aligned_height + scs->sb_size - 1) / scs->sb_size;
-            syntax->cdef_syntax_ready = true;
-            svt_post_full_object(syntax_wrapper);
+            svt_aom_post_ec_tiles(context_ptr->syntax_entropy_fifo_ptr, dlf_results->pcs_wrapper, true);
         }
 
         if (ppcs->nb_cdef_strengths == 1 && frm_hdr->cdef_params.cdef_y_strength[0] == 0 &&
