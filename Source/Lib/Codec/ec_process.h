@@ -18,6 +18,7 @@
 #include "sys_resource_manager.h"
 #include "pic_buffer_desc.h"
 #include "enc_inter_prediction.h"
+#include "enc_dec_results.h"
 #include "coding_unit.h"
 #include "object.h"
 #include "pcs.h"
@@ -31,8 +32,6 @@ typedef struct EntropyCodingContext {
     EbFifo* enc_dec_input_fifo_ptr;
     EbFifo* entropy_coding_output_fifo_ptr; // to packetization
 
-    // MCP Context
-    bool        is_16bit; //enable 10 bit encode in CL
     int32_t     coded_area_sb;
     int32_t     coded_area_sb_uv;
     TOKENEXTRA* tok;
@@ -53,10 +52,8 @@ typedef struct EntropyCodingContext {
      * pcs->mi_grid_base).
      */
     bool cdef_transmitted[4];
-    // Carry the AVIF tile writer until filter completion
-    bool     avif_row_coding;
-    bool     cdef_syntax_ready;
-    uint16_t coded_rows;
+    bool avif_row_coding;
+    bool cdef_syntax_ready;
 
     /**
    * \name Default values for the two restoration filters for each plane.
@@ -78,17 +75,43 @@ typedef struct EntropyCodingContext {
     uint8_t cached_sign[MAX_TX_SQUARE];
 } EntropyCodingContext;
 
-// AVIF uses one child PCS and one entropy coding worker
 static INLINE bool svt_aom_use_avif_row_fifos(const SequenceControlSet* scs) {
     return scs->static_config.avif && scs->lp > 1 && scs->enc_ctx->recode_loop == DISALLOW_RECODE &&
         scs->static_config.resize_mode == RESIZE_NONE;
 }
 
-// Check frame eligibility only when the row FIFOs are available
 static INLINE bool svt_aom_avif_ec_can_overlap(const PictureParentControlSet* ppcs) {
-    return ppcs->av1_cm->tiles_info.tile_rows == 1 && ppcs->av1_cm->tiles_info.tile_cols == 1 &&
-        !ppcs->frame_superres_enabled && !ppcs->enable_restoration && !ppcs->frm_hdr.allow_intrabc &&
+    return !ppcs->frame_superres_enabled && !ppcs->enable_restoration && !ppcs->frm_hdr.allow_intrabc &&
         !ppcs->frm_hdr.coded_lossless;
+}
+
+static INLINE void svt_aom_post_ec_result(EbFifo* fifo, EbObjectWrapper* pcs_wrapper, uint16_t tile_index,
+                                          uint16_t row_end, bool cdef_syntax_ready) {
+    PictureControlSet* pcs = pcs_wrapper->object_ptr;
+    if (svt_aom_use_avif_row_fifos(pcs->scs)) {
+        EntropyTileInfo* tile = pcs->ec_info[tile_index];
+        svt_block_on_mutex(pcs->entropy_coding_pic_mutex);
+        const bool busy = tile->coded_rows < tile->ready_rows;
+        if (row_end) {
+            assert(row_end > tile->ready_rows);
+            tile->ready_rows = row_end;
+        } else {
+            tile->filters_done = true;
+        }
+        svt_release_mutex(pcs->entropy_coding_pic_mutex);
+        // The current writer picks up additional rows and filter completion
+        if (busy) {
+            return;
+        }
+    }
+
+    EbObjectWrapper* wrapper;
+    svt_get_empty_object(fifo, &wrapper);
+    RestResults* result       = wrapper->object_ptr;
+    result->pcs_wrapper       = pcs_wrapper;
+    result->tile_index        = tile_index;
+    result->cdef_syntax_ready = cdef_syntax_ready;
+    svt_post_full_object(wrapper);
 }
 
 /**************************************
@@ -96,6 +119,8 @@ static INLINE bool svt_aom_avif_ec_can_overlap(const PictureParentControlSet* pp
  **************************************/
 EbErrorType svt_aom_entropy_coding_context_ctor(EbThreadContext* thread_ctx, const EbEncHandle* enc_handle_ptr,
                                                 int index);
+
+void svt_aom_post_ec_tiles(EbFifo* fifo, EbObjectWrapper* pcs_wrapper, bool cdef_syntax_ready);
 
 THREAD_FUNC_RETURN svt_aom_entropy_coding_kernel(void* input_ptr);
 

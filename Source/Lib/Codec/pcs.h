@@ -191,7 +191,7 @@ typedef struct PictureControlSet {
     // Entropy Process Rows
     EntropyTileInfo** ec_info;
     EbHandle          entropy_coding_pic_mutex;
-    bool              entropy_coding_pic_reset_flag;
+    uint16_t          entropy_tiles_remaining;
     uint8_t           tile_size_bytes_minus_1;
     EbHandle          intra_mutex;
     uint32_t          intra_coded_area;

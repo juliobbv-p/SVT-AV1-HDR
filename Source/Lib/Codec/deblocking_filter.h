@@ -46,6 +46,12 @@ void svt_aom_loop_filter_sb(EbPictureBufferDesc* frame_buffer, //reconpicture,
 
 bool svt_av1_lf_recon_needed(const PictureControlSet* pcs);
 
+// Independent tile groups can derive filter levels in MD only when no filtered recon is needed
+static INLINE bool svt_aom_use_sb_dlf(const PictureParentControlSet* ppcs, bool lf_recon_needed) {
+    return ppcs->dlf_ctrls.sb_based_dlf &&
+        (ppcs->tile_group_cols * ppcs->tile_group_rows == 1 || (ppcs->scs->static_config.avif && !lf_recon_needed));
+}
+
 void svt_av1_loop_filter_frame(
         EbPictureBufferDesc *frame_buffer,//reconpicture,
         //Yv12BufferConfig *frame_buffer,
