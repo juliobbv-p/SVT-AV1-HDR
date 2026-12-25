@@ -3963,11 +3963,6 @@ static void write_cdef(SequenceControlSet* scs, PictureControlSet* pcs, EntropyC
     FrameHeader* frm_hdr = &pcs->ppcs->frm_hdr;
 
     if (frm_hdr->coded_lossless || frm_hdr->allow_intrabc) {
-        // Initialize to indicate no CDEF for safety.
-        frm_hdr->cdef_params.cdef_bits           = 0;
-        frm_hdr->cdef_params.cdef_y_strength[0]  = 0;
-        pcs->ppcs->nb_cdef_strengths             = 1;
-        frm_hdr->cdef_params.cdef_uv_strength[0] = 0;
         return;
     }
 

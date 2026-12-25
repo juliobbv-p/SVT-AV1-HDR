@@ -42,9 +42,7 @@ typedef struct RestResults {
     EbDctor          dctor;
     EbObjectWrapper* pcs_wrapper;
     uint16_t         tile_index;
-    // Exclusive end of ready rows, or zero for filter completion
-    uint16_t row_end;
-    bool     cdef_syntax_ready; // CDEF strength count and indices are ready for these rows
+    bool             cdef_syntax_ready; // CDEF strength count and indices are ready for these rows
 } RestResults;
 
 typedef struct EncDecResultsInitData {

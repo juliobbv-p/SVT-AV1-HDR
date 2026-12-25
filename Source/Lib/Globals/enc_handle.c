@@ -700,7 +700,8 @@ static EbErrorType load_default_buffer_configuration_settings(SequenceControlSet
     max_mdc_proc = scs->picture_control_set_pool_init_count_child;
     max_md_proc  = scs->picture_control_set_pool_init_count_child *
         get_max_wavefronts(scs->max_input_luma_width, scs->max_input_luma_height, scs->super_block_size);
-    max_ec_proc = scs->picture_control_set_pool_init_count_child;
+    // AVIF has one picture in flight, but each tile has an independent entropy coder
+    max_ec_proc = scs->static_config.avif ? tot_tiles : scs->picture_control_set_pool_init_count_child;
     // Low-delay is picture-serial, so MD/EC parallelize only across tiles. Raise
     // their ceilings to the tile count and target ld_workers below, which doubles
     // per --lp level (matching the core-count brackets) so the thread count
