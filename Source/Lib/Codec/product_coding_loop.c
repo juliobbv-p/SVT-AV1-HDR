@@ -1222,18 +1222,21 @@ static void obmc_trans_face_off(ModeDecisionCandidateBuffer* cand_bf, PictureCon
 
             // Distortion
             if (ctx->mds0_ctrls.mds0_dist_type == SSD) {
-                EbSpatialFullDistType spatial_full_dist_type_fun = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)
-                    ? svt_full_distortion_kernel16_bits
-                    : svt_spatial_full_distortion_kernel;
-                cand_bf->luma_fast_dist                          = spatial_full_dist_type_fun(input_pic->y_buffer,
-                                                                     input_origin_index,
-                                                                     input_pic->y_stride,
-                                                                     pred->y_buffer,
-                                                                     0,
-                                                                     pred->y_stride,
-                                                                     ctx->blk_geom->bwidth,
-                                                                     ctx->blk_geom->bheight);
-                const double effective_ac_bias                   = get_effective_ac_bias_mds0(
+                cand_bf->luma_fast_dist = svt_spatial_full_distortion_kernel_facade(input_pic->y_buffer,
+                                                                                    input_origin_index,
+                                                                                    input_pic->y_stride,
+                                                                                    pred->y_buffer,
+                                                                                    0,
+                                                                                    pred->y_stride,
+                                                                                    ctx->blk_geom->bwidth,
+                                                                                    ctx->blk_geom->bheight,
+                                                                                    SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
+                                                                                    &cand_bf->cand->block_mi,
+                                                                                    false,
+                                                                                    pcs->temporal_layer_index,
+                                                                                    pcs->scs->static_config.ac_bias,
+                                                                                    pcs->scs->static_config.tx_bias);
+                const double effective_ac_bias = get_effective_ac_bias_mds0(
                     pcs->scs->static_config.ac_bias, pcs->slice_type == I_SLICE, pcs->temporal_layer_index);
                 if (effective_ac_bias) {
                     cand_bf->luma_fast_dist += get_svt_psy_full_dist(input_pic->y_buffer,
@@ -1248,7 +1251,7 @@ static void obmc_trans_face_off(ModeDecisionCandidateBuffer* cand_bf, PictureCon
                                                                      effective_ac_bias);
                 }
 
-                luma_fast_dist = cand_bf->luma_fast_dist << 4;
+                luma_fast_dist = cand_bf->luma_fast_dist << (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? 0 : 4);
 
                 // Fast Cost
                 cand_bf->fast_luma_rate = obmc_fast_luma_rate;
@@ -1388,18 +1391,21 @@ void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs
     product_prediction_fun_table[is_inter_mode(cand->block_mi.mode) || cand->block_mi.use_intrabc](
         SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), ctx, pcs, cand_bf);
     if (ctx->mds0_ctrls.mds0_dist_type == SSD) {
-        EbSpatialFullDistType spatial_full_dist_type_fun = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)
-            ? svt_full_distortion_kernel16_bits
-            : svt_spatial_full_distortion_kernel;
-        cand_bf->luma_fast_dist                          = spatial_full_dist_type_fun(input_pic->y_buffer,
-                                                             input_origin_index,
-                                                             input_pic->y_stride,
-                                                             pred->y_buffer,
-                                                             0,
-                                                             pred->y_stride,
-                                                             ctx->blk_geom->bwidth,
-                                                             ctx->blk_geom->bheight);
-        const double effective_ac_bias                   = get_effective_ac_bias_mds0(
+        cand_bf->luma_fast_dist        = svt_spatial_full_distortion_kernel_facade(input_pic->y_buffer,
+                                                                            input_origin_index,
+                                                                            input_pic->y_stride,
+                                                                            pred->y_buffer,
+                                                                            0,
+                                                                            pred->y_stride,
+                                                                            ctx->blk_geom->bwidth,
+                                                                            ctx->blk_geom->bheight,
+                                                                            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
+                                                                            &cand_bf->cand->block_mi,
+                                                                            false,
+                                                                            pcs->temporal_layer_index,
+                                                                            pcs->scs->static_config.ac_bias,
+                                                                            pcs->scs->static_config.tx_bias);
+        const double effective_ac_bias = get_effective_ac_bias_mds0(
             pcs->scs->static_config.ac_bias, pcs->slice_type == I_SLICE, pcs->temporal_layer_index);
         if (effective_ac_bias) {
             cand_bf->luma_fast_dist += get_svt_psy_full_dist(input_pic->y_buffer,
@@ -1414,7 +1420,7 @@ void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs
                                                              effective_ac_bias);
         }
 
-        luma_fast_dist = cand_bf->luma_fast_dist << 4;
+        luma_fast_dist = cand_bf->luma_fast_dist << (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? 0 : 4);
     } else if (ctx->mds0_use_hadamard_blk) {
         uint32_t satd           = hadamard_path(cand_bf, ctx, input_pic, loc);
         cand_bf->luma_fast_dist = satd;
@@ -8037,7 +8043,7 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
         cand_bf->cand                        = &ctx->fast_cand_array[uv_mode_count + start_fast_buffer_index];
         product_prediction_fun_table[is_inter_mode(cand_bf->cand->block_mi.mode)](
             SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), ctx, pcs, cand_bf);
-        uint32_t chroma_fast_distortion;
+        uint64_t chroma_fast_distortion;
         if (ctx->mds0_ctrls.mds0_dist_type == VAR) {
             if (!SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
                 const AomVarianceFnPtr* fn_ptr = &svt_aom_mefn_ptr[ctx->blk_geom->bsize_uv];
@@ -8072,6 +8078,60 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
             }
             // Note: it's fine to use SAD here, as the metric is purely used for distortion sorting purposes
             // *(cand_bf->fast_cost) will be later reset
+        } else if (ctx->mds0_ctrls.mds0_dist_type == SSD) {
+            const bool hbd         = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md);
+            chroma_fast_distortion = svt_spatial_full_distortion_kernel_facade(input_pic->u_buffer,
+                                                                               input_cb_origin_in_index,
+                                                                               input_pic->u_stride,
+                                                                               cand_bf->pred->u_buffer,
+                                                                               cu_chroma_origin_index,
+                                                                               cand_bf->pred->u_stride,
+                                                                               ctx->blk_geom->bwidth_uv,
+                                                                               ctx->blk_geom->bheight_uv,
+                                                                               hbd,
+                                                                               &cand_bf->cand->block_mi,
+                                                                               true,
+                                                                               pcs->temporal_layer_index,
+                                                                               pcs->scs->static_config.ac_bias,
+                                                                               pcs->scs->static_config.tx_bias);
+            chroma_fast_distortion += svt_spatial_full_distortion_kernel_facade(input_pic->v_buffer,
+                                                                                input_cr_origin_in_index,
+                                                                                input_pic->v_stride,
+                                                                                cand_bf->pred->v_buffer,
+                                                                                cu_chroma_origin_index,
+                                                                                cand_bf->pred->v_stride,
+                                                                                ctx->blk_geom->bwidth_uv,
+                                                                                ctx->blk_geom->bheight_uv,
+                                                                                hbd,
+                                                                                &cand_bf->cand->block_mi,
+                                                                                true,
+                                                                                pcs->temporal_layer_index,
+                                                                                pcs->scs->static_config.ac_bias,
+                                                                                pcs->scs->static_config.tx_bias);
+            const double effective_ac_bias = get_effective_ac_bias_mds0(
+                pcs->scs->static_config.ac_bias, pcs->slice_type == I_SLICE, pcs->temporal_layer_index);
+            if (effective_ac_bias) {
+                chroma_fast_distortion += get_svt_psy_full_dist(input_pic->u_buffer,
+                                                                input_cb_origin_in_index,
+                                                                input_pic->u_stride,
+                                                                cand_bf->pred->u_buffer,
+                                                                cu_chroma_origin_index,
+                                                                cand_bf->pred->u_stride,
+                                                                ctx->blk_geom->bwidth_uv,
+                                                                ctx->blk_geom->bheight_uv,
+                                                                hbd,
+                                                                effective_ac_bias);
+                chroma_fast_distortion += get_svt_psy_full_dist(input_pic->v_buffer,
+                                                                input_cr_origin_in_index,
+                                                                input_pic->v_stride,
+                                                                cand_bf->pred->v_buffer,
+                                                                cu_chroma_origin_index,
+                                                                cand_bf->pred->v_stride,
+                                                                ctx->blk_geom->bwidth_uv,
+                                                                ctx->blk_geom->bheight_uv,
+                                                                hbd,
+                                                                effective_ac_bias);
+            }
         } else if (!SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
             chroma_fast_distortion = svt_nxm_sad_kernel(input_pic->u_buffer + input_cb_origin_in_index,
                                                         input_pic->u_stride,
