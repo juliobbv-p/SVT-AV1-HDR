@@ -153,6 +153,7 @@ endif()
 
 if(HAVE_ARM_PLATFORM)
   set(arm_arch_files
+      mem_neon_test.cc
       sad_neon_test.cc)
 endif()
 

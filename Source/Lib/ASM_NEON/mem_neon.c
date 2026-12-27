@@ -68,7 +68,7 @@ static inline void copy_16Xxh(uint8_t* src, uint32_t src_stride, uint8_t* dst, u
 
 void svt_av1_copy_wxh_8bit_neon(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height,
                                 uint32_t width) {
-    switch (width) {
+    switch ((height & 1) ? 0 : width) {
     case 4:
         copy_4xh(src, src_stride, dst, dst_stride, height);
         break;
@@ -100,7 +100,7 @@ void svt_av1_copy_wxh_16bit_neon(uint16_t* src, uint32_t src_stride, uint16_t* d
     uint32_t dst_stride8 = dst_stride * 2;
     uint32_t width8      = width * 2;
 
-    switch (width) {
+    switch ((height & 1) ? 0 : width) {
     case 4:
         copy_8xh(src8, src_stride8, dst8, dst_stride8, height);
         break;
