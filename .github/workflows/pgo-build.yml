@@ -13,9 +13,9 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - id: generate-tag
-      run: echo tag=pgo-build-$(git log -1 "--date=format:%F" "--format=%ad-%h") >> "$GITHUB_OUTPUT"
+      run: echo tag=pgo-build-$(git log -1 "--date=format:%F" "--format=%cd-%h") >> "$GITHUB_OUTPUT"
     - id: generate-name
-      run: echo name=$(git log -1 "--date=format:%F" "--format=%ad %h") >> "$GITHUB_OUTPUT"
+      run: echo name=$(git log -1 "--date=format:%F" "--format=%cd %h") >> "$GITHUB_OUTPUT"
 
 
   release:
@@ -36,15 +36,18 @@ jobs:
         target_commitish: pgo-build-tags
         name: SVT-AV1-HDR ${{ needs.tag.outputs.name }}
         body: |
-          Ref `${{ github.ref }}` | Commit `${{ github.sha }}` | Dolby Vision & HDR10+  
-          Windows | x86-64 | LLVM Project Clang LLD | winthread | `icelake-server` + `znver5` | LTO PGO  
-          Windows | x86-64 | LLVM Project Clang LLD | winthread | `znver2` | LTO PGO  
-          Windows | x86-64 | LLVM Project Clang LLD | winthread | `x86-64-v3` + `znver2` | LTO PGO  
-          Windows | arm64 | LLVM Project Clang LLD | winthread | `armv8.7-a+crypto+sm4+sha3+fp16+sve+sve2` + `oryon-1` | LTO PGO  
-          Linux | x86-64 | LLVM Project Clang LLD | `icelake-server` + `znver5` | LTO PGO  
-          Linux | x86-64 | LLVM Project Clang LLD | `znver2` | LTO PGO  
-          Linux | x86-64 | LLVM Project Clang LLD | `x86-64-v3` + `znver2` | LTO PGO  
-          macOS | arm64 | LLVM Project Clang LLD | `armv8.5-a+simd+crypto` + `apple-m3` | LTO PGO  
+          | OS | Architecture | Compiler / Linker | CPU settings |
+          |---|---|---|---|
+          | Windows | x86-64 | LLVM Project Clang LLD | `icelake-server` + `znver5` |
+          | Windows | x86-64 | LLVM Project Clang LLD | `znver2` |
+          | Windows | x86-64 | LLVM Project Clang LLD | `x86-64-v3` + `znver2` |
+          | Windows | arm64 | LLVM Project Clang LLD | `armv8.7-a+crypto+sm4+sha3+fp16+sve+sve2` + `oryon-1` |
+          | Linux | x86-64 | LLVM Project Clang LLD | `icelake-server` + `znver5` |
+          | Linux | x86-64 | LLVM Project Clang LLD | `znver2` |
+          | Linux | x86-64 | LLVM Project Clang LLD | `x86-64-v3` + `znver2` |
+          | macOS | arm64 | LLVM Project Clang LLD | `armv8.5-a+simd+crypto` + `apple-m3` |
+
+          Builds are LTO PGO optimized.  
 
           On x86-64 systems, no matter if you're on an Intel or AMD system, you should try these builds in the order of `icelake-server` + `znver5` ⇒ `znver2` ⇒ `x86-64-v3` + `znver2`.  
           If your CPU doesn't support the features required by the `icelake-server` + `znver5` version, often indicated by crashing outright when attempting to make any encodes, you can try the `znver2` version and see if that works. If not, then the `x86-64-v3` + `znver2` version, which should always work on any modern systems.  
