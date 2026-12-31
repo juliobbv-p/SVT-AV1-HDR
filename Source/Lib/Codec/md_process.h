@@ -976,6 +976,32 @@ typedef struct IntraEdgeCache {
     IntraEdge       filtered[2][2 * INTRA_EDGE_VARIANTS - 1];
 } IntraEdgeCache;
 
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+// Reuse the enclosing square's luma and compound predictions for subblocks.
+#define PRED_CMP_CACHE_SLOTS 48
+#define PRED_CMP_CACHE_PX (32 * 64 * 64)
+
+#define PRED_CMP_BUCKET_BITS 6
+
+typedef struct PredCmpEntry {
+    uint64_t key; // clamped displacement in Q4 and interpolation filters
+    uint16_t pair_offset;
+    uint8_t  x, y; // origin within the superblock
+    uint8_t  size; // side of an enclosing square, or zero for a temporary entry
+    uint8_t  bucket, prev;
+} PredCmpEntry;
+
+typedef struct PredCmpCache {
+    uint16_t*    arena;
+    uint32_t     used_pairs;
+    uint8_t      entry_count;
+    bool         active;
+    uint8_t      x, y;
+    uint8_t      bucket_head[1 << PRED_CMP_BUCKET_BITS];
+    PredCmpEntry entries[PRED_CMP_CACHE_SLOTS];
+} PredCmpCache;
+#endif
+
 typedef struct ModeDecisionContext {
     EbDctor dctor;
     uint8_t subsampling_x;
@@ -1399,6 +1425,7 @@ typedef struct ModeDecisionContext {
 #if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
     PsyEnergyCache* psy_energy_cache;
     DECLARE_ALIGNED(16, PsyEnergyCache, psy_energy_storage[MAX_PLANES]);
+    PredCmpCache pred_cmp_cache;
 #endif
 } ModeDecisionContext;
 

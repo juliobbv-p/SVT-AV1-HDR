@@ -17,6 +17,7 @@
 #include "pic_buffer_desc.h"
 #include "utility.h"
 #include "enc_mode_config.h"
+#include "pic_operators.h"
 
 static void initialize_samples_neighboring_reference_picture_8bit(EbByte recon_samples_buffer_ptr, uint16_t stride,
                                                                   uint16_t recon_width, uint16_t recon_height) {
@@ -60,6 +61,46 @@ static void initialize_samples_neighboring_reference_picture(EbPictureBufferDesc
         ref_pic->height >> (ref_pic->color_format >= EB_YUV422 ? 0 : 1));
 }
 
+EbErrorType svt_aom_reference_picture_create(EbPictureBufferDesc** pic, const EbPictureBufferDescInitData* init) {
+    EbPictureBufferDescInitData desc = *init;
+    desc.bit_depth                   = EB_EIGHT_BIT;
+    desc.split_mode                  = false;
+    EB_NEW(*pic, svt_picture_buffer_desc_ctor, &desc);
+    if (init->bit_depth == EB_TEN_BIT) {
+        desc.bit_depth = EB_TEN_BIT;
+        EB_NEW((*pic)->ref16, svt_picture_buffer_desc_ctor, &desc);
+    }
+    return EB_ErrorNone;
+}
+
+void svt_aom_store_reference_picture(EbPictureBufferDesc* pic, const EbPictureBufferDesc* src, int ss_x, int ss_y) {
+    EbPictureBufferDesc* hi = pic->ref16;
+    assert(hi->y_stride == pic->y_stride && hi->u_stride == pic->u_stride && hi->v_stride == pic->v_stride);
+    assert(src->width == pic->width && src->height == pic->height && hi->border == pic->border);
+    assert(src->border == pic->border);
+    if (hi != src) {
+        hi->width  = src->width;
+        hi->height = src->height;
+    }
+    for (int plane = 0; plane < MAX_PLANES; ++plane) {
+        const int sx     = plane ? ss_x : 0;
+        const int sy     = plane ? ss_y : 0;
+        const int stride = pic->stride[plane];
+        const int org    = (pic->border >> sx) + (pic->border >> sy) * stride;
+        const int width  = (pic->width + 2 * pic->border + sx) >> sx;
+        const int height = (pic->height + 2 * pic->border + sy) >> sy;
+        uint16_t* dst    = (uint16_t*)hi->buffer[plane] - org;
+        if (hi != src) {
+            const int       ss  = src->stride[plane];
+            const uint16_t* ref = (uint16_t*)src->buffer[plane] - (pic->border >> sx) - (pic->border >> sy) * ss;
+            for (int y = 0; y < height; ++y) {
+                memcpy(dst + y * stride, ref + y * ss, width * sizeof(*dst));
+            }
+        }
+        svt_aom_un_pack2d(dst, stride, pic->buffer[plane] - org, stride, NULL, 0, width, height);
+    }
+}
+
 static void svt_reference_object_dctor(EbPtr p) {
     EbReferenceObject* obj = (EbReferenceObject*)p;
 
@@ -89,7 +130,6 @@ svt_reference_param_update: update the parameters in EbReferenceObject for chang
 EbErrorType svt_reference_param_update(EbReferenceObject* ref_object, SequenceControlSet* scs) {
     EbPictureBufferDescInitData picture_buffer_desc_init_data_ptr;
 
-    bool is_16bit = SVT_EFFECTIVE_BIT_DEPTH(scs->static_config.encoder_bit_depth) > EB_EIGHT_BIT;
     // Initialize the various Picture types
     picture_buffer_desc_init_data_ptr.max_width           = scs->max_input_luma_width;
     picture_buffer_desc_init_data_ptr.max_height          = scs->max_input_luma_height;
@@ -108,20 +148,13 @@ EbErrorType svt_reference_param_update(EbReferenceObject* ref_object, SequenceCo
     picture_buffer_desc_init_data_ptr.is_16bit_pipeline = SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline);
 
     picture_buffer_desc_init_data_ptr.split_mode = false;
-    if (is_16bit) {
+    if (ref_object->reference_picture->ref16) {
         picture_buffer_desc_init_data_ptr.bit_depth = EB_TEN_BIT;
+        svt_recon_picture_buffer_desc_update(ref_object->reference_picture->ref16, &picture_buffer_desc_init_data_ptr);
     }
-
-    EbPictureBufferDescInitData picture_buffer_desc_init_data_16bit_ptr = picture_buffer_desc_init_data_ptr;
-    //TODO:12bit
-    if (picture_buffer_desc_init_data_ptr.bit_depth == EB_TEN_BIT) {
-        picture_buffer_desc_init_data_16bit_ptr.split_mode = true;
-        svt_picture_buffer_desc_update(ref_object->reference_picture, (EbPtr)&picture_buffer_desc_init_data_16bit_ptr);
-    } else {
-        // Hsan: set split_mode to 0 to as 8BIT input
-        picture_buffer_desc_init_data_ptr.split_mode = false;
-        svt_picture_buffer_desc_update(ref_object->reference_picture, (EbPtr)&picture_buffer_desc_init_data_ptr);
-
+    picture_buffer_desc_init_data_ptr.bit_depth = EB_EIGHT_BIT;
+    svt_picture_buffer_desc_update(ref_object->reference_picture, &picture_buffer_desc_init_data_ptr);
+    if (!ref_object->reference_picture->ref16) {
         initialize_samples_neighboring_reference_picture(ref_object->reference_picture);
     }
 
@@ -139,27 +172,16 @@ EbErrorType svt_reference_param_update(EbReferenceObject* ref_object, SequenceCo
 EbErrorType svt_reference_object_ctor(EbReferenceObject* ref_object, EbPtr object_init_data_ptr) {
     EbReferenceObjectDescInitData* ref_init_ptr = (EbReferenceObjectDescInitData*)object_init_data_ptr;
     EbPictureBufferDescInitData*   picture_buffer_desc_init_data_ptr = &ref_init_ptr->reference_picture_desc_init_data;
-    EbPictureBufferDescInitData    picture_buffer_desc_init_data_16bit_ptr = *picture_buffer_desc_init_data_ptr;
 
     ref_object->dctor = svt_reference_object_dctor;
-    //TODO:12bit
-    if (picture_buffer_desc_init_data_16bit_ptr.bit_depth == EB_TEN_BIT) {
-        // Hsan: set split_mode to 0 to construct the packed reference buffer (used @ EP)
-        // Use 10bit here to use in MD
-        picture_buffer_desc_init_data_16bit_ptr.split_mode = true;
-        picture_buffer_desc_init_data_16bit_ptr.bit_depth  = EB_TEN_BIT;
-        EB_NEW(ref_object->reference_picture,
-               svt_picture_buffer_desc_ctor,
-               (EbPtr)&picture_buffer_desc_init_data_16bit_ptr);
-    } else {
-        // Hsan: set split_mode to 0 to as 8BIT input
-        picture_buffer_desc_init_data_ptr->split_mode = false;
-        EB_NEW(ref_object->reference_picture, svt_picture_buffer_desc_ctor, (EbPtr)picture_buffer_desc_init_data_ptr);
-
-        ref_object->neighbor_init_pending = true;
+    EbErrorType err   = svt_aom_reference_picture_create(&ref_object->reference_picture,
+                                                       picture_buffer_desc_init_data_ptr);
+    if (err != EB_ErrorNone) {
+        return err;
     }
-    uint32_t mi_rows = ref_object->reference_picture->height >> MI_SIZE_LOG2;
-    uint32_t mi_cols = ref_object->reference_picture->width >> MI_SIZE_LOG2;
+    ref_object->neighbor_init_pending = true;
+    uint32_t mi_rows                  = ref_object->reference_picture->height >> MI_SIZE_LOG2;
+    uint32_t mi_cols                  = ref_object->reference_picture->width >> MI_SIZE_LOG2;
     // there should be one unit info per plane and per rest unit
     EB_MALLOC_2D(ref_object->unit_info, MAX_PLANES, picture_buffer_desc_init_data_ptr->rest_units_per_tile);
 
@@ -212,7 +234,13 @@ EbErrorType svt_reference_object_reset(EbReferenceObject* ref_object, SequenceCo
     ref_object->mi_cols = scs->max_input_luma_width >> MI_SIZE_LOG2;
     // Deferred from the constructor so pool buffers that are never used are never touched.
     if (ref_object->neighbor_init_pending) {
-        initialize_samples_neighboring_reference_picture(ref_object->reference_picture);
+        const EbPictureBufferDesc* ref16 = ref_object->reference_picture->ref16;
+        if (ref16) {
+            // Restoration and intraBC can read beyond the reconstructed pixels.
+            memset(ref16->buffer_alloc, 0, ref16->buffer_alloc_sz);
+        } else {
+            initialize_samples_neighboring_reference_picture(ref_object->reference_picture);
+        }
         ref_object->neighbor_init_pending = false;
     }
 

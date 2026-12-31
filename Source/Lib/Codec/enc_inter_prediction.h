@@ -54,14 +54,21 @@ bool svt_aom_calc_pred_masked_compound(PictureControlSet* pcs, struct ModeDecisi
                                        ModeDecisionCandidate* cand);
 #endif
 
-EbErrorType svt_aom_inter_pu_prediction_av1_pd0(uint8_t hbd_md, struct ModeDecisionContext* ctx, PictureControlSet* pcs,
-                                                ModeDecisionCandidateBuffer* cand_bf);
+void        svt_aom_inter_pu_prediction_av1_pd0(struct ModeDecisionContext* ctx, PictureControlSet* pcs,
+                                                ModeDecisionCandidateBuffer* cand_bf, EbPictureBufferDesc* view);
 EbErrorType svt_aom_inter_pu_prediction_av1_light_pd1(uint8_t hbd_md, struct ModeDecisionContext* ctx,
                                                       PictureControlSet* pcs, ModeDecisionCandidateBuffer* cand_bf);
-const uint8_t* svt_aom_light_pd1_fullpel_luma_ref(SequenceControlSet* scs, struct ModeDecisionContext* ctx,
-                                                  const EbPictureBufferDesc* ref_pic, Mv mv);
-EbErrorType    svt_aom_inter_pu_prediction_av1(uint8_t hbd_md, struct ModeDecisionContext* ctx, PictureControlSet* pcs,
-                                               ModeDecisionCandidateBuffer* cand_bf);
+// Return a read-only MDS0 luma predictor from the reference or cache, or NULL on a miss.
+const uint16_t* svt_aom_fast_luma_ref(struct PictureControlSet* pcs, struct ModeDecisionContext* ctx,
+                                      const struct ModeDecisionCandidate* cand, uint32_t* stride);
+const uint8_t*  svt_aom_light_pd1_fullpel_luma_ref(SequenceControlSet* scs, struct ModeDecisionContext* ctx,
+                                                   const EbPictureBufferDesc* ref_pic, Mv mv);
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+void svt_aom_pred_cmp_cache_begin(PictureControlSet* pcs, struct ModeDecisionContext* ctx);
+void svt_aom_pred_cmp_cache_end(struct ModeDecisionContext* ctx);
+#endif
+EbErrorType svt_aom_inter_pu_prediction_av1(uint8_t hbd_md, struct ModeDecisionContext* ctx, PictureControlSet* pcs,
+                                            ModeDecisionCandidateBuffer* cand_bf);
 
 void    svt_aom_precompute_obmc_data(PictureControlSet* pcs, struct ModeDecisionContext* ctx, uint32_t component_mask);
 int64_t pick_wedge_fixed_sign(PictureControlSet* pcs, struct ModeDecisionContext* ctx, const BlockSize bsize,
@@ -77,8 +84,8 @@ const uint8_t* svt_av1_get_obmc_mask(int length);
 
 void model_rd_from_sse(BlockSize bsize, int16_t quantizer, uint8_t bit_depth, uint64_t sse, uint32_t* rate,
                        uint64_t* dist, uint8_t simple_model_rd_from_var);
-void svt_aom_enc_make_inter_predictor(SequenceControlSet* scs, uint8_t* src_ptr, uint8_t* src_ptr_2b, uint8_t* dst_ptr,
-                                      int16_t pre_y, int16_t pre_x, Mv mv, const struct ScaleFactors* const sf,
+void svt_aom_enc_make_inter_predictor(SequenceControlSet* scs, uint8_t* src_ptr, uint8_t* dst_ptr, int16_t pre_y,
+                                      int16_t pre_x, Mv mv, const struct ScaleFactors* const sf,
                                       ConvolveParams* conv_params, InterpFilters interp_filters,
                                       const InterInterCompoundData* const interinter_comp, uint8_t* seg_mask,
                                       uint16_t frame_width, uint16_t frame_height, uint8_t blk_width,

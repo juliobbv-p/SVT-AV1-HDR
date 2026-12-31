@@ -99,8 +99,8 @@ typedef struct WedgeParamsType {
 
 void svt_inter_predictor_pd0(const uint8_t* src, int32_t src_stride, uint8_t* dst, int32_t dst_stride, int32_t w,
                              int32_t h, SubpelParams* subpel_params, ConvolveParams* conv_params);
-void svt_inter_predictor_light_pd1(uint8_t* src, uint8_t* src_2b, int32_t src_stride, uint8_t* dst, int32_t dst_stride,
-                                   int32_t w, int32_t h, InterpFilters interp_filters, SubpelParams* subpel_params,
+void svt_inter_predictor_light_pd1(uint8_t* src, int32_t src_stride, uint8_t* dst, int32_t dst_stride, int32_t w,
+                                   int32_t h, InterpFilters interp_filters, SubpelParams* subpel_params,
                                    ConvolveParams* conv_params, int32_t bd);
 void svt_inter_predictor(const uint8_t* src, int32_t src_stride, uint8_t* dst, int32_t dst_stride,
                          const SubpelParams* subpel_params, const ScaleFactors* sf, int32_t w, int32_t h,
@@ -171,14 +171,29 @@ static INLINE int valid_ref_frame_size(int ref_width, int ref_height, int this_w
         this_height <= 16 * ref_height;
 }
 
-#if (defined(ARCH_AARCH64) || defined(ARCH_X86_64)) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-bool svt_aom_try_highbd_fullpel_split(const uint8_t* src, const uint8_t* src_2b, int src_stride, uint16_t* dst,
-                                      int dst_stride, int w, int h, const SubpelParams* subpel, ConvolveParams* params,
-                                      int bd);
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+bool svt_aom_highbd_10_convolve_2d_sr_dual_neon(const uint16_t* src, int src_stride, uint16_t* dst, int dst_stride,
+                                                uint16_t* cmp, int cmp_stride, int w, int h,
+                                                const InterpFilterParams* filter_params_x,
+                                                const InterpFilterParams* filter_params_y, const int subpel_x_qn,
+                                                const int subpel_y_qn);
+bool svt_aom_highbd_10_convolve_y_sr_dual_neon(const uint16_t* src, int src_stride, uint16_t* dst, int dst_stride,
+                                               uint16_t* cmp, int cmp_stride, int w, int h,
+                                               const InterpFilterParams* filter_params_y, const int subpel_y_qn);
+void svt_aom_highbd_10_convolve_x_sr_dual_neon(const uint16_t* src, int src_stride, uint16_t* dst, int dst_stride,
+                                               uint16_t* cmp, int cmp_stride, int w, int h,
+                                               const InterpFilterParams* filter_params_x, const int subpel_x_qn);
+bool svt_aom_highbd_dual_pred_supported(void);
+bool svt_aom_inter_predictor_light_pd1_dual(const uint16_t* src, int src_stride, uint16_t* dst, uint16_t* cmp, int w,
+                                            int h, InterpFilters interp_filters, const SubpelParams* subpel_params);
+void svt_aom_inter_predictor_light_pd1_packed(const uint16_t* src16, int32_t src_stride, uint16_t* dst,
+                                              int32_t dst_stride, int32_t w, int32_t h, InterpFilters interp_filters,
+                                              SubpelParams* subpel_params, ConvolveParams* conv_params);
+void svt_aom_highbd_10_fullpel_avg_neon(const uint16_t* src0, int stride0, const uint16_t* src1, int stride1,
+                                        uint16_t* dst, int dst_stride, int w, int h);
+void svt_aom_highbd_10_comp_avg_cached_neon(const uint16_t* cmp0, const uint16_t* cmp1, int stride0, int stride1,
+                                            uint16_t* dst, int dst_stride, int w, int h);
 #endif
-
-void svt_aom_pack_block(uint8_t* in8_bit_buffer, uint32_t in8_stride, uint8_t* inn_bit_buffer, uint32_t inn_stride,
-                        uint16_t* out16_bit_buffer, uint32_t out_stride, uint32_t width, uint32_t height);
 
 void highbd_convolve_2d_for_intrabc(const uint16_t* src, int src_stride, uint16_t* dst, int dst_stride, int w, int h,
                                     int subpel_x_q4, int subpel_y_q4, ConvolveParams* conv_params, int bd);

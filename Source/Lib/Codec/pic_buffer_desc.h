@@ -89,6 +89,8 @@ typedef struct EbPictureBufferDesc {
     uint32_t luma_size; // Allocated size of the luma buffer
     uint32_t chroma_size; // Allocated size of the chroma buffers
     bool     packed_flag; // Indicates if sample buffers are packed or not
+    // Motion search uses the upper eight bits at the same stride as the packed reference.
+    struct EbPictureBufferDesc* ref16;
 
     // Picture Parameters
     uint16_t      border; // Padding applied to top/left/right/bottom of picture (luma dimensions)

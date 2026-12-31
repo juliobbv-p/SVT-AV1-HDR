@@ -29,6 +29,8 @@
 #include "av1me.h"
 #include "hash.h"
 #include "enc_inter_prediction.h"
+#include "convolve.h"
+#include "warped_motion.h"
 #include "rd_cost.h"
 #include "aom_dsp_rtcd.h"
 #include "svt_log.h"

@@ -709,11 +709,10 @@ void svt_warp_plane(WarpedMotionParams* wm, const uint8_t* const ref, int width,
                         delta);
 }
 
-void svt_av1_highbd_warp_affine_c(const int32_t* mat, const uint8_t* ref8b, const uint8_t* ref2b, int width, int height,
-                                  int stride8b, int stride2b, uint16_t* pred, int p_col, int p_row, int p_width,
-                                  int p_height, int p_stride, int subsampling_x, int subsampling_y, int bd,
-                                  ConvolveParams* conv_params, int16_t alpha, int16_t beta, int16_t gamma,
-                                  int16_t delta) {
+void svt_av1_highbd_warp_affine_c(const int32_t* mat, const uint16_t* samples, int width, int height, int stride,
+                                  uint16_t* pred, int p_col, int p_row, int p_width, int p_height, int p_stride,
+                                  int subsampling_x, int subsampling_y, int bd, ConvolveParams* conv_params,
+                                  int16_t alpha, int16_t beta, int16_t gamma, int16_t delta) {
     int32_t   tmp[15 * 8];
     const int reduce_bits_horiz = conv_params->round_0 + AOMMAX(bd + FILTER_BITS - conv_params->round_0 - 14, 0);
     const int reduce_bits_vert  = conv_params->is_compound ? conv_params->round_1 : 2 * FILTER_BITS - reduce_bits_horiz;
@@ -763,8 +762,7 @@ void svt_av1_highbd_warp_affine_c(const int32_t* mat, const uint8_t* ref8b, cons
                     int32_t sum = 1 << offset_bits_horiz;
                     for (int m = 0; m < 8; ++m) {
                         const int sample_x = clamp(ix + m, 0, width - 1);
-                        uint16_t  ref      = (ref8b[iy * stride8b + sample_x] << 2) |
-                            ((ref2b[iy * stride2b + sample_x] >> 6) & 3);
+                        uint16_t  ref      = samples[iy * stride + sample_x];
                         sum += ref * coeffs[m];
                     }
                     sum = ROUND_POWER_OF_TWO(sum, reduce_bits_horiz);
@@ -819,10 +817,9 @@ void svt_av1_highbd_warp_affine_c(const int32_t* mat, const uint8_t* ref8b, cons
     }
 }
 
-static void highbd_warp_plane(WarpedMotionParams* wm, const uint8_t* const ref8, const uint8_t* const ref_2b, int width,
-                              int height, int stride, const uint8_t* const pred8, int p_col, int p_row, int p_width,
-                              int p_height, int p_stride, int subsampling_x, int subsampling_y, int bd,
-                              ConvolveParams* conv_params) {
+static void highbd_warp_plane(WarpedMotionParams* wm, const uint8_t* const ref8, int width, int height, int stride,
+                              const uint8_t* const pred8, int p_col, int p_row, int p_width, int p_height, int p_stride,
+                              int subsampling_x, int subsampling_y, int bd, ConvolveParams* conv_params) {
     assert(wm->wmtype <= AFFINE);
     if (wm->wmtype == ROTZOOM) {
         wm->wmmat[5] = wm->wmmat[2];
@@ -836,11 +833,9 @@ static void highbd_warp_plane(WarpedMotionParams* wm, const uint8_t* const ref8,
 
     uint16_t* pred = (uint16_t*)pred8;
     svt_av1_highbd_warp_affine(mat,
-                               ref8,
-                               ref_2b,
+                               (const uint16_t*)ref8,
                                width,
                                height,
-                               stride,
                                stride,
                                pred,
                                p_col,
@@ -858,13 +853,12 @@ static void highbd_warp_plane(WarpedMotionParams* wm, const uint8_t* const ref8,
                                delta);
 }
 
-void svt_av1_warp_plane(WarpedMotionParams* wm, int use_hbd, int bd, const uint8_t* ref, const uint8_t* ref_2b,
-                        int width, int height, int stride, uint8_t* pred, int p_col, int p_row, int p_width,
-                        int p_height, int p_stride, int subsampling_x, int subsampling_y, ConvolveParams* conv_params) {
+void svt_av1_warp_plane(WarpedMotionParams* wm, int use_hbd, int bd, const uint8_t* ref, int width, int height,
+                        int stride, uint8_t* pred, int p_col, int p_row, int p_width, int p_height, int p_stride,
+                        int subsampling_x, int subsampling_y, ConvolveParams* conv_params) {
     if (use_hbd) {
         highbd_warp_plane(wm,
                           ref,
-                          ref_2b,
                           width,
                           height,
                           stride,

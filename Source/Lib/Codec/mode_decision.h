@@ -97,6 +97,11 @@ typedef struct ModeDecisionCandidateBuffer {
     // and is cleared whenever the luma pred is rewritten.
     int32_t* dct_dct_coeff;
     uint32_t dct_dct_key;
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    // Copy a borrowed predictor only if the candidate survives the fast loop.
+    uint32_t        fast_y_stride;
+    const uint16_t* fast_y;
+#endif
     uint64_t dct_dct_three_quad_energy;
 } ModeDecisionCandidateBuffer;
 

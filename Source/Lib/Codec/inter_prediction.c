@@ -23,12 +23,6 @@
 #define SCALE_SUBPEL_MASK (SCALE_SUBPEL_SHIFTS - 1)
 #define SCALE_EXTRA_BITS (SCALE_SUBPEL_BITS - SUBPEL_BITS)
 
-void svt_aom_pack_block(uint8_t* in8_bit_buffer, uint32_t in8_stride, uint8_t* inn_bit_buffer, uint32_t inn_stride,
-                        uint16_t* out16_bit_buffer, uint32_t out_stride, uint32_t width, uint32_t height) {
-    svt_aom_pack2d_src(
-        in8_bit_buffer, in8_stride, inn_bit_buffer, inn_stride, out16_bit_buffer, out_stride, width, height);
-}
-
 const int             div_mult[32] = {0,    16384, 8192, 5461, 4096, 3276, 2730, 2340, 2048, 1820, 1638,
                                       1489, 1365,  1260, 1170, 1092, 1024, 963,  910,  862,  819,  780,
                                       744,  712,   682,  655,  630,  606,  585,  564,  546,  528};
@@ -1286,139 +1280,79 @@ void svt_inter_predictor_pd0(const uint8_t* src, int32_t src_stride, uint8_t* ds
     }
 }
 
-#if (defined(ARCH_AARCH64) || defined(ARCH_X86_64)) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-bool svt_aom_try_highbd_fullpel_split(const uint8_t* src, const uint8_t* src_2b, int src_stride, uint16_t* dst,
-                                      int dst_stride, int w, int h, const SubpelParams* subpel, ConvolveParams* params,
-                                      int bd) {
-    // Match the unscaled copy dispatch; keep --asm restrictions and uncommon
-    // round configurations on the original pack/convolve path.
-#if defined(ARCH_X86_64)
-    if (svt_av1_highbd_jnt_convolve_2d_copy != svt_av1_highbd_jnt_convolve_2d_copy_avx2) {
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+bool svt_aom_highbd_dual_pred_supported(void) {
+    return svt_av1_highbd_jnt_convolve_2d_copy == svt_av1_highbd_jnt_convolve_2d_copy_neon &&
+        svt_aom_convolveHbd[1][1][0] == svt_av1_highbd_convolve_2d_sr_neon &&
+        svt_aom_convolveHbd[0][1][0] == svt_av1_highbd_convolve_y_sr_neon &&
+        svt_aom_convolveHbd[1][0][0] == svt_av1_highbd_convolve_x_sr_neon &&
+        svt_aom_convolveHbd[1][0][1] == svt_av1_highbd_jnt_convolve_x_neon;
+}
+
+void svt_aom_inter_predictor_light_pd1_packed(const uint16_t* src16, int32_t src_stride, uint16_t* dst,
+                                              int32_t dst_stride, int32_t w, int32_t h, InterpFilters interp_filters,
+                                              SubpelParams* subpel_params, ConvolveParams* conv_params) {
+    InterpFilterParams filter_params_x, filter_params_y;
+    av1_get_convolve_filter_params(interp_filters, &filter_params_x, &filter_params_y, w, h);
+    SubpelParams sp = *subpel_params;
+    revert_scale_extra_bits(&sp);
+    svt_aom_convolveHbd[sp.subpel_x != 0][sp.subpel_y != 0][conv_params->is_compound]((uint16_t*)src16,
+                                                                                      src_stride,
+                                                                                      dst,
+                                                                                      dst_stride,
+                                                                                      w,
+                                                                                      h,
+                                                                                      &filter_params_x,
+                                                                                      &filter_params_y,
+                                                                                      sp.subpel_x,
+                                                                                      sp.subpel_y,
+                                                                                      conv_params,
+                                                                                      EB_TEN_BIT);
+}
+
+// Round the two vertical outputs separately to avoid double rounding the final pixels.
+bool svt_aom_inter_predictor_light_pd1_dual(const uint16_t* src, int src_stride, uint16_t* dst, uint16_t* cmp, int w,
+                                            int h, InterpFilters interp_filters, const SubpelParams* subpel_params) {
+    assert(!has_scale(subpel_params->xs, subpel_params->ys));
+    assert(subpel_params->subpel_x || subpel_params->subpel_y);
+    if (w < 4 || h < 4 || (h & 3) || (w != 4 && (w & 7))) {
         return false;
     }
-#else
-    if (svt_av1_highbd_jnt_convolve_2d_copy != svt_av1_highbd_jnt_convolve_2d_copy_neon) {
+    InterpFilterParams filter_params_x, filter_params_y;
+    av1_get_convolve_filter_params(interp_filters, &filter_params_x, &filter_params_y, w, h);
+    if (filter_params_x.taps != SUBPEL_TAPS || filter_params_y.taps != SUBPEL_TAPS) {
         return false;
     }
-#endif
-    if (bd != EB_TEN_BIT || !src_2b || subpel->subpel_x || subpel->subpel_y || has_scale(subpel->xs, subpel->ys) ||
-        !(w == 2 || w == 4 || (w > 0 && !(w & 7))) || h <= 0) {
-        return false;
+    SubpelParams sp = *subpel_params;
+    revert_scale_extra_bits(&sp);
+    if (sp.subpel_x && sp.subpel_y) {
+        return svt_aom_highbd_10_convolve_2d_sr_dual_neon(
+            src, src_stride, dst, w, cmp, w, w, h, &filter_params_x, &filter_params_y, sp.subpel_x, sp.subpel_y);
     }
-    if (params->is_compound && (params->round_0 != ROUND0_BITS || params->round_1 != COMPOUND_ROUND1_BITS)) {
-        return false;
+    if (sp.subpel_y) {
+        return svt_aom_highbd_10_convolve_y_sr_dual_neon(
+            src, src_stride, dst, w, cmp, w, w, h, &filter_params_y, sp.subpel_y);
     }
-    if (params->do_average && params->use_jnt_comp_avg &&
-        (params->fwd_offset < 0 || params->bck_offset < 0 || params->fwd_offset + params->bck_offset != 16)) {
-        return false;
-    }
-#if defined(ARCH_X86_64)
-#if EN_AVX512_SUPPORT
-    if (w >= 32 && svt_pack2d_16_bit_src_mul4 == svt_enc_msb_pack2d_avx512) {
-        svt_aom_highbd_10_fullpel_split_avx512(src, src_stride, src_2b, src_stride, dst, dst_stride, w, h, params);
-        return true;
-    }
-#endif
-    svt_aom_highbd_10_fullpel_split_avx2(src, src_stride, src_2b, src_stride, dst, dst_stride, w, h, params);
-#else
-    svt_aom_highbd_10_fullpel_split_neon(src, src_stride, src_2b, src_stride, dst, dst_stride, w, h, params);
-#endif
+    svt_aom_highbd_10_convolve_x_sr_dual_neon(src, src_stride, dst, w, cmp, w, w, h, &filter_params_x, sp.subpel_x);
     return true;
 }
 #endif
 
-void svt_inter_predictor_light_pd1(uint8_t* src, uint8_t* src_2b, int32_t src_stride, uint8_t* dst, int32_t dst_stride,
-                                   int32_t w, int32_t h, InterpFilters interp_filters, SubpelParams* subpel_params,
+void svt_inter_predictor_light_pd1(uint8_t* src, int32_t src_stride, uint8_t* dst, int32_t dst_stride, int32_t w,
+                                   int32_t h, InterpFilters interp_filters, SubpelParams* subpel_params,
                                    ConvolveParams* conv_params, int32_t bd) {
-#if (defined(ARCH_AARCH64) || defined(ARCH_X86_64)) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-    if (svt_aom_try_highbd_fullpel_split(
-            src, src_2b, src_stride, (uint16_t*)dst, dst_stride, w, h, subpel_params, conv_params, bd)) {
-        return;
-    }
-#endif
-
     InterpFilterParams filter_params_x, filter_params_y;
     av1_get_convolve_filter_params(interp_filters, &filter_params_x, &filter_params_y, w, h);
     const int32_t is_scaled = has_scale(subpel_params->xs, subpel_params->ys);
 
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     if (bd > EB_EIGHT_BIT) {
-        // for super-res, the reference frame block might be 2x than predictor in maximum
-        // for reference scaling, it might be 4x since both width and height is scaled 2x
-        // should pack enough buffer for scaled reference
-        DECLARE_ALIGNED(16, uint16_t, src16[PACKED_BUFFER_SIZE * 4]);
-        int32_t src_stride16;
-        // pack the reference into temp 16bit buffer
-        uint8_t  offset_x       = INTERPOLATION_OFFSET;
-        uint8_t  offset_y       = INTERPOLATION_OFFSET;
-        uint32_t packed_extra_x = 2 * offset_x;
-#if defined(ARCH_AARCH64) || defined(ARCH_X86_64)
-        const bool compound = conv_params->is_compound;
-#if defined(ARCH_X86_64)
-        const aom_highbd_convolve_fn_t filter = svt_aom_convolveHbd[1][1][compound];
-        const bool                     compact_filter =
-#if EN_AVX512_SUPPORT
-            filter == (compound ? svt_av1_highbd_jnt_convolve_2d_avx512 : svt_av1_highbd_convolve_2d_sr_avx512) ||
-#endif
-            filter == (compound ? svt_av1_highbd_jnt_convolve_2d_avx2 : svt_av1_highbd_convolve_2d_sr_avx2);
-        // The AVX2 horizontal load uses three left and five right samples.
-        const int left_border = 3;
-#else
-        const bool compact_filter = svt_aom_convolveHbd[1][1][compound] ==
-            (compound ? svt_av1_highbd_jnt_convolve_2d_neon : svt_av1_highbd_convolve_2d_sr_neon);
-        const int left_border = 4;
-#endif
-        const bool use_compact = compact_filter && !is_scaled && bd == EB_TEN_BIT && w >= 8 && !(w & 7) && h >= 4 &&
-            !(h & 3) && filter_params_x.taps == SUBPEL_TAPS && filter_params_y.taps == SUBPEL_TAPS &&
-            (subpel_params->subpel_x >> SCALE_EXTRA_BITS) && (subpel_params->subpel_y >> SCALE_EXTRA_BITS);
-        if (use_compact) {
-            offset_x       = left_border;
-            offset_y       = 4;
-            packed_extra_x = 8;
-        }
-#endif
-        uint32_t width_scale  = 1;
-        uint32_t height_scale = 1;
-        if (is_scaled) {
-            width_scale  = subpel_params->xs != SCALE_SUBPEL_SHIFTS ? 2 : 1;
-            height_scale = subpel_params->ys != SCALE_SUBPEL_SHIFTS ? 2 : 1;
-        }
-        // optimize stride from MAX_SB_SIZE to bwidth to minimum the block buffer size
-        src_stride16 = w * width_scale + packed_extra_x;
-        // 16-byte align of src16
-        if (src_stride16 % 8) {
-            src_stride16 = ALIGN_POWER_OF_TWO(src_stride16, 3);
-        }
-
-#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-        if (use_compact) {
-            svt_enc_msb_pack2d_neon(src - offset_x - offset_y * src_stride,
-                                    src_stride,
-                                    src_2b - offset_x - offset_y * src_stride,
-                                    src16,
-                                    src_stride,
-                                    src_stride16,
-                                    w + 2 * offset_x,
-                                    h + 2 * offset_y);
-        } else {
-#endif
-            svt_aom_pack_block(src - offset_x - (offset_y * src_stride),
-                               src_stride,
-                               src_2b - offset_x - (offset_y * src_stride),
-                               src_stride,
-                               src16,
-                               src_stride16,
-                               w * width_scale + packed_extra_x,
-                               h * height_scale + (offset_y << 1));
-#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-        }
-#endif
-        uint16_t* src_10b = src16 + offset_x + (offset_y * src_stride16);
+        uint16_t* src_10b = (uint16_t*)src;
         uint16_t* dst16   = (uint16_t*)dst;
 
         if (is_scaled) {
             svt_av1_highbd_convolve_2d_scale(src_10b,
-                                             src_stride16,
+                                             src_stride,
                                              dst16,
                                              dst_stride,
                                              w,
@@ -1435,7 +1369,7 @@ void svt_inter_predictor_light_pd1(uint8_t* src, uint8_t* src_2b, int32_t src_st
             SubpelParams sp = *subpel_params;
             revert_scale_extra_bits(&sp);
             svt_aom_convolveHbd[sp.subpel_x != 0][sp.subpel_y != 0][conv_params->is_compound](src_10b,
-                                                                                              src_stride16,
+                                                                                              src_stride,
                                                                                               dst16,
                                                                                               dst_stride,
                                                                                               w,
@@ -1450,7 +1384,6 @@ void svt_inter_predictor_light_pd1(uint8_t* src, uint8_t* src_2b, int32_t src_st
     } else
 #else
     UNUSED(bd);
-    UNUSED(src_2b);
 #endif
     {
         if (is_scaled) {

@@ -106,6 +106,8 @@ typedef struct EbTplReferenceObjectDescInitData {
 /**************************************
  * Extern Function Declarations
  **************************************/
+EbErrorType svt_aom_reference_picture_create(EbPictureBufferDesc** pic, const EbPictureBufferDescInitData* init);
+void svt_aom_store_reference_picture(EbPictureBufferDesc* pic, const EbPictureBufferDesc* src, int ss_x, int ss_y);
 EbErrorType svt_reference_object_creator(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr);
 EbErrorType svt_reference_object_reset(EbReferenceObject* obj, SequenceControlSet* scs);
 

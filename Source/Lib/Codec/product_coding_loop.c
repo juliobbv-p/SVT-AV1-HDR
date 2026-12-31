@@ -51,8 +51,6 @@ uint64_t svt_spatial_full_distortion_ssim_kernel(uint8_t* input, uint32_t input_
                                                  uint32_t area_width, uint32_t area_height, bool hbd, double ac_bias);
 void     aom_av1_set_ssim_rdmult(ModeDecisionContext* ctx, PictureControlSet* pcs, const int mi_row, const int mi_col);
 
-static const EbPredictionFunc product_prediction_fun_table_pd0[2]       = {svt_av1_intra_prediction,
-                                                                           svt_aom_inter_pu_prediction_av1_pd0};
 static const EbPredictionFunc product_prediction_fun_table_light_pd1[2] = {svt_av1_intra_prediction,
                                                                            svt_aom_inter_pu_prediction_av1_light_pd1};
 static const EbPredictionFunc product_prediction_fun_table[2]           = {svt_av1_intra_prediction,
@@ -1001,7 +999,7 @@ static void product_coding_loop_init_fast_loop(PictureControlSet* pcs, ModeDecis
 // A prediction-only metric; PD0 has no mode/MV rate at this stage.
 static uint64_t pd0_prediction_distortion(PictureControlSet* pcs, ModeDecisionContext* ctx,
                                           ModeDecisionCandidateBuffer* cand_bf, EbPictureBufferDesc* input,
-                                          uint32_t src_offset, uint32_t pred_offset) {
+                                          uint32_t src_offset) {
     const bool           hbd    = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md);
     const uint32_t       width  = ctx->blk_geom->bwidth;
     const uint32_t       height = ctx->blk_geom->bheight;
@@ -1013,7 +1011,7 @@ static uint64_t pd0_prediction_distortion(PictureControlSet* pcs, ModeDecisionCo
                                                                src_offset,
                                                                input->y_stride,
                                                                pred->y_buffer,
-                                                               pred_offset,
+                                                               0,
                                                                pred->y_stride,
                                                                width,
                                                                height,
@@ -1030,7 +1028,7 @@ static uint64_t pd0_prediction_distortion(PictureControlSet* pcs, ModeDecisionCo
                                                 src_offset,
                                                 input->y_stride,
                                                 pred->y_buffer,
-                                                pred_offset,
+                                                0,
                                                 pred->y_stride,
                                                 width,
                                                 height,
@@ -1042,22 +1040,14 @@ static uint64_t pd0_prediction_distortion(PictureControlSet* pcs, ModeDecisionCo
         unsigned int            sse;
         if (hbd) {
             const uint16_t* src_y  = (uint16_t*)input->y_buffer + src_offset;
-            const uint16_t* pred_y = (uint16_t*)pred->y_buffer + pred_offset;
+            const uint16_t* pred_y = (uint16_t*)pred->y_buffer;
             distortion             = fn->vf_hbd_10(
                 CONVERT_TO_BYTEPTR(pred_y), pred->y_stride, CONVERT_TO_BYTEPTR(src_y), input->y_stride, &sse);
         } else {
-            distortion = fn->vf(
-                pred->y_buffer + pred_offset, pred->y_stride, input->y_buffer + src_offset, input->y_stride, &sse);
+            distortion = fn->vf(pred->y_buffer, pred->y_stride, input->y_buffer + src_offset, input->y_stride, &sse);
         }
     }
     return distortion;
-}
-
-static void fast_loop_core_pd0(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs, ModeDecisionContext* ctx,
-                               EbPictureBufferDesc* input_pic, uint32_t input_origin_index, uint32_t cu_origin_index) {
-    product_prediction_fun_table_pd0[is_inter_mode(cand_bf->cand->block_mi.mode)](
-        SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), ctx, pcs, cand_bf);
-    *cand_bf->fast_cost = pd0_prediction_distortion(pcs, ctx, cand_bf, input_pic, input_origin_index, cu_origin_index);
 }
 
 // Light PD1 fast loop core; assumes luma only, 8bit only, and that SSD is not used.
@@ -1133,6 +1123,17 @@ static void fast_loop_core_light_pd1(ModeDecisionCandidateBuffer* cand_bf, Pictu
     }
 }
 
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+static INLINE void copy_fast_luma(ModeDecisionCandidateBuffer* bf, const BlockGeom* geom) {
+    svt_av1_copy_wxh_16bit((uint16_t*)bf->fast_y,
+                           bf->fast_y_stride,
+                           (uint16_t*)bf->pred->y_buffer,
+                           bf->pred->y_stride,
+                           geom->bheight,
+                           geom->bwidth);
+}
+#endif
+
 static void obmc_trans_face_off(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs, ModeDecisionContext* ctx,
                                 EbPictureBufferDesc* input_pic, BlockLocation* loc) {
     const uint32_t input_origin_index = loc->input_origin_index;
@@ -1191,6 +1192,12 @@ static void obmc_trans_face_off(ModeDecisionCandidateBuffer* cand_bf, PictureCon
 
             // Prediction
             ctx->uv_intra_comp_only = false;
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+            // Blend OBMC in a separate buffer to preserve the translation if it wins.
+            if (cand_bf->fast_y) {
+                copy_fast_luma(cand_bf, ctx->blk_geom);
+            }
+#endif
             svt_aom_inter_pu_prediction_av1_obmc(SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), ctx, pcs, cand_bf);
 
             // Distortion
@@ -1358,8 +1365,26 @@ void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs
     EbPictureBufferDesc*   pred        = cand_bf->pred;
     // Prediction
     ctx->uv_intra_comp_only = false;
-    product_prediction_fun_table[is_inter_mode(cand->block_mi.mode) || cand->block_mi.use_intrabc](
-        SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), ctx, pcs, cand_bf);
+    // Defer copying predictors until the class winners are known.
+    uint32_t ref_y_stride = 0;
+
+    const uint16_t* ref_y = NULL;
+    if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) && ctx->md_stage == MD_STAGE_0 && ctx->pd_pass == PD_PASS_1 &&
+        is_inter_mode(cand->block_mi.mode) && !ctx->mds_do_ifs && ctx->mds0_ctrls.mds0_dist_type != SSD &&
+        !ctx->mds0_use_hadamard_blk) {
+        ref_y = svt_aom_fast_luma_ref(pcs, ctx, cand, &ref_y_stride);
+    }
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    cand_bf->fast_y        = ref_y;
+    cand_bf->fast_y_stride = ref_y_stride;
+#endif
+    if (ref_y) {
+        cand_bf->valid_luma_pred = 0;
+        cand_bf->dct_dct_key     = 0;
+    } else {
+        product_prediction_fun_table[is_inter_mode(cand->block_mi.mode) || cand->block_mi.use_intrabc](
+            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), ctx, pcs, cand_bf);
+    }
     if (ctx->mds0_ctrls.mds0_dist_type == SSD) {
         EbSpatialFullDistType spatial_full_dist_type_fun = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)
             ? svt_full_distortion_kernel16_bits
@@ -1418,10 +1443,14 @@ void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs
         } else {
             const AomVarianceFnPtr* fn_ptr = &svt_aom_mefn_ptr[ctx->blk_geom->bsize];
             unsigned int            sse;
-            uint16_t*               pred_y = ((uint16_t*)pred->y_buffer);
+            const uint16_t*         pred_y = ref_y ? ref_y : ((uint16_t*)pred->y_buffer);
             uint16_t*               src_y  = ((uint16_t*)input_pic->y_buffer) + input_origin_index;
-            cand_bf->luma_fast_dist        = fn_ptr->vf_hbd_10(
-                CONVERT_TO_BYTEPTR(pred_y), pred->y_stride, CONVERT_TO_BYTEPTR(src_y), input_pic->y_stride, &sse);
+
+            cand_bf->luma_fast_dist = fn_ptr->vf_hbd_10(CONVERT_TO_BYTEPTR(pred_y),
+                                                        ref_y ? ref_y_stride : pred->y_stride,
+                                                        CONVERT_TO_BYTEPTR(src_y),
+                                                        input_pic->y_stride,
+                                                        &sse);
         }
         // Shift variance by 4 because we use full lambda in the cost (since variance is proportional to sse)
         // and full lambda is set with the expectation the variance is a squared metric shifted by 4 (the same
@@ -1464,7 +1493,7 @@ void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs
         *(cand_bf->fast_cost) = av1_product_fast_cost_func_table[is_inter_mode(cand->block_mi.mode)](
             pcs, ctx, cand_bf, full_lambda, luma_fast_dist);
     }
-    cand_bf->valid_luma_pred = 1;
+    cand_bf->valid_luma_pred = ref_y ? 0 : 1;
 
     if (SVT_EFFECTIVE_OBMC(ctx->obmc_ctrls.enabled) && ctx->obmc_ctrls.trans_face_off == 1) {
         obmc_trans_face_off(cand_bf, pcs, ctx, input_pic, loc);
@@ -1645,20 +1674,28 @@ static bool perform_ind_uv_search_last_mds(ModeDecisionContext* ctx, ModeDecisio
     return (mds3_intra_count > 0);
 }
 
-static void md_stage_0_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, uint32_t fast_cand_count,
-                           EbPictureBufferDesc* input_pic, uint32_t input_origin_index, uint32_t blk_origin_index) {
-    uint32_t cand_buff_idx = 0;
-    for (uint32_t cand_idx = 0; cand_idx < fast_cand_count; cand_idx++) {
-        ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[cand_buff_idx];
-        cand_bf->cand                        = &ctx->fast_cand_array[cand_idx];
-
-        // Initialize tx_depth
-        cand_bf->cand->block_mi.tx_depth = 0;
-        fast_loop_core_pd0(cand_bf, pcs, ctx, input_pic, input_origin_index, blk_origin_index);
-        if (*cand_bf->fast_cost < ctx->mds0_best_cost) {
-            ctx->mds0_best_cost = *cand_bf->fast_cost;
-            ctx->mds0_best_idx  = cand_buff_idx;
-            cand_buff_idx       = !cand_buff_idx;
+static void md_stage_0_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, uint32_t count, EbPictureBufferDesc* input,
+                           uint32_t origin, EbPictureBufferDesc view[2]) {
+    // PD0 alternates two buffers. A predictor may reference packed luma until reconstruction.
+    uint32_t slot = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        ModeDecisionCandidateBuffer* bf = &ctx->cand_bf_pool[slot];
+        bf->cand                        = &ctx->fast_cand_array[i];
+        bf->cand->block_mi.tx_depth     = 0;
+        bf->pred                        = &ctx->cand_pred_pool.descs[slot];
+        if (is_inter_mode(bf->cand->block_mi.mode)) {
+            svt_aom_inter_pu_prediction_av1_pd0(ctx, pcs, bf, &view[slot]);
+        } else {
+            svt_av1_intra_prediction(SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), ctx, pcs, bf);
+        }
+        if (count == 1) {
+            return;
+        }
+        *bf->fast_cost = pd0_prediction_distortion(pcs, ctx, bf, input, origin);
+        if (*bf->fast_cost < ctx->mds0_best_cost) {
+            ctx->mds0_best_cost = *bf->fast_cost;
+            ctx->mds0_best_idx  = slot;
+            slot                = !slot;
         }
     }
 }
@@ -6094,69 +6131,22 @@ static COMPONENT_TYPE chroma_complexity_check(PictureControlSet* pcs, ModeDecisi
 
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
         if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
-            uint16_t* src_10b;
-            DECLARE_ALIGNED(16, uint16_t, packed_buf[PACKED_BUFFER_SIZE]);
-            // pack the reference into temp 16bit buffer
-            int32_t stride;
-
-            svt_aom_pack_block(ref_pic->y_buffer + src_y_offset,
-                               ref_pic->y_stride << shift,
-                               ref_pic->y_buffer_bit_inc + src_y_offset,
-                               ref_pic->y_stride_bit_inc << shift,
-                               (uint16_t*)packed_buf,
-                               MAX_SB_SIZE,
-                               ctx->blk_geom->bwidth_uv,
-                               ctx->blk_geom->bheight_uv >> shift);
-
-            src_10b = (uint16_t*)packed_buf;
-            stride  = MAX_SB_SIZE;
-
-            // Y dist only computed over UV size so SADs are comparable
-            y_dist = sad_16b_kernel(((uint16_t*)input_pic->y_buffer) + loc->input_origin_index,
+            y_dist  = sad_16b_kernel(((uint16_t*)input_pic->y_buffer) + loc->input_origin_index,
                                     input_pic->y_stride << shift,
-                                    src_10b,
-                                    stride,
+                                    (uint16_t*)ref_pic->ref16->y_buffer + src_y_offset,
+                                    ref_pic->y_stride << shift,
                                     ctx->blk_geom->bheight_uv >> shift,
                                     ctx->blk_geom->bwidth_uv);
-
-            // pack the reference into temp 16bit buffer
-
-            svt_aom_pack_block(ref_pic->u_buffer + src_cb_offset,
-                               ref_pic->u_stride << shift,
-                               ref_pic->u_buffer_bit_inc + src_cb_offset,
-                               ref_pic->u_stride_bit_inc << shift,
-                               (uint16_t*)packed_buf,
-                               MAX_SB_SIZE,
-                               ctx->blk_geom->bwidth_uv,
-                               ctx->blk_geom->bheight_uv >> shift);
-
-            src_10b = (uint16_t*)packed_buf;
-            stride  = MAX_SB_SIZE;
-
             cb_dist = sad_16b_kernel(((uint16_t*)input_pic->u_buffer) + loc->input_cb_origin_in_index,
                                      input_pic->u_stride << shift,
-                                     src_10b,
-                                     stride,
+                                     (uint16_t*)ref_pic->ref16->u_buffer + src_cb_offset,
+                                     ref_pic->u_stride << shift,
                                      ctx->blk_geom->bheight_uv >> shift,
                                      ctx->blk_geom->bwidth_uv);
-
-            // pack the reference into temp 16bit buffer
-            svt_aom_pack_block(ref_pic->v_buffer + src_cr_offset,
-                               ref_pic->v_stride << shift,
-                               ref_pic->v_buffer_bit_inc + src_cr_offset,
-                               ref_pic->v_stride_bit_inc << shift,
-                               (uint16_t*)packed_buf,
-                               MAX_SB_SIZE,
-                               ctx->blk_geom->bwidth_uv,
-                               ctx->blk_geom->bheight_uv >> shift);
-
-            src_10b = (uint16_t*)packed_buf;
-            stride  = MAX_SB_SIZE;
-
             cr_dist = sad_16b_kernel(((uint16_t*)input_pic->v_buffer) + loc->input_cb_origin_in_index,
                                      input_pic->v_stride << shift,
-                                     src_10b,
-                                     stride,
+                                     (uint16_t*)ref_pic->ref16->v_buffer + src_cr_offset,
+                                     ref_pic->v_stride << shift,
                                      ctx->blk_geom->bheight_uv >> shift,
                                      ctx->blk_geom->bwidth_uv);
         } else
@@ -8397,7 +8387,6 @@ static void md_encode_block_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx
     }
 
     generate_md_stage_0_cand_pd0(ctx, &fast_candidate_total_count, pcs);
-
     // Only access neighbors when this pass initialized the corresponding array.
     if (!ctx->skip_intra && ctx->pd0_use_src_samples) {
         prepare_pd0_source_neighbors(ctx, input_pic, input_origin_index);
@@ -8405,18 +8394,9 @@ static void md_encode_block_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx
     ctx->md_stage       = MD_STAGE_0;
     ctx->mds0_best_idx  = 0;
     ctx->mds0_best_cost = (uint64_t)~0;
-    assert(fast_candidate_total_count <= ctx->max_nics && "not enough cand buffers");
-    // If only one candidate, only need to perform compensation, not distortion calc
-    // unless if VLPD0 where mds0 will become the last stage and SSD is needed
-    if (fast_candidate_total_count == 1 && ctx->pd0_ctrls.pd0_level < PD0_LVL_6) {
-        ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[0];
-        cand_bf->cand                        = &ctx->fast_cand_array[0];
-        cand_bf->cand->block_mi.tx_depth     = 0;
-        product_prediction_fun_table_pd0[is_inter_mode(cand_bf->cand->block_mi.mode)](
-            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), ctx, pcs, cand_bf);
-    } else {
-        md_stage_0_pd0(pcs, ctx, fast_candidate_total_count, input_pic, input_origin_index, blk_origin_index);
-    }
+    assert(ctx->max_nics >= 2); // PD0 alternates two buffers while scanning the fast list.
+    EbPictureBufferDesc view[2];
+    md_stage_0_pd0(pcs, ctx, fast_candidate_total_count, input_pic, input_origin_index, view);
     ctx->md_stage = MD_STAGE_3;
     md_stage_3_pd0(pcs, ctx, input_pic, input_origin_index, blk_origin_index);
     // Update the cost
@@ -8460,6 +8440,8 @@ static void md_encode_block_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx
 
         store_pd0_recon_neighbors(ctx, cand_bf->recon);
     }
+    ctx->cand_bf_pool[0].pred = &ctx->cand_pred_pool.descs[0];
+    ctx->cand_bf_pool[1].pred = &ctx->cand_pred_pool.descs[1];
 }
 
 int svt_aom_get_comp_group_idx_context_enc(const MacroBlockD* xd);
@@ -9438,6 +9420,9 @@ static void md_encode_block_internal(PictureControlSet* pcs, ModeDecisionContext
     }
     uint32_t fast_candidate_total_count;
     ctx->md_stage = MD_STAGE_0;
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    svt_aom_pred_cmp_cache_begin(pcs, ctx);
+#endif
     generate_md_stage_0_cand(pcs, ctx, pc_tree, &fast_candidate_total_count);
     if (pcs->slice_type != I_SLICE && ctx->approx_inter_rate < 2) {
         if (!ctx->shut_fast_rate) {
@@ -9544,6 +9529,9 @@ static void md_encode_block_internal(PictureControlSet* pcs, ModeDecisionContext
             buffer_start_idx += buffer_count_for_curr_class; //for next iteration.
         }
     }
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    svt_aom_pred_cmp_cache_end(ctx);
+#endif
     post_mds0_nic_pruning(pcs, ctx, best_md_stage_cost);
     // Use detector for applying TX shortcuts at MDS3; if MDS1 is performed, use that info to apply
     // shortcuts instead of MDS0 info
