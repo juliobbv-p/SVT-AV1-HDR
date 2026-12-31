@@ -1470,7 +1470,7 @@ EbErrorType svt_aom_full_cost_pd0(ModeDecisionContext* ctx, ModeDecisionCandidat
     const uint64_t partition_rate = ctx->blk_geom->bsize == BLOCK_4X4
         ? 0
         : ctx->md_rate_est_ctx->partition_fac_bits[0][PARTITION_NONE];
-    *(cand_bf->full_cost)         = RDCOST(lambda, coeff_rate + partition_rate, y_distortion[0]);
+    cand_bf->full_cost            = RDCOST(lambda, coeff_rate + partition_rate, y_distortion[0]);
     return return_error;
 }
 
@@ -1590,13 +1590,13 @@ void svt_aom_full_cost(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDec
     }
 
     // Assign full cost
-    *(cand_bf->full_cost) = mode_cost;
-    cand_bf->total_rate   = mode_rate;
-    cand_bf->full_dist    = (uint32_t)mode_distortion;
+    cand_bf->full_cost  = mode_cost;
+    cand_bf->total_rate = mode_rate;
+    cand_bf->full_dist  = (uint32_t)mode_distortion;
     if (update_full_cost_ssim) {
         assert(ctx->pd_pass == PD_PASS_1);
         assert(ctx->md_stage == MD_STAGE_3);
-        *(cand_bf->full_cost_ssim) = RDCOST(lambda, mode_rate, mode_ssim_distortion);
+        cand_bf->full_cost_ssim = RDCOST(lambda, mode_rate, mode_ssim_distortion);
     }
 #if CONFIG_ENABLE_FAST_DECODE_3
     // Decoder-complexity cost of the additional luma transform blocks; affects decisions only, not total_rate
@@ -1604,9 +1604,9 @@ void svt_aom_full_cost(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDec
         const uint32_t txb_count = tx_blocks_per_depth[ctx->blk_geom->bsize][cand_bf->cand->block_mi.tx_depth];
         if (txb_count > 1) {
             const uint64_t dec_cost = RDCOST(lambda, ctx->dec_cost_ctrls.txsplit_rate * (txb_count - 1), 0);
-            *(cand_bf->full_cost) += dec_cost;
+            cand_bf->full_cost += dec_cost;
             if (update_full_cost_ssim) {
-                *(cand_bf->full_cost_ssim) += dec_cost;
+                cand_bf->full_cost_ssim += dec_cost;
             }
         }
     }

@@ -52,9 +52,6 @@ static void mode_decision_context_dctor(EbPtr p) {
     if (obj->palette_size_array_0) {
         EB_FREE_ARRAY(obj->palette_size_array_0);
     }
-    for (CandClass cand_class_it = CAND_CLASS_0; cand_class_it < CAND_CLASS_TOTAL; cand_class_it++) {
-        EB_FREE_ARRAY(obj->cand_buff_indices[cand_class_it]);
-    }
     EB_FREE_ARRAY(obj->best_candidate_index_array);
 
     EB_FREE_ARRAY(obj->above_txfm_context);
@@ -62,10 +59,7 @@ static void mode_decision_context_dctor(EbPtr p) {
     // Per-block coeff_tmp/recon_tmp are borrowed from these pools (freed once each).
     svt_aom_pic_buf_desc_pool_dctor(&obj->coeff_tmp_pool);
     svt_aom_pic_buf_desc_pool_dctor(&obj->recon_tmp_pool);
-    // cand_bf_ptr_array[] entries are borrowed from cand_bf_pool; free the pool + the (alias)
-    // pointer array once each — do NOT per-element delete.
     EB_FREE_ARRAY(obj->cand_bf_pool);
-    EB_FREE_ARRAY(obj->cand_bf_ptr_array);
     // Candidate pred/rec_coeff/quant are borrowed from these pools (freed once each).
     svt_aom_pic_buf_desc_pool_dctor(&obj->cand_pred_pool);
     svt_aom_pic_buf_desc_pool_dctor(&obj->cand_rec_coeff_pool);
@@ -85,9 +79,8 @@ static void mode_decision_context_dctor(EbPtr p) {
     EB_FREE_ALIGNED_ARRAY(obj->seg_mask_buf);
     EB_FREE_ARRAY(obj->fast_cand_array);
     EB_FREE_ARRAY(obj->injected_mvs);
-    EB_FREE_ARRAY(obj->injected_ref_types);
+    EB_FREE_ARRAY(obj->cand_order);
     EB_FREE_ARRAY(obj->fast_cost_array);
-    EB_FREE_ARRAY(obj->full_cost_array);
     EB_FREE_ARRAY(obj->md_blk_index);
     EB_FREE_ARRAY(obj->md_av1xd);
     EB_FREE_ARRAY(obj->md_recon_edges);
@@ -96,7 +89,6 @@ static void mode_decision_context_dctor(EbPtr p) {
     EB_FREE_ARRAY(obj->mds);
     EB_FREE_ARRAY(obj->pc_tree);
     EB_FREE_ARRAY(obj->tested_blk);
-    EB_FREE_ARRAY(obj->uv_cand_buff_indices);
     obj->blocks_to_alloc = 0;
     EB_FREE_ARRAY(obj->md_blk_arr_nsq);
     EB_FREE_ARRAY(obj->pd0_fullpel_var);
@@ -143,12 +135,7 @@ static void mode_decision_context_dctor(EbPtr p) {
     EB_DELETE(obj->scratch_prediction_ptr);
     EB_DELETE(obj->temp_residual);
     EB_DELETE(obj->temp_recon_ptr);
-    EB_FREE_ARRAY(obj->full_cost_ssim_array);
 }
-
-void svt_aom_set_nics(SequenceControlSet* scs, NicScalingCtrls* scaling_ctrls, uint32_t mds1_count[CAND_CLASS_TOTAL],
-                      uint32_t mds2_count[CAND_CLASS_TOTAL], uint32_t mds3_count[CAND_CLASS_TOTAL], uint8_t pic_type,
-                      uint32_t qp);
 
 static void setup_mds(SequenceControlSet* scs, MdScan* mds, uint32_t* mds_idx, int index, BlockSize bsize,
                       const int min_sq_size) {
@@ -244,50 +231,8 @@ EbErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequenc
     ctx->mode_decision_configuration_input_fifo_ptr = mode_decision_configuration_input_fifo_ptr;
     ctx->mode_decision_output_fifo_ptr              = mode_decision_output_fifo_ptr;
 
-    // Maximum number of candidates MD can support
-    // determine MAX_NICS for a given preset
-    // get the min scaling level (the smallest scaling level is the most conservative)
-    uint8_t min_nic_scaling_level = NICS_SCALING_LEVELS - 1;
-    uint8_t stage1_scaling_num;
-    if (allintra) {
-        uint8_t nic_level  = svt_aom_get_nic_level_allintra(enc_mode);
-        stage1_scaling_num = MD_STAGE_NICS_SCAL_NUM[svt_aom_set_nic_controls(NULL, nic_level)][MD_STAGE_1];
-    } else if (rtc_tune) {
-        uint8_t nic_level  = svt_aom_get_nic_level_rtc(enc_mode);
-        stage1_scaling_num = MD_STAGE_NICS_SCAL_NUM[svt_aom_set_nic_controls(NULL, nic_level)][MD_STAGE_1];
-    } else {
-        for (uint8_t is_base = 0; is_base < 2; is_base++) {
-            uint8_t nic_level         = svt_aom_get_nic_level_default(enc_mode, is_base);
-            uint8_t nic_scaling_level = svt_aom_set_nic_controls(NULL, nic_level);
-            min_nic_scaling_level     = MIN(min_nic_scaling_level, nic_scaling_level);
-        }
+    uint32_t max_nics = svt_aom_max_nics(scs, enc_mode, allintra, rtc_tune);
 
-        stage1_scaling_num = MD_STAGE_NICS_SCAL_NUM[min_nic_scaling_level][MD_STAGE_1];
-    }
-    // scale max_nics
-    uint32_t max_nics = 0;
-    {
-        NicScalingCtrls scaling_ctrls;
-        scaling_ctrls.stage1_scaling_num = stage1_scaling_num;
-        scaling_ctrls.stage2_scaling_num = stage1_scaling_num;
-        scaling_ctrls.stage3_scaling_num = stage1_scaling_num;
-        uint32_t mds1_count[CAND_CLASS_TOTAL];
-        uint32_t mds2_count[CAND_CLASS_TOTAL];
-        uint32_t mds3_count[CAND_CLASS_TOTAL];
-        for (uint8_t pic_type = 0; pic_type < NICS_PIC_TYPE; pic_type++) {
-            for (uint8_t qp = MIN_QP_VALUE; qp <= MAX_QP_VALUE; qp++) {
-                svt_aom_set_nics(scs, &scaling_ctrls, mds1_count, mds2_count, mds3_count, pic_type, qp);
-
-                uint32_t nics = 0;
-                for (CandClass cidx = CAND_CLASS_0; cidx < CAND_CLASS_TOTAL; cidx++) {
-                    nics += mds1_count[cidx];
-                }
-                max_nics = MAX(max_nics, nics);
-            }
-        }
-    }
-
-    // If independent chroma search is used, need to allocate additional 84 candidate buffers
     bool is_chroma_mode_0;
     if (allintra) {
         is_chroma_mode_0 = svt_aom_set_chroma_controls(NULL, svt_aom_get_chroma_level_allintra(enc_mode)) ==
@@ -303,11 +248,10 @@ EbErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequenc
             }
         }
     }
-    const uint8_t ind_uv_cands = is_chroma_mode_0 ? 84 : 0;
+    const uint8_t ind_uv_cands = is_chroma_mode_0 ? MAX_INDEPENDENT_UV_CANDIDATES : 0;
     max_nics += CAND_CLASS_TOTAL; //need one extra temp buffer for each fast loop call
     ctx->max_nics    = max_nics;
     ctx->max_nics_uv = max_nics + ind_uv_cands;
-    EB_MALLOC_ARRAY(ctx->uv_cand_buff_indices, ctx->max_nics_uv);
     // Cfl scratch memory
     if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) > EB_8_BIT_MD) {
         EB_MALLOC_ALIGNED(ctx->cfl_temp_luma_recon16bit, sizeof(uint16_t) * sb_size * sb_size);
@@ -406,7 +350,7 @@ EbErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequenc
     }
     svt_aom_assert_err(max_can_count > ind_uv_cands, "Max. candidates is too low");
     EB_MALLOC_ARRAY(ctx->injected_mvs, (uint16_t)(max_can_count - ind_uv_cands));
-    EB_MALLOC_ARRAY(ctx->injected_ref_types, (max_can_count - ind_uv_cands));
+    EB_MALLOC_ARRAY(ctx->cand_order, max_can_count);
 
     // Set buffers for MD palette search to NULL; will be init'd at runtime if needed
     ctx->palette_buffer       = NULL;
@@ -415,8 +359,6 @@ EbErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequenc
 
     // Cost Arrays
     EB_MALLOC_ARRAY(ctx->fast_cost_array, ctx->max_nics_uv);
-    EB_MALLOC_ARRAY(ctx->full_cost_array, ctx->max_nics_uv);
-    EB_MALLOC_ARRAY(ctx->full_cost_ssim_array, ctx->max_nics_uv);
     // Candidate Buffers
     EB_NEW(ctx->cand_bf_tx_depth_1,
            svt_aom_mode_decision_scratch_cand_bf_ctor,
@@ -499,130 +441,91 @@ EbErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequenc
             return err;
         }
     }
-    for (CandClass cand_class_it = CAND_CLASS_0; cand_class_it < CAND_CLASS_TOTAL; cand_class_it++) {
-        EB_MALLOC_ARRAY(ctx->cand_buff_indices[cand_class_it], ctx->max_nics_uv);
-    }
-
+    // Compact the sorted luma indices in place. The chroma indices follow the luma slots.
     EB_MALLOC_ARRAY(ctx->best_candidate_index_array, ctx->max_nics_uv);
     EB_MALLOC_ARRAY(ctx->above_txfm_context, (sb_size >> MI_SIZE_LOG2));
     EB_MALLOC_ARRAY(ctx->left_txfm_context, (sb_size >> MI_SIZE_LOG2));
-    EbPictureBufferDescInitData thirty_two_width_picture_buffer_desc_init_data;
-    EbPictureBufferDescInitData picture_buffer_desc_init_data;
-
-    picture_buffer_desc_init_data.max_width          = sb_size;
-    picture_buffer_desc_init_data.max_height         = sb_size;
-    picture_buffer_desc_init_data.bit_depth          = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT;
-    picture_buffer_desc_init_data.color_format       = color_format;
-    picture_buffer_desc_init_data.buffer_enable_mask = PICTURE_BUFFER_DESC_FULL_MASK;
-    picture_buffer_desc_init_data.border             = 0;
-    picture_buffer_desc_init_data.split_mode         = false;
-    picture_buffer_desc_init_data.is_16bit_pipeline  = false;
-
-    thirty_two_width_picture_buffer_desc_init_data.max_width          = sb_size;
-    thirty_two_width_picture_buffer_desc_init_data.max_height         = sb_size;
-    thirty_two_width_picture_buffer_desc_init_data.bit_depth          = EB_THIRTYTWO_BIT;
-    thirty_two_width_picture_buffer_desc_init_data.color_format       = color_format;
-    thirty_two_width_picture_buffer_desc_init_data.buffer_enable_mask = PICTURE_BUFFER_DESC_FULL_MASK;
-    thirty_two_width_picture_buffer_desc_init_data.border             = 0;
-    thirty_two_width_picture_buffer_desc_init_data.split_mode         = false;
-    thirty_two_width_picture_buffer_desc_init_data.is_16bit_pipeline  = false;
-    // Per-transform-type recon/coeff buffers share one backing allocation each.
-    EbErrorType tx_err;
-    if ((tx_err = svt_aom_pic_buf_desc_pool_ctor(
-             &ctx->tx_recon_coeff_pool, &thirty_two_width_picture_buffer_desc_init_data, TX_TYPES)) != EB_ErrorNone) {
+    EbPictureBufferDescInitData picture_buffer_desc_init_data = {
+        .max_width          = sb_size,
+        .max_height         = sb_size,
+        .bit_depth          = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
+        .color_format       = color_format,
+        .buffer_enable_mask = PICTURE_BUFFER_DESC_FULL_MASK};
+    EbPictureBufferDescInitData coeff_init = picture_buffer_desc_init_data;
+    coeff_init.bit_depth                   = EB_THIRTYTWO_BIT;
+    // Only SSIM needs all transform trials. Otherwise keep the winner and one challenger.
+    // The mode candidate supplies slot 0.
+    const bool                  keep_all = scs->static_config.tune == TUNE_SSIM || scs->static_config.tune == TUNE_IQ;
+    const uint32_t              scratch_count = keep_all ? TX_TYPES - 1 : 1;
+    EbPictureBufferDescInitData scratch       = coeff_init;
+    scratch.buffer_enable_mask                = PICTURE_BUFFER_DESC_LUMA_MASK;
+    EbErrorType tx_err = svt_aom_pic_buf_desc_pool_ctor(&ctx->tx_recon_coeff_pool, &scratch, scratch_count);
+    if (tx_err != EB_ErrorNone) {
         return tx_err;
     }
-    if ((tx_err = svt_aom_pic_buf_desc_pool_ctor(&ctx->tx_recon_pool, &picture_buffer_desc_init_data, TX_TYPES)) !=
-        EB_ErrorNone) {
+    tx_err = svt_aom_pic_buf_desc_pool_ctor(&ctx->tx_quant_coeff_pool, &scratch, scratch_count);
+    if (tx_err != EB_ErrorNone) {
         return tx_err;
     }
-    if ((tx_err = svt_aom_pic_buf_desc_pool_ctor(
-             &ctx->tx_quant_coeff_pool, &thirty_two_width_picture_buffer_desc_init_data, TX_TYPES)) != EB_ErrorNone) {
+    scratch.bit_depth = picture_buffer_desc_init_data.bit_depth;
+    tx_err            = svt_aom_pic_buf_desc_pool_ctor(&ctx->tx_recon_pool, &scratch, scratch_count);
+    if (tx_err != EB_ErrorNone) {
         return tx_err;
     }
-    EB_NEW(ctx->tx_coeffs, svt_picture_buffer_desc_ctor, (EbPtr)&thirty_two_width_picture_buffer_desc_init_data);
+    EB_NEW(ctx->tx_coeffs, svt_picture_buffer_desc_ctor, (EbPtr)&coeff_init);
     EB_NEW(ctx->scratch_prediction_ptr, svt_picture_buffer_desc_ctor, (EbPtr)&picture_buffer_desc_init_data);
-    EbPictureBufferDescInitData double_width_picture_buffer_desc_init_data;
-    double_width_picture_buffer_desc_init_data.max_width          = sb_size;
-    double_width_picture_buffer_desc_init_data.max_height         = sb_size;
-    double_width_picture_buffer_desc_init_data.bit_depth          = EB_SIXTEEN_BIT;
-    double_width_picture_buffer_desc_init_data.color_format       = color_format;
-    double_width_picture_buffer_desc_init_data.buffer_enable_mask = PICTURE_BUFFER_DESC_FULL_MASK;
-    double_width_picture_buffer_desc_init_data.border             = 0;
-    double_width_picture_buffer_desc_init_data.split_mode         = false;
-    double_width_picture_buffer_desc_init_data.is_16bit_pipeline  = false;
-
-    // The temp_recon_ptr and temp_residual will be shared by all candidates
-    // If you want to do something with residual or recon, you need to create one
+    EbPictureBufferDescInitData residual_init = picture_buffer_desc_init_data;
+    residual_init.bit_depth                   = EB_SIXTEEN_BIT;
     EB_NEW(ctx->temp_recon_ptr, svt_picture_buffer_desc_ctor, (EbPtr)&picture_buffer_desc_init_data);
-    EB_NEW(ctx->temp_residual, svt_picture_buffer_desc_ctor, (EbPtr)&double_width_picture_buffer_desc_init_data);
+    EB_NEW(ctx->temp_residual, svt_picture_buffer_desc_ctor, (EbPtr)&residual_init);
 
-    // Candidate Buffers
-    EB_ALLOC_PTR_ARRAY(ctx->cand_bf_ptr_array, ctx->max_nics_uv);
-    // The candidate-buffer structs themselves share one backing allocation (calloc to match
-    // EB_NEW zero-init) instead of one allocation per candidate.
     EB_CALLOC_ARRAY(ctx->cand_bf_pool, ctx->max_nics_uv);
 
-    // pred/rec_coeff/quant for all candidates share one backing allocation each (instead of
-    // 3 allocations per candidate). Slots [0, max_nics) use the full luma+chroma mask; slots
-    // [max_nics, max_nics_uv) are chroma-only.
-    EbPictureBufferDescInitData* pred_id = NULL;
-    EbPictureBufferDescInitData* rc_id   = NULL;
-    EbPictureBufferDescInitData* q_id    = NULL;
-    EB_MALLOC_ARRAY(pred_id, ctx->max_nics_uv);
-    EB_MALLOC_ARRAY(rc_id, ctx->max_nics_uv);
-    EB_MALLOC_ARRAY(q_id, ctx->max_nics_uv);
+    // Preserve all predictions until ranking. Independent UV search uses its own chroma-only slots.
+    const uint32_t               coeff_slots  = keep_all ? ctx->max_nics : MIN(2u, ctx->max_nics);
+    const uint32_t               coeff_offset = ctx->max_nics - coeff_slots;
+    const uint32_t               coeff_count  = coeff_slots + ind_uv_cands;
+    EbPictureBufferDescInitData* id           = NULL;
+    EB_MALLOC_ARRAY(id, ctx->max_nics_uv);
     for (buffer_index = 0; buffer_index < ctx->max_nics_uv; ++buffer_index) {
-        const uint32_t mask                      = (buffer_index < ctx->max_nics) ? PICTURE_BUFFER_DESC_FULL_MASK
-                                                                                  : PICTURE_BUFFER_DESC_CHROMA_MASK;
-        pred_id[buffer_index].max_width          = sb_size;
-        pred_id[buffer_index].max_height         = sb_size;
-        pred_id[buffer_index].bit_depth          = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT;
-        pred_id[buffer_index].color_format       = color_format;
-        pred_id[buffer_index].buffer_enable_mask = mask;
-        pred_id[buffer_index].border             = 0;
-        pred_id[buffer_index].split_mode         = false;
-        pred_id[buffer_index].is_16bit_pipeline  = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) > EB_8_BIT_MD;
-        // rec_coeff / quant are identical but 32-bit.
-        rc_id[buffer_index]                   = pred_id[buffer_index];
-        rc_id[buffer_index].bit_depth         = EB_THIRTYTWO_BIT;
-        rc_id[buffer_index].is_16bit_pipeline = true;
-        q_id[buffer_index]                    = rc_id[buffer_index];
+        id[buffer_index]                   = picture_buffer_desc_init_data;
+        id[buffer_index].is_16bit_pipeline = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) > EB_8_BIT_MD;
+        if (buffer_index >= ctx->max_nics) {
+            // Both independent UV searches require a parent square smaller than 128.
+            id[buffer_index].max_width = id[buffer_index].max_height = 64;
+            id[buffer_index].buffer_enable_mask                      = PICTURE_BUFFER_DESC_CHROMA_MASK;
+        }
     }
-    EbErrorType cand_err = svt_aom_pic_buf_desc_pool_ctor_var(&ctx->cand_pred_pool, pred_id, ctx->max_nics_uv);
-    if (cand_err == EB_ErrorNone) {
-        cand_err = svt_aom_pic_buf_desc_pool_ctor_var(&ctx->cand_rec_coeff_pool, rc_id, ctx->max_nics_uv);
+    EbErrorType cand_err = svt_aom_pic_buf_desc_pool_ctor_var(&ctx->cand_pred_pool, id, ctx->max_nics_uv);
+    for (buffer_index = coeff_offset; buffer_index < ctx->max_nics_uv; ++buffer_index) {
+        id[buffer_index].bit_depth         = EB_THIRTYTWO_BIT;
+        id[buffer_index].is_16bit_pipeline = true;
     }
     if (cand_err == EB_ErrorNone) {
-        cand_err = svt_aom_pic_buf_desc_pool_ctor_var(&ctx->cand_quant_pool, q_id, ctx->max_nics_uv);
+        cand_err = svt_aom_pic_buf_desc_pool_ctor_var(&ctx->cand_rec_coeff_pool, id + coeff_offset, coeff_count);
     }
-    EB_FREE_ARRAY(pred_id);
-    EB_FREE_ARRAY(rc_id);
-    EB_FREE_ARRAY(q_id);
+    if (cand_err == EB_ErrorNone) {
+        cand_err = svt_aom_pic_buf_desc_pool_ctor_var(&ctx->cand_quant_pool, id + coeff_offset, coeff_count);
+    }
+    EB_FREE_ARRAY(id);
     if (cand_err != EB_ErrorNone) {
         return cand_err;
     }
     // Zeroed: the debug reuse check compares whole blocks, including coefficients a transform leaves unwritten
-    EB_CALLOC_ALIGNED_ARRAY(ctx->cand_dct_dct_coeff, (size_t)ctx->max_nics * MAX_TX_SQUARE);
+    EB_CALLOC_ALIGNED_ARRAY(ctx->cand_dct_dct_coeff, (size_t)ctx->max_nics * MAX_CODED_TX_SQUARE);
 
     for (buffer_index = 0; buffer_index < ctx->max_nics_uv; ++buffer_index) {
-        ctx->cand_bf_ptr_array[buffer_index] = &ctx->cand_bf_pool[buffer_index];
-        EbErrorType cbf_err = svt_aom_mode_decision_cand_bf_ctor(ctx->cand_bf_ptr_array[buffer_index],
-                                                                 &ctx->cand_pred_pool.descs[buffer_index],
-                                                                 &ctx->cand_rec_coeff_pool.descs[buffer_index],
-                                                                 &ctx->cand_quant_pool.descs[buffer_index],
-                                                                 ctx->temp_residual,
-                                                                 ctx->temp_recon_ptr,
-                                                                 &(ctx->fast_cost_array[buffer_index]),
-                                                                 &(ctx->full_cost_array[buffer_index]),
-                                                                 &(ctx->full_cost_ssim_array[buffer_index]));
-        if (cbf_err != EB_ErrorNone) {
-            return cbf_err;
-        }
+        ModeDecisionCandidateBuffer* bf = &ctx->cand_bf_pool[buffer_index];
+        bf->pred                        = &ctx->cand_pred_pool.descs[buffer_index];
+        const uint32_t slot             = buffer_index < ctx->max_nics ? 0 : buffer_index - coeff_offset;
+        bf->rec_coeff                   = &ctx->cand_rec_coeff_pool.descs[slot];
+        bf->quant                       = &ctx->cand_quant_pool.descs[slot];
+        bf->residual                    = ctx->temp_residual;
+        bf->recon                       = ctx->temp_recon_ptr;
+        bf->fast_cost                   = &ctx->fast_cost_array[buffer_index];
         // chroma-only slots never hold a luma candidate
         if (buffer_index < ctx->max_nics) {
-            ctx->cand_bf_ptr_array[buffer_index]->dct_dct_coeff = ctx->cand_dct_dct_coeff +
-                (size_t)buffer_index * MAX_TX_SQUARE;
+            bf->dct_dct_coeff = ctx->cand_dct_dct_coeff + (size_t)buffer_index * MAX_CODED_TX_SQUARE;
         }
     }
 

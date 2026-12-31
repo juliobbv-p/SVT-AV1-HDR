@@ -741,44 +741,21 @@ void av1_perform_inverse_transform_recon_luma(PictureControlSet* pcs, ModeDecisi
 static void av1_perform_inverse_transform_recon(PictureControlSet* pcs, ModeDecisionContext* ctx,
                                                 ModeDecisionCandidateBuffer* cand_bf, const BlockGeom* blk_geom,
                                                 bool spatial_sse_recon) {
+    assert(ctx->pd_pass == PD_PASS_1 && !ctx->mds_subres_step);
     const int      chroma_ss      = ctx->subsampling_x;
     const uint8_t  tx_depth       = cand_bf->cand->block_mi.tx_depth;
     const uint32_t tu_total_count = tx_blocks_per_depth[ctx->blk_geom->bsize][tx_depth];
     uint32_t       txb_itr        = 0;
     uint32_t       txb_1d_offset = 0, txb_1d_offset_uv = 0;
     const bool     is_inter       = is_inter_mode(cand_bf->cand->block_mi.mode) || cand_bf->cand->block_mi.use_intrabc;
-    const bool     y_recon_ready  = spatial_sse_recon && tx_depth == 0 && !ctx->mds_subres_step;
+    const bool     y_recon_ready  = spatial_sse_recon && tx_depth == 0;
     const bool     uv_recon_ready = spatial_sse_recon && ctx->mds_do_chroma && is_inter;
     do {
-        const uint32_t txb_origin_x = tx_org[ctx->blk_geom->bsize][is_inter][tx_depth][txb_itr].x;
-        const uint32_t txb_origin_y = tx_org[ctx->blk_geom->bsize][is_inter][tx_depth][txb_itr].y;
-        TxSize         tx_size      = tx_depth_to_tx_size[tx_depth][blk_geom->bsize];
-        const int      txb_width    = tx_size_wide[tx_size];
-        const int      txb_height   = tx_size_high[tx_size] >> ctx->mds_subres_step;
-        ;
-        if (ctx->mds_subres_step == 2) {
-            if (tx_size == TX_64X64) {
-                tx_size = TX_64X16;
-            } else if (tx_size == TX_32X32) {
-                tx_size = TX_32X8;
-            } else if (tx_size == TX_16X16) {
-                tx_size = TX_16X4;
-            } else {
-                assert(0);
-            }
-        } else if (ctx->mds_subres_step == 1) {
-            if (tx_size == TX_64X64) {
-                tx_size = TX_64X32;
-            } else if (tx_size == TX_32X32) {
-                tx_size = TX_32X16;
-            } else if (tx_size == TX_16X16) {
-                tx_size = TX_16X8;
-            } else if (tx_size == TX_8X8) {
-                tx_size = TX_8X4;
-            } else {
-                assert(0);
-            }
-        }
+        const uint32_t       txb_origin_x     = tx_org[ctx->blk_geom->bsize][is_inter][tx_depth][txb_itr].x;
+        const uint32_t       txb_origin_y     = tx_org[ctx->blk_geom->bsize][is_inter][tx_depth][txb_itr].y;
+        const TxSize         tx_size          = tx_depth_to_tx_size[tx_depth][blk_geom->bsize];
+        const int            txb_width        = tx_size_wide[tx_size];
+        const int            txb_height       = tx_size_high[tx_size];
         uint32_t             rec_luma_offset  = txb_origin_x + txb_origin_y * cand_bf->recon->y_stride;
         uint32_t             rec_cb_offset    = ((ROUND_UV_TO(txb_origin_x, chroma_ss) +
                                    ROUND_UV_TO(txb_origin_y, chroma_ss) * cand_bf->recon->u_stride) >>
@@ -792,7 +769,7 @@ static void av1_perform_inverse_transform_recon(PictureControlSet* pcs, ModeDeci
         // If bypassing encdec, update the recon pointer to copy the recon directly
         // into the buffer used for EncDec; avoids copy after this function call.
         // cand_bf->recon is only used to update other buffers after this point.
-        if (ctx->bypass_encdec && ctx->pd_pass == PD_PASS_1) {
+        if (ctx->bypass_encdec) {
             if (ctx->fixed_partition) {
                 svt_aom_get_recon_pic(pcs, &recon_buffer, SVT_EFFECTIVE_HBD_MD(ctx->hbd_md));
                 uint16_t org_x  = ctx->blk_org_x + tx_org[blk_geom->bsize][is_inter][tx_depth][txb_itr].x;
@@ -828,10 +805,10 @@ static void av1_perform_inverse_transform_recon(PictureControlSet* pcs, ModeDeci
                                                 ctx,
                                                 cand_bf->pred->y_buffer,
                                                 txb_origin_index,
-                                                cand_bf->pred->y_stride << ctx->mds_subres_step,
+                                                cand_bf->pred->y_stride,
                                                 recon_buffer->y_buffer,
                                                 rec_luma_offset,
-                                                recon_buffer->y_stride << ctx->mds_subres_step,
+                                                recon_buffer->y_stride,
                                                 (int32_t*)cand_bf->rec_coeff->y_buffer,
                                                 txb_1d_offset,
                                                 SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
@@ -839,43 +816,6 @@ static void av1_perform_inverse_transform_recon(PictureControlSet* pcs, ModeDeci
                                                 cand_bf->cand->transform_type[txb_itr],
                                                 PLANE_TYPE_Y,
                                                 (uint32_t)cand_bf->eob.y[txb_itr]);
-            if (ctx->mds_subres_step == 2) {
-                for (int i = 0; i < (txb_height * 4); i += 4) {
-                    if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
-                        memcpy(((uint16_t*)recon_buffer->y_buffer) + rec_luma_offset + (i + 1) * recon_buffer->y_stride,
-                               ((uint16_t*)recon_buffer->y_buffer) + rec_luma_offset + i * recon_buffer->y_stride,
-                               txb_width * sizeof(uint16_t));
-                        memcpy(((uint16_t*)recon_buffer->y_buffer) + rec_luma_offset + (i + 2) * recon_buffer->y_stride,
-                               ((uint16_t*)recon_buffer->y_buffer) + rec_luma_offset + i * recon_buffer->y_stride,
-                               txb_width * sizeof(uint16_t));
-                        memcpy(((uint16_t*)recon_buffer->y_buffer) + rec_luma_offset + (i + 3) * recon_buffer->y_stride,
-                               ((uint16_t*)recon_buffer->y_buffer) + rec_luma_offset + i * recon_buffer->y_stride,
-                               txb_width * sizeof(uint16_t));
-                    } else {
-                        memcpy(recon_buffer->y_buffer + rec_luma_offset + (i + 1) * recon_buffer->y_stride,
-                               recon_buffer->y_buffer + rec_luma_offset + i * recon_buffer->y_stride,
-                               txb_width);
-                        memcpy(recon_buffer->y_buffer + rec_luma_offset + (i + 2) * recon_buffer->y_stride,
-                               recon_buffer->y_buffer + rec_luma_offset + i * recon_buffer->y_stride,
-                               txb_width);
-                        memcpy(recon_buffer->y_buffer + rec_luma_offset + (i + 3) * recon_buffer->y_stride,
-                               recon_buffer->y_buffer + rec_luma_offset + i * recon_buffer->y_stride,
-                               txb_width);
-                    }
-                }
-            } else if (ctx->mds_subres_step) {
-                for (int i = 0; i < (txb_height * 2); i += 2) {
-                    if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
-                        memcpy(((uint16_t*)recon_buffer->y_buffer) + rec_luma_offset + (i + 1) * recon_buffer->y_stride,
-                               ((uint16_t*)recon_buffer->y_buffer) + rec_luma_offset + i * recon_buffer->y_stride,
-                               txb_width * sizeof(uint16_t));
-                    } else {
-                        memcpy(recon_buffer->y_buffer + rec_luma_offset + (i + 1) * recon_buffer->y_stride,
-                               recon_buffer->y_buffer + rec_luma_offset + i * recon_buffer->y_stride,
-                               txb_width);
-                    }
-                }
-            }
         } else {
             svt_av1_picture_copy_plane(PLANE_Y,
                                        cand_bf->pred,
@@ -883,7 +823,7 @@ static void av1_perform_inverse_transform_recon(PictureControlSet* pcs, ModeDeci
                                        recon_buffer,
                                        rec_luma_offset,
                                        txb_width,
-                                       txb_height << ctx->mds_subres_step,
+                                       txb_height,
                                        SVT_EFFECTIVE_HBD_MD(ctx->hbd_md));
         }
 
@@ -980,7 +920,7 @@ static void av1_perform_inverse_transform_recon(PictureControlSet* pcs, ModeDeci
                 txb_1d_offset_uv += chroma_txb_width * chroma_txb_height;
             }
         }
-        txb_1d_offset += txb_width * (txb_height << ctx->mds_subres_step);
+        txb_1d_offset += txb_width * txb_height;
         ++txb_itr;
     } while (txb_itr < tu_total_count);
 }
@@ -1061,7 +1001,7 @@ static void fast_loop_core_light_pd1(ModeDecisionCandidateBuffer* cand_bf, Pictu
     // If not first candidate to be tested, take advantage of known info to skip current candidate
     if (ctx->mds0_best_cost != (uint64_t)~0) {
         if (is_intra_mode(cand->block_mi.mode) && ctx->cand_reduction_ctrls.cand_elimination_ctrls.enabled) {
-            const uint64_t best_dist = ctx->cand_bf_ptr_array[ctx->mds0_best_idx]->luma_fast_dist;
+            const uint64_t best_dist = ctx->cand_bf_pool[ctx->mds0_best_idx].luma_fast_dist;
 
             // Use more aggressive dc_only_th at MDS0
             uint32_t th = cand->block_mi.mode != DC_PRED ? ctx->cand_reduction_ctrls.cand_elimination_ctrls.dc_only_th
@@ -1352,8 +1292,8 @@ uint32_t hadamard_path(ModeDecisionCandidateBuffer* cand_bf, ModeDecisionContext
     return (satd_cost);
 }
 
-void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs, ModeDecisionContext* ctx,
-                    EbPictureBufferDesc* input_pic, BlockLocation* loc) {
+static void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs, ModeDecisionContext* ctx,
+                           EbPictureBufferDesc* input_pic, BlockLocation* loc, uint64_t best, uint16_t threshold) {
     const uint32_t input_origin_index = loc->input_origin_index;
     uint64_t       luma_fast_dist;
     // 10bit lambda is shifted left by 4 to account for the difference in range between 8bit/10bit SSE. The 10bit variance function
@@ -1457,31 +1397,11 @@ void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs
         // shift is applied to sse in the full loop)
         luma_fast_dist = cand_bf->luma_fast_dist << 4;
     }
-    if (ctx->mds0_ctrls.pruning_method_th && ctx->pd_pass == PD_PASS_1) {
-        if (ctx->mds0_ctrls.pruning_method_th != (uint8_t)~0 &&
-            (MIN(ctx->md_me_dist, ctx->md_pme_dist) / (ctx->blk_geom->bwidth * ctx->blk_geom->bheight)) >
-                ctx->mds0_ctrls.pruning_method_th) {
-            if (ctx->mds0_ctrls.per_class_dist_to_cost_th[cand_bf->cand->cand_class] != (uint16_t)~0 &&
-                ctx->mds0_best_cost_per_class[cand_bf->cand->cand_class] != (uint64_t)~0) {
-                const uint64_t distortion_cost = RDCOST(full_lambda, 0, luma_fast_dist);
-                if ((100 *
-                     (int64_t)((int64_t)distortion_cost -
-                               (int64_t)ctx->mds0_best_cost_per_class[cand_bf->cand->cand_class])) >
-                    ((int64_t)ctx->mds0_best_cost_per_class[cand_bf->cand->cand_class] *
-                     ctx->mds0_ctrls.per_class_dist_to_cost_th[cand_bf->cand->cand_class])) {
-                    *(cand_bf->fast_cost) = MAX_MODE_COST;
-                    return;
-                }
-            }
-        } else {
-            if (ctx->mds0_ctrls.dist_to_cost_th != (uint16_t)~0 && ctx->mds0_best_cost != (uint64_t)~0) {
-                const uint64_t distortion_cost = RDCOST(full_lambda, 0, luma_fast_dist);
-                if ((100 * (int64_t)((int64_t)distortion_cost - (int64_t)ctx->mds0_best_cost)) >
-                    ((int64_t)ctx->mds0_best_cost * ctx->mds0_ctrls.dist_to_cost_th)) {
-                    *(cand_bf->fast_cost) = MAX_MODE_COST;
-                    return;
-                }
-            }
+    if (threshold != UINT16_MAX && best != UINT64_MAX) {
+        const uint64_t distortion_cost = RDCOST(full_lambda, 0, luma_fast_dist);
+        if (100 * ((int64_t)distortion_cost - (int64_t)best) > (int64_t)best * threshold) {
+            *cand_bf->fast_cost = MAX_MODE_COST;
+            return;
         }
     }
     // Fast Cost
@@ -1510,168 +1430,89 @@ void fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs
                                                                         : intra_weight[cand->block_mi.mode];
         *cand_bf->fast_cost          = ROUND_POWER_OF_TWO(*cand_bf->fast_cost * weight, 8);
     }
-    // Init full cost in case we bypass stage1/stage2
-    *(cand_bf->full_cost) = *(cand_bf->fast_cost);
+    cand_bf->full_cost = *(cand_bf->fast_cost);
 }
 
-/* Set the max number of NICs for each MD stage, based on the picture type and scaling settings.
-
-   pic_type = I_SLICE ? 0 : REF ? 1 : 2;
-*/
-void svt_aom_set_nics(SequenceControlSet* scs, NicScalingCtrls* scaling_ctrls, uint32_t mds1_count[CAND_CLASS_TOTAL],
-                      uint32_t mds2_count[CAND_CLASS_TOTAL], uint32_t mds3_count[CAND_CLASS_TOTAL], uint8_t pic_type,
-                      uint32_t qp) {
-    for (CandClass cidx = CAND_CLASS_0; cidx < CAND_CLASS_TOTAL; cidx++) {
-        mds1_count[cidx] = MD_STAGE_NICS[pic_type][cidx];
-        mds2_count[cidx] = MD_STAGE_NICS[pic_type][cidx] >> 1;
-        mds3_count[cidx] = MD_STAGE_NICS[pic_type][cidx] >> 2;
+// Fill backwards to keep injection order. Counts become class offsets.
+static void group_candidates(const PictureControlSet* pcs, const ModeDecisionContext* ctx, uint32_t total,
+                             uint16_t* order, uint32_t* start) {
+    const uint8_t mult        = ctx->nic_ctrls.merge_inter_cands_mult;
+    bool          merge_inter = false;
+    if (mult != UINT8_MAX) {
+        const uint16_t th = (mult * (63 - pcs->scs->static_config.qp)) >> 1;
+        merge_inter = MIN(ctx->md_me_dist, ctx->md_pme_dist) / (ctx->blk_geom->bwidth * ctx->blk_geom->bheight) < th;
     }
-
-    // minimum nics allowed
-    uint8_t min_mds1_nics = (pic_type < 2 && scaling_ctrls->stage1_scaling_num) ? 2 : 1;
-    uint8_t min_mds2_nics = (pic_type < 2 && scaling_ctrls->stage2_scaling_num) ? 2 : 1;
-    uint8_t min_mds3_nics = (pic_type < 2 && scaling_ctrls->stage3_scaling_num) ? 2 : 1;
-
-    // Set the scaling numerators
-    uint32_t stage1_num = scaling_ctrls->stage1_scaling_num;
-    uint32_t stage2_num = scaling_ctrls->stage2_scaling_num;
-    uint32_t stage3_num = scaling_ctrls->stage3_scaling_num;
-    // The scaling denominator is 16 for all stages
-    uint32_t scale_denum = MD_STAGE_NICS_SCAL_DENUM;
-    // no NIC setting should be done beyond this point
-    for (CandClass cidx = 0; cidx < CAND_CLASS_TOTAL; ++cidx) {
-        mds1_count[cidx] = MAX(min_mds1_nics, DIVIDE_AND_ROUND(mds1_count[cidx] * stage1_num, scale_denum));
-        mds2_count[cidx] = MAX(min_mds2_nics, DIVIDE_AND_ROUND(mds2_count[cidx] * stage2_num, scale_denum));
-        mds3_count[cidx] = MAX(min_mds3_nics, DIVIDE_AND_ROUND(mds3_count[cidx] * stage3_num, scale_denum));
-    }
-    uint32_t q_weight, q_weight_denom;
-    svt_aom_get_qp_based_th_scaling_factors(
-        scs->qp_based_th_scaling_ctrls.nic_max_qp_based_th_scaling, &q_weight, &q_weight_denom, qp);
-    for (CandClass cidx = 0; cidx < CAND_CLASS_TOTAL; ++cidx) {
-        mds1_count[cidx] = MAX(min_mds1_nics, DIVIDE_AND_ROUND(mds1_count[cidx] * q_weight, q_weight_denom));
-        mds2_count[cidx] = MAX(min_mds2_nics, DIVIDE_AND_ROUND(mds2_count[cidx] * q_weight, q_weight_denom));
-        mds3_count[cidx] = MAX(min_mds3_nics, DIVIDE_AND_ROUND(mds3_count[cidx] * q_weight, q_weight_denom));
-    }
-}
-
-void set_md_stage_counts(PictureControlSet* pcs, ModeDecisionContext* ctx) {
-    // Step 1: Set the number of NICs for each stage
-    // no NIC setting should be done beyond this point
-    // Set md_stage count
-    uint8_t pic_type = pcs->slice_type == I_SLICE ? 0 : !pcs->ppcs->is_highest_layer ? 1 : 2;
-    svt_aom_set_nics(pcs->scs,
-                     &ctx->nic_ctrls.scaling_ctrls,
-                     ctx->md_stage_1_count,
-                     ctx->md_stage_2_count,
-                     ctx->md_stage_3_count,
-                     pic_type,
-                     pcs->ppcs->scs->static_config.qp);
-
-    // Step 2: derive bypass_stage1 flags
-    ctx->bypass_md_stage_1 = (ctx->nic_ctrls.md_staging_mode == MD_STAGING_MODE_1 ||
-                              ctx->nic_ctrls.md_staging_mode == MD_STAGING_MODE_2)
-        ? false
-        : true;
-    ctx->bypass_md_stage_2 = (ctx->nic_ctrls.md_staging_mode == MD_STAGING_MODE_2) ? false : true;
-}
-
-static void sort_fast_cost_based_candidates(
-    ModeDecisionContext* ctx, uint32_t input_buffer_start_idx,
-    uint32_t  input_buffer_count, //how many cand buffers to sort. one of the buffer can have max cost.
-    uint32_t* cand_buff_indices) {
-    if (!input_buffer_count) {
-        return;
-    }
-    ModeDecisionCandidateBuffer** buffer_ptr_array     = ctx->cand_bf_ptr_array;
-    uint32_t                      input_buffer_end_idx = input_buffer_start_idx + input_buffer_count - 1;
-    uint32_t                      buffer_index, i, j;
-    uint32_t                      k = 0;
-    for (buffer_index = input_buffer_start_idx; buffer_index <= input_buffer_end_idx; buffer_index++, k++) {
-        cand_buff_indices[k] = buffer_index;
-    }
-    for (i = 0; i + 1 < input_buffer_count; ++i) {
-        uint64_t best_cost = *buffer_ptr_array[cand_buff_indices[i]]->fast_cost;
-        for (j = i + 1; j < input_buffer_count; ++j) {
-            const uint64_t cost = *buffer_ptr_array[cand_buff_indices[j]]->fast_cost;
-            if (cost < best_cost) {
-                best_cost            = cost;
-                buffer_index         = cand_buff_indices[i];
-                cand_buff_indices[i] = (uint32_t)cand_buff_indices[j];
-                cand_buff_indices[j] = (uint32_t)buffer_index;
-            }
-        }
-    }
-}
-
-void sort_full_cost_based_candidates(ModeDecisionContext* ctx, uint32_t num_of_cand_to_sort,
-                                     uint32_t* cand_buff_indices) {
-    uint32_t                      i, j, index;
-    ModeDecisionCandidateBuffer** buffer_ptr_array = ctx->cand_bf_ptr_array;
-    for (i = 0; i + 1 < num_of_cand_to_sort; ++i) {
-        uint64_t best_cost = *buffer_ptr_array[cand_buff_indices[i]]->full_cost;
-        for (j = i + 1; j < num_of_cand_to_sort; ++j) {
-            const uint64_t cost = *buffer_ptr_array[cand_buff_indices[j]]->full_cost;
-            if (cost < best_cost) {
-                best_cost            = cost;
-                index                = cand_buff_indices[i];
-                cand_buff_indices[i] = (uint32_t)cand_buff_indices[j];
-                cand_buff_indices[j] = (uint32_t)index;
-            }
-        }
-    }
-}
-
-static void construct_best_sorted_arrays_md_stage_3(
-    ModeDecisionContext* ctx,
-    uint32_t*            best_candidate_index_array) { //best = union from all classes
-
-    uint32_t best_candi = 0;
-    for (CandClass class_i = CAND_CLASS_0; class_i < CAND_CLASS_TOTAL; class_i++) {
-        for (uint32_t candi = 0; candi < ctx->md_stage_3_count[class_i]; candi++) {
-            best_candidate_index_array[best_candi++] = ctx->cand_buff_indices[class_i][candi];
-        }
-    }
-
-    assert(best_candi == ctx->md_stage_3_total_count);
-}
-
-/* Determine if independent chroma search should be performed. Function is called when the
-independent chroma search is set to be performed before the last MD stage.
-
-The chroma search may be skipped if there are no intra candidates, or based on speed features.*/
-static bool perform_ind_uv_search_last_mds(ModeDecisionContext* ctx, ModeDecisionCandidateBuffer** buffer_ptr_array,
-                                           uint32_t* best_cand_idx_array) {
-    const uint32_t mds3_cand_count  = ctx->md_stage_3_total_count;
-    uint16_t       mds3_intra_count = 0;
-    uint64_t       best_intra_cost  = MAX_MODE_COST;
-    uint64_t       best_inter_cost  = MAX_MODE_COST;
-    for (uint32_t i = 0; i < mds3_cand_count; ++i) {
-        uint32_t   id       = best_cand_idx_array[i];
-        const bool is_inter = (is_inter_mode(buffer_ptr_array[id]->cand->block_mi.mode) ||
-                               buffer_ptr_array[id]->cand->block_mi.use_intrabc);
-        // If independent chroma search is to be skipped when there is only UV_DC_PRED modes, don't count UV_DC_PRED
-        mds3_intra_count += !is_inter &&
-                (!ctx->uv_ctrls.skip_ind_uv_if_only_dc || buffer_ptr_array[id]->cand->block_mi.uv_mode != UV_DC_PRED)
-            ? 1
-            : 0;
-        if (is_inter) {
-            if (*buffer_ptr_array[id]->full_cost < best_inter_cost) {
-                best_inter_cost = *buffer_ptr_array[id]->full_cost;
+    uint8_t classes[MODE_DECISION_CANDIDATE_MAX_COUNT];
+    for (uint32_t i = 0; i < total; ++i) {
+        const ModeDecisionCandidate* cand = &ctx->fast_cand_array[i];
+        const PredictionMode         mode = cand->block_mi.mode;
+        CandClass                    c;
+        if (is_intra_mode(mode)) {
+            if (cand->block_mi.use_intrabc) {
+                c = CAND_CLASS_4;
+            } else {
+                c = cand->palette_info && cand->palette_size[0] ? CAND_CLASS_3 : CAND_CLASS_0;
             }
         } else {
-            if (*buffer_ptr_array[id]->full_cost < best_intra_cost) {
-                best_intra_cost = *buffer_ptr_array[id]->full_cost;
-            }
+            c = mode == NEWMV || mode == NEW_NEWMV || merge_inter ? CAND_CLASS_2 : CAND_CLASS_1;
+        }
+        classes[i] = (uint8_t)c;
+        ++start[c];
+    }
+    for (int c = 1; c <= CAND_CLASS_TOTAL; ++c) {
+        start[c] += start[c - 1];
+    }
+    for (uint32_t i = total; i > 0; --i) {
+        order[--start[classes[i - 1]]] = (uint16_t)(i - 1);
+    }
+}
+
+// Swap on each lower cost. One swap per row would reorder ties.
+static INLINE void sort_candidates(const ModeDecisionContext* ctx, uint32_t* indices, uint32_t count, uint32_t start,
+                                   bool fast) {
+    // Each luma class has an 8-bit budget and one scratch slot. At most 84 slots are used for UV.
+    uint64_t key[UINT8_MAX + 1];
+    assert(count <= UINT8_MAX + 1);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (fast) {
+            indices[i] = start + i;
+            key[i]     = ctx->fast_cost_array[start + i];
+        } else {
+            key[i] = ctx->cand_bf_pool[indices[i]].full_cost;
         }
     }
-
-    // Update md_stage_3_total_intra_count based based on inter/intra cost deviation
-    if (ctx->uv_ctrls.inter_vs_intra_cost_th &&
-        (best_inter_cost * ctx->uv_ctrls.inter_vs_intra_cost_th) < (best_intra_cost * 100)) {
-        mds3_intra_count = 0;
+    for (uint32_t i = 0; i + 1 < count; ++i) {
+        uint64_t best  = key[i];
+        uint32_t index = indices[i];
+        for (uint32_t j = i + 1; j < count; ++j) {
+            const uint64_t cost = key[j];
+            const uint32_t id   = indices[j];
+            const bool     swap = cost < best;
+            key[j]              = swap ? best : cost;
+            indices[j]          = swap ? index : id;
+            best                = swap ? cost : best;
+            index               = swap ? id : index;
+        }
+        indices[i] = index;
     }
+}
 
-    return (mds3_intra_count > 0);
+static bool perform_ind_uv_search_last_mds(const ModeDecisionContext* ctx) {
+    bool     have_intra      = false;
+    uint64_t best_intra_cost = MAX_MODE_COST;
+    uint64_t best_inter_cost = MAX_MODE_COST;
+    for (uint32_t i = 0; i < ctx->md_stage_3_total_count; ++i) {
+        const ModeDecisionCandidateBuffer* bf = &ctx->cand_bf_pool[ctx->best_candidate_index_array[i]];
+        const BlockModeInfo*               mi = &bf->cand->block_mi;
+        if (is_inter_mode(mi->mode) || mi->use_intrabc) {
+            best_inter_cost = MIN(best_inter_cost, bf->full_cost);
+        } else {
+            have_intra |= !ctx->uv_ctrls.skip_ind_uv_if_only_dc || mi->uv_mode != UV_DC_PRED;
+            best_intra_cost = MIN(best_intra_cost, bf->full_cost);
+        }
+    }
+    const uint32_t th = ctx->uv_ctrls.inter_vs_intra_cost_th;
+    return have_intra && (!th || best_inter_cost * th >= best_intra_cost * 100);
 }
 
 static void md_stage_0_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, uint32_t count, EbPictureBufferDesc* input,
@@ -1701,7 +1542,6 @@ static void md_stage_0_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, uin
 }
 
 static void md_stage_0_light_pd1(PictureControlSet* pcs, ModeDecisionContext* ctx,
-                                 ModeDecisionCandidateBuffer** cand_bf_ptr_array_base,
                                  ModeDecisionCandidate* fast_cand_array, uint32_t fast_cand_count,
                                  EbPictureBufferDesc* input_pic, BlockLocation* loc) {
     // Set MD Staging fast_loop_core settings
@@ -1716,7 +1556,7 @@ static void md_stage_0_light_pd1(PictureControlSet* pcs, ModeDecisionContext* ct
     uint32_t cand_buff_idx = 0;
 
     for (uint32_t cand_idx = 0; cand_idx < fast_cand_count; cand_idx++) {
-        ModeDecisionCandidateBuffer* cand_bf = cand_bf_ptr_array_base[cand_buff_idx];
+        ModeDecisionCandidateBuffer* cand_bf = &ctx->cand_bf_pool[cand_buff_idx];
         cand_bf->cand                        = &fast_cand_array[cand_idx];
 
         cand_bf->cand->block_mi.tx_depth       = 0;
@@ -1816,12 +1656,21 @@ static bool process_cand_itr(ModeDecisionContext* ctx, ModeDecisionCandidate* ca
     return true;
 }
 
-// cand_list: indices (ascending) of the fast candidates of ctx->target_class.
-static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
-                       ModeDecisionCandidateBuffer** cand_bf_ptr_array_base,
-                       ModeDecisionCandidate* fast_candidate_array, const uint16_t* cand_list, uint32_t cand_list_count,
-                       EbPictureBufferDesc* input_pic, BlockLocation* loc, uint32_t cand_bf_start_index,
-                       uint32_t max_buffers) {
+static uint32_t md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx, CandClass target_class,
+                           ModeDecisionCandidate* fast_candidate_array, const uint16_t* cand_list,
+                           uint32_t cand_list_count, EbPictureBufferDesc* input_pic, BlockLocation* loc,
+                           uint32_t cand_bf_start_index, uint32_t max_buffers, uint64_t best) {
+    const uint8_t method    = ctx->mds0_ctrls.pruning_method_th;
+    uint16_t      threshold = UINT16_MAX;
+    if (method && ctx->pd_pass == PD_PASS_1) {
+        if (method != UINT8_MAX &&
+            MIN(ctx->md_me_dist, ctx->md_pme_dist) / (ctx->blk_geom->bwidth * ctx->blk_geom->bheight) > method) {
+            threshold = ctx->mds0_ctrls.per_class_dist_to_cost_th[target_class];
+            best      = UINT64_MAX;
+        } else {
+            threshold = ctx->mds0_ctrls.dist_to_cost_th;
+        }
+    }
     const uint8_t apply_unipred_bias = pcs->scs->vq_ctrls.sharpness_ctrls.unipred_bias && pcs->ppcs->is_noise_level;
     // Set MD Staging fast_loop_core settings
     ctx->mds_do_ifs = (ctx->ifs_ctrls.level == IFS_MDS0);
@@ -1842,13 +1691,13 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
     //    - skip pAngle !=0 of a given mode, if pAngle==0 of the same mode is not the best after the 1st iteration
     //      and if the cost to the best is significant
     //    - skip filter-intra mode if regular winner does not match (e.g. test filter-paeth if Paeth is best at first pass). Always test filter-DC.
-    uint8_t        tot_itr             = (ctx->target_class != CAND_CLASS_0 ||
-                                          (!ctx->cand_reduction_ctrls.reduce_filter_intra &&
-                                           !((ctx->intra_ctrls.skip_angular_delta1_th != -1 ||
-                                              ctx->intra_ctrls.skip_angular_delta2_th != -1 ||
-                                              ctx->intra_ctrls.skip_angular_delta3_th != -1))))
-        ? 1
-        : 2;
+    uint8_t        tot_itr             = (target_class != CAND_CLASS_0 ||
+                       (!ctx->cand_reduction_ctrls.reduce_filter_intra &&
+                        !((ctx->intra_ctrls.skip_angular_delta1_th != -1 ||
+                           ctx->intra_ctrls.skip_angular_delta2_th != -1 ||
+                           ctx->intra_ctrls.skip_angular_delta3_th != -1))))
+                           ? 1
+                           : 2;
     uint64_t       best_reg_intra_cost = MAX_CU_COST; // Derived at the 1st itr
     PredictionMode best_reg_intra_mode = INTRA_INVALID; // Derived at the 1st itr
     uint64_t       regular_intra_cost[PAETH_PRED + 1];
@@ -1860,13 +1709,17 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
     }
 
     uint32_t tot_processed_cand = 0;
+    // Track the first maximum once the buffers are full.
+    uint64_t highest_cost = 0;
+
+    bool highest_cost_known = false;
 
     for (uint8_t itr = 0; itr < tot_itr; itr++) {
         for (uint32_t k = 0; k < cand_list_count; k++) {
             const uint32_t               cand_idx = cand_list[k];
-            ModeDecisionCandidateBuffer* cand_bf  = cand_bf_ptr_array_base[highest_cost_index];
+            ModeDecisionCandidateBuffer* cand_bf  = &ctx->cand_bf_pool[highest_cost_index];
             ModeDecisionCandidate*       cand = cand_bf->cand = &fast_candidate_array[cand_idx];
-            if (ctx->intra_ctrls.prune_using_best_mode && cand->cand_class == CAND_CLASS_0 && itr == 0) {
+            if (ctx->intra_ctrls.prune_using_best_mode && target_class == CAND_CLASS_0 && itr == 0) {
                 // If (V better than DC), then skip H
                 if (cand->block_mi.mode == H_PRED && best_reg_intra_mode == V_PRED) {
                     continue;
@@ -1888,25 +1741,15 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
             }
 
             // Perform prediction and calculate cost
-            fast_loop_core(cand_bf, pcs, ctx, input_pic, loc);
+            fast_loop_core(cand_bf, pcs, ctx, input_pic, loc, best, threshold);
 
             tot_processed_cand++;
 
             if (apply_unipred_bias && is_inter_singleref_mode(cand_bf->cand->block_mi.mode)) {
                 *cand_bf->fast_cost = (*cand_bf->fast_cost * uni_psy_bias[pcs->ppcs->picture_qp]) / 100;
             }
-            if (*cand_bf->fast_cost < ctx->mds0_best_cost) {
-                ctx->mds0_best_cost  = *cand_bf->fast_cost;
-                ctx->mds0_best_class = cand->cand_class;
-                if (cand->cand_class == CAND_CLASS_0) {
-                    ctx->mds0_best_class0_cost = *cand_bf->fast_cost;
-                }
-            }
-            if (*cand_bf->fast_cost < ctx->mds0_best_cost_per_class[cand_bf->cand->cand_class]) {
-                ctx->mds0_best_cost_per_class[cand_bf->cand->cand_class] = *cand_bf->fast_cost;
-            }
-            if (cand->cand_class == CAND_CLASS_0 && itr == 0 &&
-                cand->block_mi.filter_intra_mode == FILTER_INTRA_MODES &&
+            best = MIN(best, *cand_bf->fast_cost);
+            if (target_class == CAND_CLASS_0 && itr == 0 && cand->block_mi.filter_intra_mode == FILTER_INTRA_MODES &&
                 ((ctx->intra_ctrls.prune_using_best_mode && ctx->intra_ctrls.intra_mode_end >= H_PRED) ||
                  tot_itr > 1)) {
                 regular_intra_cost[cand->block_mi.mode] = *cand_bf->fast_cost;
@@ -1930,25 +1773,28 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
                     highest_cost_index = fast_cost_array[buffer_index_start] < fast_cost_array[buffer_index_start + 1]
                         ? buffer_index_start + 1
                         : buffer_index_start;
+                } else if (highest_cost_known && fast_cost_array[highest_cost_index] >= highest_cost) {
+                    // Replacing the first maximum with an equal or higher cost leaves the same slot first.
+                    highest_cost = fast_cost_array[highest_cost_index];
                 } else {
-                    highest_cost_index    = buffer_index_start;
-                    uint64_t highest_cost = fast_cost_array[buffer_index_start];
+                    highest_cost_index = buffer_index_start;
+
+                    highest_cost = fast_cost_array[buffer_index_start];
                     // Branchless first-maximum scan (the comparison is unpredictable)
                     for (uint32_t buff = buffer_index_start + 1; buff < buffer_index_end; buff++) {
                         const bool gt      = fast_cost_array[buff] > highest_cost;
                         highest_cost_index = gt ? buff : highest_cost_index;
                         highest_cost       = gt ? fast_cost_array[buff] : highest_cost;
                     }
+                    highest_cost_known = true;
                 }
             }
         }
     }
 
-    //if pruning happened, update MDS1 count accordingly to not process invalid candidates in subsequent MD stages
-    ctx->md_stage_1_count[ctx->target_class] = MIN(ctx->md_stage_1_count[ctx->target_class], tot_processed_cand);
-
     // Set the cost of the scratch candidate to max to get discarded @ the sorting phase
-    *(cand_bf_ptr_array_base[highest_cost_index]->fast_cost) = MAX_CU_COST;
+    ctx->fast_cost_array[highest_cost_index] = MAX_CU_COST;
+    return MIN(max_buffers - 1, tot_processed_cand);
 }
 
 void svt_pme_sad_loop_kernel_c(const svt_mv_cost_param* mv_cost_params,
@@ -5938,18 +5784,14 @@ static void full_loop_core_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx,
     assert(IMPLIES(ctx->mds_subres_step == 1, ctx->blk_geom->sq_size >= 8));
 
     //Y Residual
-    svt_aom_residual_kernel(input_pic->y_buffer,
-                            input_origin_index,
-                            input_pic->y_stride << ctx->mds_subres_step,
-                            cand_bf->pred->y_buffer,
-                            blk_origin_index,
-                            cand_bf->pred->y_stride << ctx->mds_subres_step,
-                            (int16_t*)cand_bf->residual->y_buffer,
-                            blk_origin_index,
-                            cand_bf->residual->y_stride,
-                            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                            ctx->blk_geom->bwidth,
-                            ctx->blk_geom->bheight >> ctx->mds_subres_step);
+    luma_residual(ctx,
+                  cand_bf,
+                  input_pic,
+                  input_origin_index,
+                  blk_origin_index,
+                  ctx->blk_geom->bwidth,
+                  ctx->blk_geom->bheight >> ctx->mds_subres_step,
+                  ctx->mds_subres_step);
 
     perform_tx_pd0(pcs, ctx, cand_bf, ctx->blk_ptr->qindex, &y_coeff_bits, &y_full_distortion[0]);
     svt_aom_full_cost_pd0(ctx, cand_bf, y_full_distortion, full_lambda, &y_coeff_bits);
@@ -6805,23 +6647,7 @@ static void full_loop_core(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
     uint8_t end_tx_depth   = 0;
     get_start_end_tx_depth(pcs, ctx, cand_bf, &start_tx_depth, &end_tx_depth);
 
-    ctx->mds_subres_step = (ctx->is_subres_safe == 1) ? ctx->mds_subres_step : 0;
-    //Y Residual: residual for INTRA is computed inside the TU loop
-    if (is_inter) {
-        //Y Residual
-        svt_aom_residual_kernel(input_pic->y_buffer,
-                                input_origin_index,
-                                input_pic->y_stride << ctx->mds_subres_step,
-                                cand_bf->pred->y_buffer,
-                                0,
-                                cand_bf->pred->y_stride << ctx->mds_subres_step,
-                                (int16_t*)cand_bf->residual->y_buffer,
-                                0,
-                                cand_bf->residual->y_stride,
-                                SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                                ctx->blk_geom->bwidth,
-                                ctx->blk_geom->bheight >> ctx->mds_subres_step);
-    }
+    assert(ctx->pd_pass == PD_PASS_1 && !ctx->mds_subres_step);
     // Check if should perform TX type search
     if (ctx->blk_geom->sq_size <= 64 && start_tx_depth == 0 && end_tx_depth == 0 && // TXS off
         search_dct_dct_only(pcs,
@@ -6840,6 +6666,10 @@ static void full_loop_core(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
         perform_dct_dct_tx(
             pcs, ctx, cand_bf, tx_search_skip_flag, ctx->blk_ptr->qindex, &y_coeff_bits, y_full_distortion);
     } else {
+        if (is_inter) {
+            luma_residual(
+                ctx, cand_bf, input_pic, input_origin_index, 0, ctx->blk_geom->bwidth, ctx->blk_geom->bheight, 0);
+        }
         perform_tx_partitioning(
             cand_bf, ctx, pcs, start_tx_depth, end_tx_depth, ctx->blk_ptr->qindex, &y_coeff_bits, y_full_distortion);
     }
@@ -6952,58 +6782,19 @@ static void full_loop_core(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
 }
 
 static void md_stage_1(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic,
-                       BlockLocation* loc) {
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array = &(ctx->cand_bf_ptr_array[0]);
-
+                       BlockLocation* loc, const uint32_t* indices, uint32_t count) {
     // Set MD Staging full_loop_core settings
     ctx->mds_do_txs = false;
     ctx->mds_do_txt = false;
 
     ctx->mds_do_spatial_sse       = ctx->spatial_sse_ctrls.level <= SSSE_MDS1;
     ctx->mds_fast_coeff_est_level = (ctx->pd_pass == PD_PASS_1) ? 1 : ctx->rate_est_ctrls.pd0_fast_coeff_est_level;
-    ctx->mds_subres_step          = ctx->subres_ctrls.step;
+    ctx->mds_subres_step          = 0;
     ctx->mds_do_chroma            = false;
     ctx->mds_do_ifs               = (ctx->ifs_ctrls.level == IFS_MDS1);
     ctx->mds_do_rdoq              = false;
-    for (uint32_t cand_cnt = 0; cand_cnt < ctx->md_stage_1_count[ctx->target_class]; cand_cnt++) {
-        const uint32_t               cand_bf_index = ctx->cand_buff_indices[ctx->target_class][cand_cnt];
-        ModeDecisionCandidateBuffer* cand_bf       = cand_bf_ptr_array[cand_bf_index];
-        full_loop_core(pcs, ctx, cand_bf, input_pic, loc);
-    }
-}
-
-static void md_stage_2(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic,
-                       BlockLocation* loc) {
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array = &(ctx->cand_bf_ptr_array[0]);
-
-    // If IFS is set to MDS1, but MDS1 is bypassed, perform IFS in MDS2 instead. Note if ctx->perform_mds1 is false, MDS2 is also skipped
-    ctx->mds_do_ifs         = (ctx->ifs_ctrls.level == IFS_MDS2 ||
-                               (ctx->ifs_ctrls.level == IFS_MDS1 && (!ctx->perform_mds1 || ctx->bypass_md_stage_1)));
-    ctx->mds_do_txs         = false;
-    ctx->mds_do_rdoq        = false;
-    ctx->mds_do_spatial_sse = ctx->spatial_sse_ctrls.level <= SSSE_MDS2;
-    // If MDS2 is the first MD stage to use spatial SSE, we must test every candidate (typically
-    // inter candidates are skipped in MDS2 because the features are the same as those used in MDS1.
-    const bool first_ssse_mds     = ctx->spatial_sse_ctrls.level == SSSE_MDS2;
-    ctx->mds_fast_coeff_est_level = (ctx->pd_pass == PD_PASS_1) ? 1 : ctx->rate_est_ctrls.pd0_fast_coeff_est_level;
-    ctx->mds_subres_step          = (ctx->pd_pass == PD_PASS_1) ? 0 : ctx->subres_ctrls.step;
-    ctx->mds_do_chroma            = false;
-    // Set MD Staging full_loop_core settings
-    for (uint32_t cand_cnt = 0; cand_cnt < ctx->md_stage_2_count[ctx->target_class]; cand_cnt++) {
-        uint32_t                     cand_bf_idx = ctx->cand_buff_indices[ctx->target_class][cand_cnt];
-        ModeDecisionCandidateBuffer* cand_bf     = cand_bf_ptr_array[cand_bf_idx];
-        ModeDecisionCandidate*       cand        = cand_bf->cand;
-        // There is no difference between MDS1/MDS2 for inter candidates, so no need to recompute.
-        // If spatial SSE is used in MDS2 (but not MDS1) we must check all candidates, otherwise the inter vs. intra cost
-        // will be inaccurate. If IFS is performed in MDS2, we much test all inter candidates.
-        if (is_inter_mode(cand->block_mi.mode) && !ctx->mds_do_ifs && !first_ssse_mds) {
-            continue;
-        }
-        ctx->mds_do_txt = svt_av1_is_lossless_segment(pcs, ctx->blk_ptr->segment_id) ? 0
-            : is_intra_mode(cand->block_mi.mode)                                     ? ctx->txt_ctrls.enabled
-                                                                                     : 0;
-
-        full_loop_core(pcs, ctx, cand_bf, input_pic, loc);
+    for (uint32_t i = 0; i < count; ++i) {
+        full_loop_core(pcs, ctx, &ctx->cand_bf_pool[indices[i]], input_pic, loc);
     }
 }
 
@@ -7037,7 +6828,7 @@ static void update_intra_chroma_mode(PictureControlSet* pcs, ModeDecisionContext
 
 static void md_stage_3_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic,
                            uint32_t input_origin_index, uint32_t blk_origin_index) {
-    ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[ctx->mds0_best_idx];
+    ModeDecisionCandidateBuffer* cand_bf = &ctx->cand_bf_pool[ctx->mds0_best_idx];
 
     // For 8x8 blocks, can't use 4x subsampling b/c no 8x2 transform
     ctx->mds_subres_step = ctx->blk_geom->sq_size >= 16 ? ctx->subres_ctrls.step
@@ -7056,7 +6847,7 @@ static void md_stage_3_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, EbP
 */
 static void md_stage_3_light_pd1(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic,
                                  BlockLocation* loc) {
-    ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[ctx->mds0_best_idx];
+    ModeDecisionCandidateBuffer* cand_bf = &ctx->cand_bf_pool[ctx->mds0_best_idx];
 
     // chroma is performed for all blocks b/c LDP1 assumes 4xN/Nx4 blocks are disabled (blk_geom->has_uv assumed true)
     ctx->mds_do_chroma      = true;
@@ -7072,9 +6863,23 @@ static void md_stage_3_light_pd1(PictureControlSet* pcs, ModeDecisionContext* ct
     full_loop_core_light_pd1(pcs, ctx, cand_bf, input_pic, loc);
 }
 
-static void md_stage_3(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic,
-                       BlockLocation* loc, uint32_t cand_total_cnt) {
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array = &(ctx->cand_bf_ptr_array[0]);
+static ModeDecisionCandidateBuffer* select_ssim_candidate(const ModeDecisionContext*   ctx,
+                                                          ModeDecisionCandidateBuffer* best, uint64_t threshold) {
+    // Within the SSD threshold, break SSIM ties by SSD and then by evaluation order.
+    uint64_t best_ssim = UINT64_MAX;
+    for (uint32_t i = 0; i < ctx->md_stage_3_total_count; ++i) {
+        ModeDecisionCandidateBuffer* bf = &ctx->cand_bf_pool[ctx->best_candidate_index_array[i]];
+        if (bf->full_cost <= threshold &&
+            (bf->full_cost_ssim < best_ssim || (bf->full_cost_ssim == best_ssim && bf->full_cost < best->full_cost))) {
+            best      = bf;
+            best_ssim = bf->full_cost_ssim;
+        }
+    }
+    return best;
+}
+
+static ModeDecisionCandidateBuffer* md_stage_3(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                               EbPictureBufferDesc* input_pic, BlockLocation* loc) {
     // If EncDec is bypassed, disable features affecting the TX that are usually disabled in EncDec
     if (ctx->bypass_encdec && ctx->pd_pass == PD_PASS_1) {
         ctx->pf_ctrls.pf_shape       = DEFAULT_SHAPE;
@@ -7082,21 +6887,30 @@ static void md_stage_3(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictu
         ctx->rdoq_ctrls.dct_dct_only = 0;
     }
 
-    // If IFS is set to a previous MD stage, but that MD stage is bypassed, perform IFS in MDS3 instead
-    ctx->mds_do_ifs         = (ctx->ifs_ctrls.level == IFS_MDS3 ||
-                               (ctx->ifs_ctrls.level == IFS_MDS1 &&
-                                (!ctx->perform_mds1 || (ctx->bypass_md_stage_1 && ctx->bypass_md_stage_2))) ||
-                               (ctx->ifs_ctrls.level == IFS_MDS2 && (!ctx->perform_mds1 || ctx->bypass_md_stage_2)));
-    ctx->mds_do_txs         = ctx->txs_ctrls.enabled;
-    ctx->mds_do_rdoq        = true;
-    ctx->mds_do_spatial_sse = ctx->spatial_sse_ctrls.level <= SSSE_MDS3;
+    ctx->mds_do_ifs = ctx->ifs_ctrls.level == IFS_MDS3 || ctx->ifs_ctrls.level == IFS_MDS2 ||
+        (ctx->ifs_ctrls.level == IFS_MDS1 && !ctx->perform_mds1);
+    ctx->mds_do_txs  = ctx->txs_ctrls.enabled;
+    ctx->mds_do_rdoq = true;
+
+    ctx->mds_do_spatial_sse       = ctx->spatial_sse_ctrls.level <= SSSE_MDS3;
     ctx->mds_fast_coeff_est_level = (ctx->pd_pass == PD_PASS_1) ? 1 : ctx->rate_est_ctrls.pd0_fast_coeff_est_level;
-    ctx->mds_subres_step          = (ctx->pd_pass == PD_PASS_1) ? 0 : ctx->subres_ctrls.step;
+    ctx->mds_subres_step          = 0;
     ctx->mds_do_chroma            = (ctx->has_uv && ctx->uv_ctrls.uv_mode <= CHROMA_MODE_1) ? true : false;
-    for (uint32_t cand_cnt = 0; cand_cnt < cand_total_cnt; cand_cnt++) {
+    const bool use_ssim           = ctx->tune_ssim_level > SSIM_LVL_0;
+    const bool bias      = !use_ssim && pcs->scs->vq_ctrls.sharpness_ctrls.unipred_bias && pcs->ppcs->is_noise_level;
+    uint64_t   best_cost = UINT64_MAX;
+    ModeDecisionCandidateBuffer* best  = NULL;
+    uint32_t                     trial = 0;
+    for (uint32_t cand_cnt = 0; cand_cnt < ctx->md_stage_3_total_count; cand_cnt++) {
         uint32_t                     cand_bf_index = ctx->best_candidate_index_array[cand_cnt];
-        ModeDecisionCandidateBuffer* cand_bf       = cand_bf_ptr_array[cand_bf_index];
-        ModeDecisionCandidate*       cand          = cand_bf->cand;
+        ModeDecisionCandidateBuffer* cand_bf       = &ctx->cand_bf_pool[cand_bf_index];
+        const uint32_t               slot          = use_ssim ? cand_cnt : trial;
+        // Keep the winner's coefficients intact. The SSIM pass may select any finalist.
+        assert(slot < ctx->cand_quant_pool.count - (ctx->max_nics_uv - ctx->max_nics));
+        cand_bf->quant     = &ctx->cand_quant_pool.descs[slot];
+        cand_bf->rec_coeff = &ctx->cand_rec_coeff_pool.descs[slot];
+
+        ModeDecisionCandidate* cand = cand_bf->cand;
         if (cand_bf->cand->block_mi.mode == DC_PRED) {
             if (ctx->scale_palette) {
                 if (cand->palette_info != NULL && cand->palette_size[0] > 0) {
@@ -7116,7 +6930,22 @@ static void md_stage_3(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictu
         }
 
         full_loop_core(pcs, ctx, cand_bf, input_pic, loc);
+
+        uint64_t cost = cand_bf->full_cost;
+        if (bias && is_inter_singleref_mode(cand->block_mi.mode)) {
+            cost = (cost * uni_psy_bias[pcs->ppcs->picture_qp]) / 100;
+        }
+        if (!best || cost < best_cost) {
+            best      = cand_bf;
+            best_cost = cost;
+            trial ^= 1;
+        }
     }
+    if (use_ssim && ctx->md_stage_3_total_count > 1) {
+        const double factor = pcs->scs->input_resolution >= INPUT_SIZE_1080p_RANGE ? 1.02 : 1.03;
+        return select_ssim_candidate(ctx, best, (uint64_t)(factor * best_cost));
+    }
+    return best;
 }
 
 void svt_aom_move_blk_data(PictureControlSet* pcs, EncDecContext* ctx, BlkStruct* src, EcBlkStruct* dst) {
@@ -7255,9 +7084,6 @@ static void search_best_mds3_uv_mode(PictureControlSet* pcs, EbPictureBufferDesc
     unsigned int           uv_mode_total_count     = start_fast_buffer_index;
     const TxSize           tx_size_uv              = av1_get_max_uv_txsize(ctx->blk_geom->bsize, chroma_ss, chroma_ss);
 
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array_base = ctx->cand_bf_ptr_array;
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array      = &(cand_bf_ptr_array_base[0]);
-
     uint8_t tested_uv_modes[UV_PAETH_PRED + 1][(MAX_ANGLE_DELTA << 1) + 1] = {{0}};
     // Prepare the candidates to test
     // The search will only be over the chroma modes that are to be tested in MDS3 plus UV_DC_PRED, which will always be tested
@@ -7267,7 +7093,7 @@ static void search_best_mds3_uv_mode(PictureControlSet* pcs, EbPictureBufferDesc
 
         if (full_loop_cand_idx < full_cand_count) {
             uint32_t full_cand_index = ctx->best_candidate_index_array[full_loop_cand_idx];
-            full_cand_bf             = cand_bf_ptr_array[full_cand_index];
+            full_cand_bf             = &ctx->cand_bf_pool[full_cand_index];
             full_cand                = full_cand_bf->cand;
 
             /* Don't consider candidate if it's inter. UV_DC_PRED will always be tested and will be injected automatically as the final
@@ -7288,11 +7114,13 @@ static void search_best_mds3_uv_mode(PictureControlSet* pcs, EbPictureBufferDesc
             tested_uv_modes[full_cand->block_mi.uv_mode]
                            [MAX_ANGLE_DELTA + full_cand->block_mi.angle_delta[PLANE_TYPE_UV]] = 1;
 
+            assert(uv_mode_total_count - start_fast_buffer_index < MAX_INDEPENDENT_UV_CANDIDATES);
             // Inject all intra chroma modes for candidates that made it to MDS3. Set here instead of below for sanitizer
             cand_array[uv_mode_total_count].block_mi.uv_mode = full_cand->block_mi.uv_mode;
             cand_array[uv_mode_total_count].block_mi.angle_delta[PLANE_TYPE_UV] =
                 full_cand->block_mi.angle_delta[PLANE_TYPE_UV];
         } else {
+            assert(uv_mode_total_count - start_fast_buffer_index < MAX_INDEPENDENT_UV_CANDIDATES);
             // Always test DC, which is injected during the last pass
             assert(full_loop_cand_idx == full_cand_count);
             cand_array[uv_mode_total_count].block_mi.uv_mode                    = UV_DC_PRED;
@@ -7319,7 +7147,9 @@ static void search_best_mds3_uv_mode(PictureControlSet* pcs, EbPictureBufferDesc
         }
         uv_mode_total_count++;
     }
-    uv_mode_total_count = uv_mode_total_count - start_fast_buffer_index;
+    uv_mode_total_count -= start_fast_buffer_index;
+    assert(start_full_buffer_index + uv_mode_total_count <= ctx->max_nics_uv);
+    assert(ctx->blk_geom->bwidth <= 64 && ctx->blk_geom->bheight <= 64);
 
     ctx->mds_do_rdoq              = true;
     ctx->mds_do_spatial_sse       = ctx->spatial_sse_ctrls.level <= SSSE_MDS3;
@@ -7331,7 +7161,7 @@ static void search_best_mds3_uv_mode(PictureControlSet* pcs, EbPictureBufferDesc
 
     // Perform full-loop search for all UV modes
     for (unsigned int uv_mode_count = 0; uv_mode_count < uv_mode_total_count; uv_mode_count++) {
-        ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[uv_mode_count + start_full_buffer_index];
+        ModeDecisionCandidateBuffer* cand_bf = &ctx->cand_bf_pool[uv_mode_count + start_full_buffer_index];
         ModeDecisionCandidate* cand = cand_bf->cand = &ctx->fast_cand_array[uv_mode_count + start_fast_buffer_index];
 
         product_prediction_fun_table[is_inter_mode(cand->block_mi.mode)](
@@ -7397,7 +7227,7 @@ static void search_best_mds3_uv_mode(PictureControlSet* pcs, EbPictureBufferDesc
         ModeDecisionCandidate*       full_cand;
 
         uint32_t full_cand_index = ctx->best_candidate_index_array[full_loop_cand_idx];
-        full_cand_bf             = cand_bf_ptr_array[full_cand_index];
+        full_cand_bf             = &ctx->cand_bf_pool[full_cand_index];
         full_cand                = full_cand_bf->cand;
         /* Don't consider candidate if it's inter. UV_DC_PRED will always be tested and will be injected automatically as the final
         candidate, so don't need to add it. */
@@ -7417,7 +7247,7 @@ static void search_best_mds3_uv_mode(PictureControlSet* pcs, EbPictureBufferDesc
         // uv mode loop
         ctx->best_uv_cost[intra_mode] = (uint64_t)~0;
         for (unsigned int uv_mode_count = 0; uv_mode_count < uv_mode_total_count; uv_mode_count++) {
-            ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[uv_mode_count + start_full_buffer_index];
+            ModeDecisionCandidateBuffer* cand_bf = &ctx->cand_bf_pool[uv_mode_count + start_full_buffer_index];
             ModeDecisionCandidate*       cand    = cand_bf->cand =
                 &ctx->fast_cand_array[uv_mode_count + start_fast_buffer_index];
 
@@ -7507,6 +7337,7 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
                     (uv_angle_delta == -1 || uv_angle_delta == 1 || uv_angle_delta == -2 || uv_angle_delta == 2)) {
                     continue;
                 }
+                assert(uv_mode_total_count - start_fast_buffer_index < MAX_INDEPENDENT_UV_CANDIDATES);
                 cand_array[uv_mode_total_count].block_mi.use_intrabc                = 0;
                 cand_array[uv_mode_total_count].block_mi.angle_delta[PLANE_TYPE_UV] = 0;
                 cand_array[uv_mode_total_count].block_mi.mode                       = DC_PRED;
@@ -7531,7 +7362,9 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
             }
         }
     }
-    uv_mode_total_count = uv_mode_total_count - start_fast_buffer_index;
+    uv_mode_total_count -= start_fast_buffer_index;
+    assert(start_full_buffer_index + uv_mode_total_count <= ctx->max_nics_uv);
+    assert(ctx->blk_geom->bwidth <= 64 && ctx->blk_geom->bheight <= 64);
 
     // Prepare fast-loop search settings
     ctx->mds_do_rdoq              = true;
@@ -7544,7 +7377,7 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
 
     // Perform fast-loop search for all candidates
     for (unsigned int uv_mode_count = 0; uv_mode_count < uv_mode_total_count; uv_mode_count++) {
-        ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[uv_mode_count + start_full_buffer_index];
+        ModeDecisionCandidateBuffer* cand_bf = &ctx->cand_bf_pool[uv_mode_count + start_full_buffer_index];
         cand_bf->cand                        = &ctx->fast_cand_array[uv_mode_count + start_fast_buffer_index];
         product_prediction_fun_table[is_inter_mode(cand_bf->cand->block_mi.mode)](
             SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), ctx, pcs, cand_bf);
@@ -7617,19 +7450,12 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
     }
 
     // Sort uv_mode candidates (in terms of distortion only)
-    uint32_t* uv_cand_buff_indices = ctx->uv_cand_buff_indices;
-    memset(uv_cand_buff_indices, 0xFF, ctx->max_nics_uv * sizeof(*uv_cand_buff_indices));
+    uint32_t* uv_cand_buff_indices = ctx->best_candidate_index_array + start_full_buffer_index;
 
-    sort_fast_cost_based_candidates(
-        ctx,
-        start_full_buffer_index,
-        uv_mode_total_count, //how many cand buffers to sort. one of the buffers can have max cost.
-        uv_cand_buff_indices);
+    sort_candidates(ctx, uv_cand_buff_indices, uv_mode_total_count, start_full_buffer_index, true);
 
-    // Reset *(cand_bf->fast_cost)
-    for (unsigned int uv_mode_count = 0; uv_mode_count < uv_mode_total_count; uv_mode_count++) {
-        ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[uv_mode_count + start_full_buffer_index];
-        *(cand_bf->fast_cost)                = MAX_CU_COST;
+    for (uint32_t i = 0; i < uv_mode_total_count; ++i) {
+        ctx->fast_cost_array[start_full_buffer_index + i] = MAX_CU_COST;
     }
 
     // Set number of UV candidates to be tested in the full loop
@@ -7643,7 +7469,7 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
     // Always test UV_DC_PRED in the full loop
     unsigned int uv_mode_count = 0;
     for (; uv_mode_count < MIN(uv_mode_total_count, uv_mode_nfl_count); uv_mode_count++) {
-        ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[uv_cand_buff_indices[uv_mode_count]];
+        ModeDecisionCandidateBuffer* cand_bf = &ctx->cand_bf_pool[uv_cand_buff_indices[uv_mode_count]];
         ModeDecisionCandidate*       cand    = cand_bf->cand =
             &ctx->fast_cand_array[uv_cand_buff_indices[uv_mode_count] - start_full_buffer_index +
                                   start_fast_buffer_index];
@@ -7664,7 +7490,7 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
     }
     // Full-loop search uv_mode
     for (uv_mode_count = 0; uv_mode_count < MIN(uv_mode_total_count, uv_mode_nfl_count); uv_mode_count++) {
-        ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[uv_cand_buff_indices[uv_mode_count]];
+        ModeDecisionCandidateBuffer* cand_bf = &ctx->cand_bf_pool[uv_cand_buff_indices[uv_mode_count]];
         ModeDecisionCandidate*       cand    = cand_bf->cand =
             &ctx->fast_cand_array[uv_cand_buff_indices[uv_mode_count] - start_full_buffer_index +
                                   start_fast_buffer_index];
@@ -7732,8 +7558,8 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
         // uv mode loop
         ctx->best_uv_cost[intra_mode] = (uint64_t)~0;
         for (uv_mode_count = 0; uv_mode_count < MIN(uv_mode_total_count, uv_mode_nfl_count); uv_mode_count++) {
-            ModeDecisionCandidateBuffer* cand_bf = ctx->cand_bf_ptr_array[uv_cand_buff_indices[uv_mode_count]];
-            ModeDecisionCandidate* cand = &(ctx->fast_cand_array[uv_cand_buff_indices[uv_mode_count] -
+            ModeDecisionCandidateBuffer* cand_bf = &ctx->cand_bf_pool[uv_cand_buff_indices[uv_mode_count]];
+            ModeDecisionCandidate*       cand    = &(ctx->fast_cand_array[uv_cand_buff_indices[uv_mode_count] -
                                                                  start_full_buffer_index + start_fast_buffer_index]);
             // Update the luma intra mode, as it affects the chroma mode rate
             cand->block_mi.mode       = intra_mode;
@@ -7758,216 +7584,95 @@ static void search_best_independent_uv_mode(PictureControlSet* pcs, EbPictureBuf
     ctx->ind_uv_avail = 1;
 }
 
-// Perform the NIC class pruning and candidate pruning after MSD0
-static void post_mds0_nic_pruning(PictureControlSet* pcs, ModeDecisionContext* ctx, uint64_t best_md_stage_cost) {
-    const struct NicPruningCtrls pruning_ctrls = ctx->nic_ctrls.pruning_ctrls;
-    uint32_t                     q_weight, q_weight_denom;
-    svt_aom_get_qp_based_th_scaling_factors(pcs->scs->qp_based_th_scaling_ctrls.nic_pruning_qp_based_th_scaling,
-                                            &q_weight,
-                                            &q_weight_denom,
-                                            pcs->ppcs->scs->static_config.qp);
-    uint64_t mds1_class_th            = (pcs->slice_type == I_SLICE || pruning_ctrls.mds1_class_th == (uint64_t)~0)
-        ? (uint64_t)~0
-        : DIVIDE_AND_ROUND(pruning_ctrls.mds1_class_th * q_weight, q_weight_denom);
-    uint8_t  mds1_band_cnt            = pruning_ctrls.mds1_band_cnt;
-    uint16_t mds1_cand_th_rank_factor = pruning_ctrls.mds1_cand_th_rank_factor;
-
-    uint64_t mds1_cand_base_th_intra = (pruning_ctrls.mds1_cand_base_th_intra == (uint64_t)~0)
-        ? pruning_ctrls.mds1_cand_base_th_intra
-        : DIVIDE_AND_ROUND(pruning_ctrls.mds1_cand_base_th_intra * q_weight, q_weight_denom);
-
-    uint64_t                      mds1_cand_base_th_inter = (pruning_ctrls.mds1_cand_base_th_inter == (uint64_t)~0)
-        ? pruning_ctrls.mds1_cand_base_th_inter
-        : DIVIDE_AND_ROUND(pruning_ctrls.mds1_cand_base_th_inter * q_weight, q_weight_denom);
-    ModeDecisionCandidateBuffer** cand_bf_arr             = ctx->cand_bf_ptr_array;
-    for (CandClass cidx = CAND_CLASS_0; cidx < CAND_CLASS_TOTAL; cidx++) {
-        const uint64_t mds1_cand_th = is_intra_class(cidx) ? mds1_cand_base_th_intra : mds1_cand_base_th_inter;
-        if ((mds1_cand_th != (uint64_t)~0 || mds1_class_th != (uint64_t)~0) && ctx->md_stage_0_count[cidx] > 0 &&
-            ctx->md_stage_1_count[cidx] > 0) {
-            const uint32_t* cand_buff = ctx->cand_buff_indices[cidx];
-            const uint64_t  best_cost = *cand_bf_arr[cand_buff[0]]->fast_cost;
-            // inter class pruning
-            if (best_cost && best_md_stage_cost && best_cost != best_md_stage_cost) {
-                if (mds1_class_th == 0) {
-                    ctx->md_stage_1_count[cidx] = 0;
-                    continue;
-                }
-                const uint64_t dev_num = (best_cost - best_md_stage_cost) * 100; // dev = dev_num / best_md_stage_cost
-                if (dev_num >= best_md_stage_cost) { // dev != 0
-                    if (dev_num >= (uint64_t)mds1_class_th * best_md_stage_cost) { // dev >= mds1_class_th
-                        ctx->md_stage_1_count[cidx] = 0;
-                        continue;
-                    }
-                    if (mds1_band_cnt >= 3 && ctx->md_stage_1_count[cidx] > 1) {
-                        const uint64_t dev          = dev_num / best_md_stage_cost;
-                        const uint8_t  band_idx     = (uint8_t)(dev * (mds1_band_cnt - 1) / mds1_class_th);
-                        ctx->md_stage_1_count[cidx] = DIVIDE_AND_ROUND(ctx->md_stage_1_count[cidx], band_idx + 1);
-                    }
-                }
-            }
-            // intra class pruning
-            uint32_t cand_count = 1;
-            if (best_cost) {
-                while (cand_count < ctx->md_stage_1_count[cidx] &&
-                       (*cand_bf_arr[cand_buff[cand_count]]->fast_cost - best_cost) * 100 / best_cost <
-                           mds1_cand_th / (mds1_cand_th_rank_factor ? mds1_cand_th_rank_factor * cand_count : 1)) {
-                    cand_count++;
-                }
-            }
-            ctx->md_stage_1_count[cidx] = cand_count;
+// Compute the percentage gap before rounding to a pruning band.
+static INLINE uint32_t nic_class_count(uint32_t count, uint64_t cost, uint64_t best, uint64_t threshold, uint8_t bands,
+                                       MdStage stage) {
+    if (!cost || !best || cost == best) {
+        return count;
+    }
+    if (!threshold) {
+        return 0;
+    }
+    const uint64_t gap = (cost - best) * 100;
+    if (gap < best) {
+        return count;
+    }
+    if (gap >= threshold * best) {
+        return 0;
+    }
+    if (bands >= 3 && count > 1) {
+        const uint8_t band = (uint8_t)((gap / best) * (bands - 1) / threshold);
+        count              = DIVIDE_AND_ROUND(count, band + 1);
+        // Only the second stage allows band scaling to round a surviving class down to zero.
+        if (stage != MD_STAGE_2 && count == 0) {
+            return 1;
         }
-        ctx->md_stage_1_total_count += ctx->md_stage_1_count[cidx];
     }
-
-    // If enabled, skip MDS1 when we have only one candidate
-    if (pruning_ctrls.enable_skipping_mds1 && ctx->md_stage_1_total_count == 1) {
-        ctx->perform_mds1 = 0;
-    }
+    return count;
 }
 
-// Perform the NIC class pruning and candidate pruning after MSD1
-static void post_mds1_nic_pruning(PictureControlSet* pcs, ModeDecisionContext* ctx, uint64_t best_md_stage_cost) {
-    const struct NicPruningCtrls pruning_ctrls = ctx->nic_ctrls.pruning_ctrls;
-
-    uint32_t q_weight, q_weight_denom;
-    svt_aom_get_qp_based_th_scaling_factors(pcs->scs->qp_based_th_scaling_ctrls.nic_pruning_qp_based_th_scaling,
-                                            &q_weight,
-                                            &q_weight_denom,
-                                            pcs->ppcs->scs->static_config.qp);
-    const uint64_t mds2_cand_th = (pruning_ctrls.mds2_cand_base_th == (uint64_t)~0)
-        ? pruning_ctrls.mds2_cand_base_th
-        : DIVIDE_AND_ROUND(pruning_ctrls.mds2_cand_base_th * q_weight, q_weight_denom);
-
-    const uint64_t mds2_class_th        = (pcs->slice_type == I_SLICE || pruning_ctrls.mds2_class_th == (uint64_t)~0)
-        ? (uint64_t)~0
-        : DIVIDE_AND_ROUND(pruning_ctrls.mds2_class_th * q_weight, q_weight_denom);
-    const uint8_t  mds2_band_cnt        = pruning_ctrls.mds2_band_cnt;
-    const uint16_t mds2_relative_dev_th = pruning_ctrls.mds2_relative_dev_th;
-    ModeDecisionCandidateBuffer** cand_bf_arr = ctx->cand_bf_ptr_array;
-    for (CandClass cidx = CAND_CLASS_0; cidx < CAND_CLASS_TOTAL; cidx++) {
-        if ((mds2_cand_th != (uint64_t)~0 || mds2_class_th != (uint64_t)~0) && ctx->md_stage_1_count[cidx] > 0 &&
-            ctx->md_stage_2_count[cidx] > 0) {
-            const uint32_t* cand_buff = ctx->cand_buff_indices[cidx];
-            const uint64_t  best_cost = *cand_bf_arr[cand_buff[0]]->full_cost;
-
-            // class pruning
-            if (best_cost && best_md_stage_cost && best_cost != best_md_stage_cost) {
-                if (mds2_class_th == 0) {
-                    ctx->md_stage_2_count[cidx] = 0;
-                    continue;
-                }
-                const uint64_t dev_num = (best_cost - best_md_stage_cost) * 100; // dev = dev_num / best_md_stage_cost
-                if (dev_num >= best_md_stage_cost) { // dev != 0
-                    if (dev_num >= (uint64_t)mds2_class_th * best_md_stage_cost) { // dev >= mds2_class_th
-                        ctx->md_stage_2_count[cidx] = 0;
-                        continue;
-                    }
-                    if (mds2_band_cnt >= 3 && ctx->md_stage_2_count[cidx] > 1) {
-                        const uint64_t dev          = dev_num / best_md_stage_cost;
-                        uint8_t        band_idx     = (uint8_t)(dev * (mds2_band_cnt - 1) / mds2_class_th);
-                        ctx->md_stage_2_count[cidx] = DIVIDE_AND_ROUND(ctx->md_stage_2_count[cidx], band_idx + 1);
-                    }
-                }
-            }
-            // intra class pruning
-            // candidate pruning
-            if (ctx->md_stage_2_count[cidx] > 0) {
-                uint32_t cand_count = 1;
-                if (best_cost && cand_count < ctx->md_stage_2_count[cidx]) {
-                    uint16_t mds2_cand_th_rank_factor = pruning_ctrls.mds2_cand_th_rank_factor;
-                    // When enabled, modify the rank factor based on info from previous MD stages
-                    if (mds2_cand_th_rank_factor) {
-                        if (cidx != ctx->mds1_best_class_it) {
-                            mds2_cand_th_rank_factor += 3;
-                        } else if (ctx->mds0_best_idx == ctx->mds1_best_idx) {
-                            mds2_cand_th_rank_factor += 2;
-                        }
-                    }
-                    uint64_t dev      = (*cand_bf_arr[cand_buff[cand_count]]->full_cost - best_cost) * 100 / best_cost;
-                    uint64_t prev_dev = dev;
-                    // dev < cand_th / D  <=>  (dev+1)*D <= cand_th (integer), avoids the per-iter RHS divide
-                    while (
-                        (!mds2_relative_dev_th || dev <= prev_dev + mds2_relative_dev_th) &&
-                        ((dev + 1) * (uint64_t)(mds2_cand_th_rank_factor ? mds2_cand_th_rank_factor * cand_count : 1) <=
-                         mds2_cand_th)) {
-                        cand_count++;
-                        // Break out of loop if reached max cand_count to avoid accessing unallocated candidate buffer
-                        if (cand_count >= ctx->md_stage_2_count[cidx]) {
-                            break;
-                        }
-                        prev_dev = dev;
-                        dev      = (*cand_bf_arr[cand_buff[cand_count]]->full_cost - best_cost) * 100 / best_cost;
-                    }
-                }
-                ctx->md_stage_2_count[cidx] = cand_count;
-            }
-        }
-        ctx->md_stage_2_total_count += ctx->md_stage_2_count[cidx];
+static AOM_FORCE_INLINE uint32_t prune_class(ModeDecisionContext* ctx, CandClass c, MdStage stage, uint32_t count,
+                                             uint64_t best, unsigned rank_offset) {
+    const NicCtrls* n     = &ctx->nic_ctrls;
+    const NicStage* p     = &n->stage[stage - MD_STAGE_1];
+    const bool      fast  = stage == MD_STAGE_1;
+    const uint64_t  limit = fast && is_intra_class(c) ? n->intra_th : p->cand_th;
+    if (!count || (p->class_th == UINT64_MAX && limit == UINT64_MAX)) {
+        return count;
     }
+
+    const uint32_t*                    indices = ctx->cand_buff_indices[c];
+    const ModeDecisionCandidateBuffer* first   = &ctx->cand_bf_pool[indices[0]];
+    const uint64_t                     cost    = fast ? *first->fast_cost : first->full_cost;
+
+    count = nic_class_count(count, cost, best, p->class_th, p->bands, stage);
+    if (count <= 1 || !cost) {
+        return count > 0;
+    }
+    uint32_t factor = p->rank_factor;
+    if (factor) {
+        factor += rank_offset;
+    }
+
+    uint64_t prev = 0;
+    for (uint32_t i = 1; i < count; ++i) {
+        const ModeDecisionCandidateBuffer* cand  = &ctx->cand_bf_pool[indices[i]];
+        const uint64_t                     value = fast ? *cand->fast_cost : cand->full_cost;
+        const uint64_t                     dev   = (value - cost) * 100 / cost;
+        const uint32_t                     rank  = factor ? factor * i : 1;
+        if (stage == MD_STAGE_2) {
+            if ((n->relative && i > 1 && dev > prev + n->relative) || (dev + 1) * rank > limit) {
+                return i;
+            }
+            prev = dev;
+        } else if (dev >= limit / rank) {
+            return i;
+        }
+    }
+    return count;
 }
 
-// Perform the NIC class pruning and candidate pruning after MSD2
-static void post_mds2_nic_pruning(PictureControlSet* pcs, ModeDecisionContext* ctx, uint64_t best_md_stage_cost) {
-    const struct NicPruningCtrls pruning_ctrls = ctx->nic_ctrls.pruning_ctrls;
-
-    uint32_t q_weight, q_weight_denom;
-    svt_aom_get_qp_based_th_scaling_factors(pcs->scs->qp_based_th_scaling_ctrls.nic_pruning_qp_based_th_scaling,
-                                            &q_weight,
-                                            &q_weight_denom,
-                                            pcs->ppcs->scs->static_config.qp);
-    const uint64_t mds3_cand_th = (pruning_ctrls.mds3_cand_base_th == (uint64_t)~0)
-        ? pruning_ctrls.mds3_cand_base_th
-        : DIVIDE_AND_ROUND(pruning_ctrls.mds3_cand_base_th * q_weight, q_weight_denom);
-
-    uint64_t mds3_class_th = (pruning_ctrls.mds3_class_th == (uint64_t)~0)
-        ? pruning_ctrls.mds3_class_th
-        : DIVIDE_AND_ROUND(pruning_ctrls.mds3_class_th * q_weight, q_weight_denom);
-    if (pcs->slice_type == I_SLICE && mds3_class_th != (uint64_t)~0) {
-        mds3_class_th = MAX(25, mds3_class_th * pruning_ctrls.i_mds3_class_th_mult);
-    }
-
-    const uint8_t                 mds3_band_cnt = pruning_ctrls.mds3_band_cnt;
-    ModeDecisionCandidateBuffer** cand_bf_arr   = ctx->cand_bf_ptr_array;
-    ctx->md_stage_3_total_count                 = 0;
-    for (CandClass cidx = CAND_CLASS_0; cidx < CAND_CLASS_TOTAL; cidx++) {
-        if ((mds3_cand_th != (uint64_t)~0 || mds3_class_th != (uint64_t)~0) && ctx->md_stage_2_count[cidx] > 0 &&
-            // Perform pruning with post-MDS2 THs to preserve the onion ring
-            ctx->md_stage_3_count[cidx] > 0) {
-            const uint32_t* cand_buff = ctx->cand_buff_indices[cidx];
-            const uint64_t  best_cost = *cand_bf_arr[cand_buff[0]]->full_cost;
-
-            // inter class pruning
-            if (best_cost && best_md_stage_cost && best_cost != best_md_stage_cost) {
-                if (mds3_class_th == 0) {
-                    ctx->md_stage_3_count[cidx] = 0;
-                    continue;
-                }
-                const uint64_t dev_num = (best_cost - best_md_stage_cost) * 100; // dev = dev_num / best_md_stage_cost
-                if (dev_num >= best_md_stage_cost) { // dev != 0
-                    if (dev_num >= (uint64_t)mds3_class_th * best_md_stage_cost) { // dev >= mds3_class_th
-                        ctx->md_stage_3_count[cidx] = 0;
-                        continue;
-                    }
-                    if (mds3_band_cnt >= 3 && ctx->md_stage_3_count[cidx] > 1) {
-                        const uint64_t dev          = dev_num / best_md_stage_cost;
-                        const uint8_t  band_idx     = (uint8_t)(dev * (mds3_band_cnt - 1) / mds3_class_th);
-                        ctx->md_stage_3_count[cidx] = DIVIDE_AND_ROUND(ctx->md_stage_3_count[cidx], band_idx + 1);
-                    }
-                }
-            }
-            // intra class pruning
-            uint32_t cand_count = 1;
-            if (best_cost) {
-                while (
-                    cand_count < ctx->md_stage_3_count[cidx] &&
-                    (((*cand_bf_arr[cand_buff[cand_count]]->full_cost - best_cost) * 100) / best_cost < mds3_cand_th)) {
-                    cand_count++;
-                }
-            }
-            ctx->md_stage_3_count[cidx] = cand_count;
+// When MDS2 is skipped, apply both limits to MDS1 costs and round after each.
+static uint32_t final_candidates(ModeDecisionContext* ctx, const uint32_t* counts, uint64_t best, CandClass best_class,
+                                 uint32_t best_idx) {
+    uint32_t total = 0;
+    for (CandClass c = CAND_CLASS_0; c < CAND_CLASS_TOTAL; ++c) {
+        uint32_t count = counts[c];
+        if (!count) {
+            continue;
         }
-        ctx->md_stage_3_total_count += ctx->md_stage_3_count[cidx];
+        count                      = MIN(count, ctx->nic_ctrls.stage[1].max_count[c]);
+        const unsigned rank_offset = c != best_class ? 3 : ctx->mds0_best_idx == best_idx ? 2 : 0;
+        count                      = prune_class(ctx, c, MD_STAGE_2, count, best, rank_offset);
+        count                      = MIN(count, ctx->nic_ctrls.stage[2].max_count[c]);
+        count                      = prune_class(ctx, c, MD_STAGE_3, count, best, 0);
+        // Each class can only shrink, so forward copies preserve unread indices.
+        assert(ctx->best_candidate_index_array + total <= ctx->cand_buff_indices[c]);
+        for (uint32_t i = 0; i < count; ++i) {
+            ctx->best_candidate_index_array[total++] = ctx->cand_buff_indices[c][i];
+        }
     }
+    return total;
 }
 
 int      svt_aom_get_reference_mode_context_new(const MacroBlockD* xd);
@@ -8338,10 +8043,36 @@ static void prepare_pd0_source_neighbors(ModeDecisionContext* ctx, EbPictureBuff
     }
 }
 
-static void store_pd0_recon_neighbors(ModeDecisionContext* ctx, EbPictureBufferDesc* recon) {
-    const uint32_t width  = ctx->blk_geom->bwidth;
-    const uint32_t height = ctx->blk_geom->bheight;
+// Only blocks with a sibling need reconstructed edges. For nonzero residuals
+// expand the right edge from the subsampled rows.
+static void store_pd0_recon_neighbors(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                      ModeDecisionCandidateBuffer* cand_bf) {
+    const uint32_t             width  = ctx->blk_geom->bwidth;
+    const uint32_t             height = ctx->blk_geom->bheight;
+    const EbPictureBufferDesc* recon  = cand_bf->pred;
+    unsigned                   step   = 0;
+    assert(tx_blocks_per_depth[ctx->blk_geom->bsize][0] == 1);
+    if (cand_bf->y_has_coeff) {
+        step  = ctx->mds_subres_step;
+        recon = cand_bf->recon;
+        svt_aom_inv_transform_recon_wrapper(pcs,
+                                            ctx,
+                                            cand_bf->pred->y_buffer,
+                                            0,
+                                            cand_bf->pred->y_stride << step,
+                                            recon->y_buffer,
+                                            0,
+                                            recon->y_stride,
+                                            (int32_t*)cand_bf->rec_coeff->y_buffer,
+                                            0,
+                                            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
+                                            pd0_tx_size(ctx->blk_geom->bsize, step),
+                                            DCT_DCT,
+                                            PLANE_TYPE_Y,
+                                            cand_bf->eob.y[0]);
+    }
     if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
+        assert(!step);
         const uint16_t* src = (uint16_t*)recon->y_buffer;
         memcpy(ctx->blk_ptr->neigh_top_recon_16bit[0], src + (height - 1) * recon->y_stride, width * sizeof(*src));
         for (uint32_t y = 0; y < height; ++y) {
@@ -8349,14 +8080,15 @@ static void store_pd0_recon_neighbors(ModeDecisionContext* ctx, EbPictureBufferD
         }
     } else {
         const uint8_t* src = recon->y_buffer;
-        memcpy(ctx->blk_ptr->neigh_top_recon[0], src + (height - 1) * recon->y_stride, width);
+        memcpy(ctx->blk_ptr->neigh_top_recon[0], src + ((height - 1) >> step) * recon->y_stride, width);
         for (uint32_t y = 0; y < height; ++y) {
-            ctx->blk_ptr->neigh_left_recon[0][y] = src[y * recon->y_stride + width - 1];
+            ctx->blk_ptr->neigh_left_recon[0][y] = src[(y >> step) * recon->y_stride + width - 1];
         }
     }
 }
 
-static void md_encode_block_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic) {
+static void md_encode_block_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic,
+                                bool last) {
     const BlockGeom* blk_geom = ctx->blk_geom;
     BlkStruct*       blk_ptr  = ctx->blk_ptr;
     assert(IMPLIES(SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), ctx->pd0_ctrls.pd0_level == PD0_LVL_0));
@@ -8400,20 +8132,20 @@ static void md_encode_block_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx
     ctx->md_stage = MD_STAGE_3;
     md_stage_3_pd0(pcs, ctx, input_pic, input_origin_index, blk_origin_index);
     // Update the cost
-    ctx->blk_ptr->cost = *(ctx->cand_bf_ptr_array[ctx->mds0_best_idx]->full_cost);
+    ctx->blk_ptr->cost = ctx->cand_bf_pool[ctx->mds0_best_idx].full_cost;
 #if CONFIG_ENABLE_FAST_DECODE_3
     add_pd0_dec_cost(ctx);
 #endif
     assert(ctx->lpd1_ctrls.pd1_level < LPD1_LEVELS);
 
     // Save info needed for depth refinement and/or LPD1
-    blk_ptr->block_mi.mode = ctx->cand_bf_ptr_array[ctx->mds0_best_idx]->cand->block_mi.mode;
+    blk_ptr->block_mi.mode = ctx->cand_bf_pool[ctx->mds0_best_idx].cand->block_mi.mode;
 
     // Save info used by depth refinemetn and the light-PD1 detector (detector uses 64x64 block info only)
     // Save info needed only for LPD1 detector
     if (ctx->lpd1_ctrls.pd1_level > REGULAR_PD1 && ctx->lpd1_ctrls.use_lpd1_detector[ctx->lpd1_ctrls.pd1_level] &&
         blk_geom->sq_size == 64) {
-        ModeDecisionCandidate* cand = ctx->cand_bf_ptr_array[ctx->mds0_best_idx]->cand;
+        ModeDecisionCandidate* cand = ctx->cand_bf_pool[ctx->mds0_best_idx].cand;
         if (is_inter_mode(cand->block_mi.mode)) {
             blk_ptr->block_mi.ref_frame[0] = cand->block_mi.ref_frame[0];
             blk_ptr->block_mi.ref_frame[1] = cand->block_mi.ref_frame[1];
@@ -8426,19 +8158,12 @@ static void md_encode_block_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx
     }
 
     // Save info needed for depth refinement
-    ctx->blk_ptr->cnt_nz_coeff = ctx->cand_bf_ptr_array[ctx->mds0_best_idx]->cnt_nz_coeff;
-    // If intra is used, generate recon and copy to necessary buffers
-    if (!ctx->skip_intra && !ctx->pd0_use_src_samples) {
-        uint32_t                     candidate_index = ctx->mds0_best_idx;
-        ModeDecisionCandidateBuffer* cand_bf         = ctx->cand_bf_ptr_array[candidate_index];
-
-        // Update the variables needed for recon
-        cand_bf->cand->transform_type[0] = DCT_DCT;
-        ctx->blk_ptr->y_has_coeff        = cand_bf->y_has_coeff;
-        // generate recon
-        av1_perform_inverse_transform_recon(pcs, ctx, cand_bf, ctx->blk_geom, false);
-
-        store_pd0_recon_neighbors(ctx, cand_bf->recon);
+    ctx->blk_ptr->cnt_nz_coeff = ctx->cand_bf_pool[ctx->mds0_best_idx].cnt_nz_coeff;
+    // No sibling reads the reconstructed edges of the last subtree.
+    if (!last && !ctx->skip_intra && !ctx->pd0_use_src_samples) {
+        ModeDecisionCandidateBuffer* cand_bf = &ctx->cand_bf_pool[ctx->mds0_best_idx];
+        ctx->blk_ptr->y_has_coeff            = cand_bf->y_has_coeff;
+        store_pd0_recon_neighbors(pcs, ctx, cand_bf);
     }
     ctx->cand_bf_pool[0].pred = &ctx->cand_pred_pool.descs[0];
     ctx->cand_bf_pool[1].pred = &ctx->cand_pred_pool.descs[1];
@@ -8945,8 +8670,6 @@ static void md_encode_block_light_pd1(PictureControlSet* pcs, ModeDecisionContex
                                       EbPictureBufferDesc* input_pic) {
     ctx->fp_mvp_valid_mask = 0;
 
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array_base = ctx->cand_bf_ptr_array;
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array;
     const BlockGeom*              blk_geom = ctx->blk_geom;
     ModeDecisionCandidateBuffer*  cand_bf;
     ModeDecisionCandidate*        fast_cand_array = ctx->fast_cand_array;
@@ -8957,7 +8680,6 @@ static void md_encode_block_light_pd1(PictureControlSet* pcs, ModeDecisionContex
     loc.input_cb_origin_in_index = ((ctx->blk_org_x) >> ctx->subsampling_x) +
         ((ctx->blk_org_y) >> ctx->subsampling_x) * input_pic->u_stride;
     BlkStruct* blk_ptr     = ctx->blk_ptr;
-    cand_bf_ptr_array      = &(cand_bf_ptr_array_base[0]);
     ctx->blk_lambda_tuning = pcs->ppcs->blk_lambda_tuning;
     if (pcs->ppcs->frm_hdr.segmentation_params.segmentation_enabled) {
         SuperBlock*    sb_ptr  = ctx->sb_ptr;
@@ -9029,9 +8751,8 @@ static void md_encode_block_light_pd1(PictureControlSet* pcs, ModeDecisionContex
     // If there is only a single candidate, skip compensation if transform will be skipped (unless compensation is needed for recon)
     if (fast_candidate_total_count > 1 || perform_md_recon || ctx->lpd1_tx_skip_decision_ctrls.skip_tx_score_th ||
         ctx->lpd1_tx_ctrls.use_mds3_shortcuts_th || is_intra_mode(fast_cand_array[0].block_mi.mode)) {
-        md_stage_0_light_pd1(
-            pcs, ctx, cand_bf_ptr_array_base, fast_cand_array, fast_candidate_total_count, input_pic, &loc);
-        cand_bf = cand_bf_ptr_array_base[ctx->mds0_best_idx];
+        md_stage_0_light_pd1(pcs, ctx, fast_cand_array, fast_candidate_total_count, input_pic, &loc);
+        cand_bf = &ctx->cand_bf_pool[ctx->mds0_best_idx];
         if (!cand_bf->valid_luma_pred) {
             if (SVT_EFFECTIVE_BIT_DEPTH(ctx->encoder_bit_depth) == EB_EIGHT_BIT) {
                 // The luma prediction of a single-reference full-pel candidate is the reference block itself, so
@@ -9052,7 +8773,7 @@ static void md_encode_block_light_pd1(PictureControlSet* pcs, ModeDecisionContex
 
         ctx->perform_mds1 = 0;
     } else {
-        cand_bf                   = cand_bf_ptr_array_base[0];
+        cand_bf                   = &ctx->cand_bf_pool[0];
         cand_bf->cand             = &fast_cand_array[0];
         *(cand_bf->fast_cost)     = 0;
         cand_bf->fast_luma_rate   = 0;
@@ -9068,7 +8789,7 @@ static void md_encode_block_light_pd1(PictureControlSet* pcs, ModeDecisionContex
 
     ctx->use_tx_shortcuts_mds3 = 0;
     if (ctx->lpd1_tx_ctrls.use_mds3_shortcuts_th) {
-        const uint64_t best_md_stage_dist = cand_bf_ptr_array[ctx->mds0_best_idx]->luma_fast_dist;
+        const uint64_t best_md_stage_dist = ctx->cand_bf_pool[ctx->mds0_best_idx].luma_fast_dist;
         const uint32_t th_normalizer      = blk_geom->bheight * blk_geom->bwidth * ctx->qp_index;
         ctx->use_tx_shortcuts_mds3        = (100 * best_md_stage_dist) <
             (ctx->lpd1_tx_ctrls.use_mds3_shortcuts_th * th_normalizer);
@@ -9089,7 +8810,7 @@ static void md_encode_block_light_pd1(PictureControlSet* pcs, ModeDecisionContex
             ((ctx->blk_org_y) >> ctx->subsampling_x) * input_pic->u_stride;
     }
     ctx->md_stage = MD_STAGE_3;
-    cand_bf       = cand_bf_ptr_array[ctx->mds0_best_idx];
+    cand_bf       = &ctx->cand_bf_pool[ctx->mds0_best_idx];
     // With EncDec bypassed, the single MDS3 candidate is final: quantize straight into the SB coefficient buffer at
     // the current coded area rather than copying the coefficients there afterwards.
     EbPictureBufferDesc* const cand_quant = cand_bf->quant;
@@ -9302,8 +9023,6 @@ static INLINE SsimLevel get_mds3_ssim_level(const EbSvtAv1EncConfiguration* conf
 
 static void md_encode_block_internal(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
                                      const MdScan* const mds, EbPictureBufferDesc* input_pic) {
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array_base = ctx->cand_bf_ptr_array;
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array;
     ctx->fp_mvp_valid_mask = 0;
 
     const int        chroma_ss = ctx->subsampling_x;
@@ -9313,7 +9032,6 @@ static void md_encode_block_internal(PictureControlSet* pcs, ModeDecisionContext
     loc.input_cb_origin_in_index = ((ctx->round_origin_y >> chroma_ss)) * input_pic->u_stride +
         ((ctx->round_origin_x >> chroma_ss));
     BlkStruct* blk_ptr                   = ctx->blk_ptr;
-    cand_bf_ptr_array                    = &(cand_bf_ptr_array_base[0]);
     ctx->blk_lambda_tuning               = pcs->ppcs->blk_lambda_tuning;
     ctx->tune_ssim_level                 = SSIM_LVL_0;
     ctx->obmc_weighted_pred_ready        = false;
@@ -9415,57 +9133,26 @@ static void md_encode_block_internal(PictureControlSet* pcs, ModeDecisionContext
             pme_search(pcs, ctx, input_pic);
         }
     }
-    uint32_t fast_candidate_total_count;
     ctx->md_stage = MD_STAGE_0;
 #if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
     svt_aom_pred_cmp_cache_begin(pcs, ctx);
 #endif
-    generate_md_stage_0_cand(pcs, ctx, pc_tree, &fast_candidate_total_count);
+    const uint32_t fast_candidate_total_count = generate_md_stage_0_cand(pcs, ctx, pc_tree);
     if (pcs->slice_type != I_SLICE && ctx->approx_inter_rate < 2) {
         if (!ctx->shut_fast_rate) {
             estimate_ref_frames_num_bits(ctx, pcs);
         }
     }
-    CandClass cand_class_it;
-    uint32_t  buffer_start_idx = 0;
-    uint32_t  buffer_count_for_curr_class;
-    uint32_t  buffer_total_count = 0;
-    ctx->md_stage_1_total_count  = 0;
-    ctx->md_stage_2_total_count  = 0;
-    ctx->md_stage_3_total_count  = 0;
-    // Derive NIC(s)
-    set_md_stage_counts(pcs, ctx);
-    // Fast candidate indices grouped by class (stable), so each class pass of md_stage_0 visits only its own
-    uint16_t cand_order[MODE_DECISION_CANDIDATE_MAX_COUNT];
+    uint32_t buffer_start_idx                  = 0;
+    uint32_t counts[CAND_CLASS_TOTAL]          = {0};
+    ctx->md_stage_3_total_count                = 0;
     uint32_t class_start[CAND_CLASS_TOTAL + 1] = {0};
-    for (uint32_t i = 0; i < fast_candidate_total_count; i++) {
-        class_start[ctx->fast_cand_array[i].cand_class + 1]++;
-    }
-    for (int c = 0; c < CAND_CLASS_TOTAL; c++) {
-        class_start[c + 1] += class_start[c];
-    }
-    {
-        uint32_t fill[CAND_CLASS_TOTAL];
-        memcpy(fill, class_start, sizeof(fill));
-        for (uint32_t i = 0; i < fast_candidate_total_count; i++) {
-            cand_order[fill[ctx->fast_cand_array[i].cand_class]++] = (uint16_t)i;
-        }
-    }
+    group_candidates(pcs, ctx, fast_candidate_total_count, ctx->cand_order, class_start);
     uint64_t best_md_stage_cost = (uint64_t)~0;
     ctx->mds0_best_idx          = 0;
-    ctx->mds0_best_class_it     = 0;
     // Enable Hadamard cost at block level only when enabled for the SB
     // and when multiple fast candidates exist (no benefit for single candidate).
     ctx->mds0_use_hadamard_blk = ctx->mds0_use_hadamard_sb && fast_candidate_total_count > 1;
-    ctx->mds1_best_idx         = 0;
-    ctx->mds1_best_class_it    = 0;
-    ctx->perform_mds1          = 1;
-    for (cand_class_it = CAND_CLASS_0; cand_class_it < CAND_CLASS_TOTAL; cand_class_it++) {
-        ctx->mds0_best_cost_per_class[cand_class_it] = (uint64_t)~0;
-    }
-    ctx->mds0_best_cost        = (uint64_t)~0;
-    ctx->mds0_best_class       = 0;
-    ctx->mds0_best_class0_cost = (uint64_t)~0;
     const int32_t blk_bw       = ctx->blk_geom->bwidth;
     ctx->src_var_on = SVT_X86_ONLY_KERNEL_PATHS && !SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) && !ctx->mds0_use_hadamard_blk &&
         (blk_bw == 16 || blk_bw == 32 || blk_bw == 64) && ctx->blk_geom->bheight <= 64 &&
@@ -9478,156 +9165,111 @@ static void md_encode_block_internal(PictureControlSet* pcs, ModeDecisionContext
                              blk_bw,
                              ctx->blk_geom->bheight);
     }
-    for (cand_class_it = CAND_CLASS_0; cand_class_it < CAND_CLASS_TOTAL; cand_class_it++) {
-        //number of next level candidates could not exceed number of curr level candidates
-        ctx->md_stage_1_count[cand_class_it] = MIN(ctx->md_stage_0_count[cand_class_it],
-                                                   ctx->md_stage_1_count[cand_class_it]);
-
-        if (ctx->md_stage_0_count[cand_class_it] > 0 && ctx->md_stage_1_count[cand_class_it] > 0) {
-            buffer_count_for_curr_class = ctx->md_stage_1_count[cand_class_it] + 1;
-            buffer_total_count += buffer_count_for_curr_class;
-            svt_aom_assert_err(buffer_total_count <= ctx->max_nics, "not enough cand buffers");
-            //Input: md_stage_0_count[cand_class_it]  Output:  md_stage_1_count[cand_class_it]
-            ctx->target_class     = cand_class_it;
-            ctx->intra_edge.on    = true;
-            ctx->intra_edge.valid = false;
-            md_stage_0(pcs,
-                       ctx,
-                       cand_bf_ptr_array_base,
-                       ctx->fast_cand_array,
-                       cand_order + class_start[cand_class_it],
-                       class_start[cand_class_it + 1] - class_start[cand_class_it],
-                       input_pic,
-                       &loc,
-                       buffer_start_idx,
-                       buffer_count_for_curr_class);
-            ctx->intra_edge.on = false;
-            //Sort:  md_stage_1_count[cand_class_it]
-            uint32_t* cand_buff_indices = ctx->cand_buff_indices[cand_class_it];
-            if (ctx->md_stage_1_count[cand_class_it] == 1) {
-                cand_buff_indices[0] = *(cand_bf_ptr_array[buffer_start_idx]->fast_cost) <
-                        *(cand_bf_ptr_array[buffer_start_idx + 1]->fast_cost)
-                    ? buffer_start_idx
-                    : buffer_start_idx + 1;
-            } else {
-                sort_fast_cost_based_candidates(
-                    ctx,
-                    buffer_start_idx,
-                    ctx->md_stage_1_count[cand_class_it] +
-                        1, // # cands to sort. buffer_count_for_curr_class may be wrong when multiple iterations used at MDS0
-                    ctx->cand_buff_indices[cand_class_it]);
-            }
-            if (*(ctx->cand_bf_ptr_array[cand_buff_indices[0]]->fast_cost) < best_md_stage_cost) {
-                best_md_stage_cost      = *(ctx->cand_bf_ptr_array[cand_buff_indices[0]]->fast_cost);
-                ctx->mds0_best_idx      = cand_buff_indices[0];
-                ctx->mds0_best_class_it = cand_class_it;
-            }
-
-            buffer_start_idx += buffer_count_for_curr_class; //for next iteration.
+    for (CandClass c = CAND_CLASS_0; c < CAND_CLASS_TOTAL; ++c) {
+        const uint32_t count = class_start[c + 1] - class_start[c];
+        if (!count) {
+            continue;
         }
+        const uint32_t buffers = MIN(count, ctx->nic_ctrls.stage[0].max_count[c]) + 1;
+        svt_aom_assert_err(buffer_start_idx + buffers <= ctx->max_nics, "not enough cand buffers");
+        ctx->intra_edge.on    = true;
+        ctx->intra_edge.valid = false;
+        counts[c]             = md_stage_0(pcs,
+                               ctx,
+                               c,
+                               ctx->fast_cand_array,
+                               ctx->cand_order + class_start[c],
+                               count,
+                               input_pic,
+                               &loc,
+                               buffer_start_idx,
+                               buffers,
+                               best_md_stage_cost);
+        ctx->intra_edge.on    = false;
+
+        uint32_t* indices         = ctx->best_candidate_index_array + buffer_start_idx;
+        ctx->cand_buff_indices[c] = indices;
+        if (counts[c] == 1) {
+            indices[0] = ctx->fast_cost_array[buffer_start_idx] < ctx->fast_cost_array[buffer_start_idx + 1]
+                ? buffer_start_idx
+                : buffer_start_idx + 1;
+        } else {
+            sort_candidates(ctx, indices, counts[c] + 1, buffer_start_idx, true);
+        }
+        const uint64_t cost = ctx->fast_cost_array[indices[0]];
+        if (counts[c] && cost < best_md_stage_cost) {
+            best_md_stage_cost = cost;
+            ctx->mds0_best_idx = indices[0];
+        }
+        buffer_start_idx += buffers;
+    }
+    uint32_t stage1_count = 0;
+    for (CandClass c = CAND_CLASS_0; c < CAND_CLASS_TOTAL; ++c) {
+        uint32_t count = prune_class(ctx, c, MD_STAGE_1, counts[c], best_md_stage_cost, 0);
+        counts[c]      = count;
+        stage1_count += count;
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+        // Copy surviving translations before the MDS0 cache expires.
+        if (ctx->pred_cmp_cache.active && !is_intra_class(c)) {
+            for (uint32_t i = 0; i < count; ++i) {
+                ModeDecisionCandidateBuffer* bf = &ctx->cand_bf_pool[ctx->cand_buff_indices[c][i]];
+                if (bf->fast_y && !bf->valid_luma_pred) {
+                    copy_fast_luma(bf, ctx->blk_geom);
+                    bf->valid_luma_pred = true;
+                }
+            }
+        }
+#endif
     }
 #if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
     svt_aom_pred_cmp_cache_end(ctx);
 #endif
-    post_mds0_nic_pruning(pcs, ctx, best_md_stage_cost);
+    ctx->perform_mds1 = !ctx->nic_ctrls.skip_if_one || stage1_count != 1;
     // Use detector for applying TX shortcuts at MDS3; if MDS1 is performed, use that info to apply
     // shortcuts instead of MDS0 info
 
     ctx->use_tx_shortcuts_mds3 = 0;
     if (ctx->perform_mds1 == 0 && ctx->tx_shortcut_ctrls.use_mds3_shortcuts_th && !ctx->mds0_use_hadamard_blk) {
-        const uint64_t best_md_stage_dist = cand_bf_ptr_array[ctx->mds0_best_idx]->luma_fast_dist;
+        const uint64_t best_md_stage_dist = ctx->cand_bf_pool[ctx->mds0_best_idx].luma_fast_dist;
         const uint32_t th_normalizer      = blk_geom->bheight * blk_geom->bwidth * ctx->qp_index;
         ctx->use_tx_shortcuts_mds3        = (100 * best_md_stage_dist) <
             (ctx->tx_shortcut_ctrls.use_mds3_shortcuts_th * th_normalizer);
     }
-    // 1st Full-Loop
-    assert(IMPLIES(!ctx->perform_mds1, ctx->md_stage_1_total_count == 1));
-    // If MDS1 is bypassed, don't update the best MD stage cost because the cost will be used in
-    // the post-mds1 pruning, which relies on the cost.  Pruning is done on the full_cost, but if
-    // MDS1 is bypassed the full_cost will be set to the fast_cost in MDS0.
-    if (ctx->bypass_md_stage_1 == false) {
-        best_md_stage_cost = (uint64_t)~0;
-    }
-    ctx->md_stage = MD_STAGE_1;
-    for (cand_class_it = CAND_CLASS_0; cand_class_it < CAND_CLASS_TOTAL; cand_class_it++) {
-        //number of next level candidates could not exceed number of curr level candidates
-        ctx->md_stage_2_count[cand_class_it] = MIN(ctx->md_stage_1_count[cand_class_it],
-                                                   ctx->md_stage_2_count[cand_class_it]);
-        if (ctx->perform_mds1) {
-            if (ctx->bypass_md_stage_1 == false && ctx->md_stage_1_count[cand_class_it] > 0 &&
-                ctx->md_stage_2_count[cand_class_it] > 0) {
-                ctx->target_class = cand_class_it;
-                md_stage_1(pcs, ctx, input_pic, &loc);
-
-                // Sort the candidates of the target class based on the 1st full loop cost
-
-                //sort the new set of candidates
-                if (ctx->md_stage_1_count[cand_class_it]) {
-                    sort_full_cost_based_candidates(
-                        ctx, ctx->md_stage_1_count[cand_class_it], ctx->cand_buff_indices[cand_class_it]);
-                }
-                uint32_t* cand_buff_indices = ctx->cand_buff_indices[cand_class_it];
-                if (*(ctx->cand_bf_ptr_array[cand_buff_indices[0]]->full_cost) < best_md_stage_cost) {
-                    best_md_stage_cost      = *(ctx->cand_bf_ptr_array[cand_buff_indices[0]]->full_cost);
-                    ctx->mds1_best_idx      = cand_buff_indices[0];
-                    ctx->mds1_best_class_it = cand_class_it;
-                }
-            }
-        } else {
-            ctx->mds1_best_idx      = ctx->mds0_best_idx;
-            ctx->mds1_best_class_it = ctx->mds0_best_class_it;
-        }
-    }
     if (ctx->perform_mds1) {
-        post_mds1_nic_pruning(pcs, ctx, best_md_stage_cost);
-    }
-    // 2nd Full-Loop
-    // If MDS2 is bypassed, don't update the best MD stage cost because the cost will be used in
-    // the post-mds2 pruning, which relies on the cost.  Pruning is done on the full_cost, which
-    // is available from MDS1 even in MDS2 is bypassed.
-    if (ctx->bypass_md_stage_2 == false) {
-        best_md_stage_cost = (uint64_t)~0;
-    }
-    ctx->md_stage = MD_STAGE_2;
-    for (cand_class_it = CAND_CLASS_0; cand_class_it < CAND_CLASS_TOTAL; cand_class_it++) {
-        //number of next level candidates could not exceed number of curr level candidates
-        ctx->md_stage_3_count[cand_class_it] = MIN(ctx->md_stage_2_count[cand_class_it],
-                                                   ctx->md_stage_3_count[cand_class_it]);
-        // Perform mds1 may be true when there is one candidate after MDS0, in which case, we should skip directly
-        // to the final MD stage. The variable was named when MDS2 was not available.
-        if (ctx->perform_mds1) {
-            if (ctx->bypass_md_stage_2 == false && ctx->md_stage_2_count[cand_class_it] > 0 &&
-                ctx->md_stage_3_count[cand_class_it] > 0) {
-                ctx->target_class = cand_class_it;
-
-                md_stage_2(pcs, ctx, input_pic, &loc);
-                // Sort the candidates of the target class based on the 1st full loop cost
-
-                //sort the new set of candidates
-                if (ctx->md_stage_2_count[cand_class_it]) {
-                    sort_full_cost_based_candidates(
-                        ctx, ctx->md_stage_2_count[cand_class_it], ctx->cand_buff_indices[cand_class_it]);
-                }
-
-                uint32_t* cand_buff_indices = ctx->cand_buff_indices[cand_class_it];
-                best_md_stage_cost          = MIN((*(ctx->cand_bf_ptr_array[cand_buff_indices[0]]->full_cost)),
-                                                  best_md_stage_cost);
+        uint32_t  best_idx   = 0;
+        CandClass best_class = CAND_CLASS_0;
+        ctx->md_stage        = MD_STAGE_1;
+        best_md_stage_cost   = UINT64_MAX;
+        for (CandClass c = CAND_CLASS_0; c < CAND_CLASS_TOTAL; ++c) {
+            const uint32_t count = counts[c];
+            if (!count) {
+                continue;
+            }
+            uint32_t* indices = ctx->cand_buff_indices[c];
+            md_stage_1(pcs, ctx, input_pic, &loc, indices, count);
+            if (count > 1) {
+                sort_candidates(ctx, indices, count, 0, false);
+            }
+            const uint64_t cost = ctx->cand_bf_pool[indices[0]].full_cost;
+            if (cost < best_md_stage_cost) {
+                best_md_stage_cost = cost;
+                best_idx           = indices[0];
+                best_class         = c;
             }
         }
-    }
-
-    if (ctx->perform_mds1) {
-        post_mds2_nic_pruning(pcs, ctx, best_md_stage_cost);
-        construct_best_sorted_arrays_md_stage_3(ctx, ctx->best_candidate_index_array);
+        ctx->md_stage_3_total_count = final_candidates(ctx, counts, best_md_stage_cost, best_class, best_idx);
     } else {
+        assert(stage1_count == 1);
         ctx->md_stage_3_total_count        = 1;
-        ctx->best_candidate_index_array[0] = ctx->cand_buff_indices[ctx->mds1_best_class_it][0];
+        ctx->best_candidate_index_array[0] = ctx->mds0_best_idx;
     }
+    // Independent chroma search uses MDS2 transform settings.
+    ctx->md_stage = MD_STAGE_2;
     assert(ctx->md_stage_3_total_count > 0);
     // Search the best independent intra chroma mode if search is to be performed before the last MD stage
     // and if the search is allowed (if there are intra candidates remaining or based on speed features).
     if (ctx->uv_ctrls.uv_mode == CHROMA_MODE_0 && ctx->uv_ctrls.ind_uv_last_mds && ctx->blk_geom->sq_size < 128 &&
-        ctx->has_uv && perform_ind_uv_search_last_mds(ctx, cand_bf_ptr_array, ctx->best_candidate_index_array)) {
+        ctx->has_uv && perform_ind_uv_search_last_mds(ctx)) {
         if (ctx->uv_ctrls.ind_uv_last_mds == 2) {
             search_best_mds3_uv_mode(pcs,
                                      input_pic,
@@ -9671,12 +9313,8 @@ static void md_encode_block_internal(PictureControlSet* pcs, ModeDecisionContext
     ctx->tune_ssim_level = get_mds3_ssim_level(
         &pcs->scs->static_config, pcs->ppcs->enc_mode, pcs->slice_type, ctx->pd_pass);
 
-    md_stage_3(pcs, ctx, input_pic, &loc, ctx->md_stage_3_total_count);
-
-    // Full Mode Decision (choose the best mode)
-    uint32_t candidate_index = svt_aom_product_full_mode_decision(
-        pcs, ctx, cand_bf_ptr_array, ctx->md_stage_3_total_count, ctx->best_candidate_index_array);
-    ModeDecisionCandidateBuffer* cand_bf = cand_bf_ptr_array[candidate_index];
+    ModeDecisionCandidateBuffer* cand_bf = md_stage_3(pcs, ctx, input_pic, &loc);
+    svt_aom_product_full_mode_decision(pcs, ctx, cand_bf);
     //perform inverse transform recon when needed
     if (perform_md_recon) {
         av1_perform_inverse_transform_recon(pcs, ctx, cand_bf, ctx->blk_geom, ctx->spatial_sse_recon_cand == cand_bf);
@@ -10589,8 +10227,11 @@ static int64_t pd0_split_cost(PictureControlSet* pcs, ModeDecisionContext* ctx, 
     return RDCOST(pd0_full_lambda(ctx), rate, 0);
 }
 
-static bool test_split_partition_pd0(SequenceControlSet* scs, PictureControlSet* pcs, ModeDecisionContext* ctx,
-                                     MdScan* mds, PC_TREE* pc_tree, int mi_row, int mi_col) {
+static bool pick_partition_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, MdScan* mds, PC_TREE* pc_tree,
+                               int mi_row, int mi_col, bool last);
+
+static bool test_split_partition_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, MdScan* mds, PC_TREE* pc_tree,
+                                     int mi_row, int mi_col, bool last) {
     const int mi_rows = pcs->ppcs->av1_cm->mi_rows;
     const int mi_cols = pcs->ppcs->av1_cm->mi_cols;
     // For properly set MdScan, this should never be true. This check is added as a safeguard, in case
@@ -10626,8 +10267,8 @@ static bool test_split_partition_pd0(SequenceControlSet* scs, PictureControlSet*
                 }
             }
         }
-        const bool valid_split_partition = svt_aom_pick_partition_pd0(
-            scs, pcs, ctx, mds->split[i], pc_tree->split[i], mi_row + y_idx, mi_col + x_idx);
+        const bool valid_split_partition = pick_partition_pd0(
+            pcs, ctx, mds->split[i], pc_tree->split[i], mi_row + y_idx, mi_col + x_idx, last && i == 3);
 
         if (!valid_split_partition) {
             // If split is invalid, then exit (all
@@ -10649,32 +10290,19 @@ static bool test_split_partition_pd0(SequenceControlSet* scs, PictureControlSet*
         array_update_part    = last_quad_valid ? pc_tree->split[3] : NULL;
     }
 
-    // When current depth is selected, this array update is for the 3rd quadrant (which is not updated in
-    // svt_aom_pick_partition to avoid redundant copies). Check that the block is available, since it may be
-    // an out of bounds block (the previous, in bound, quadrants would have updated the relevant neighbour
-    // arrays in svt_aom_pick_partition) and check that it is not further subdivided, in which case the neighbour
-    // arrays would already be updated.
-    if (array_update_part && array_update_part->partition != PARTITION_SPLIT) {
+    // Split children already saved their edges when needed by a sibling.
+    if (!last && array_update_part && array_update_part->partition != PARTITION_SPLIT) {
         mode_decision_update_neighbor_arrays_pd0(ctx, array_update_part);
     }
 
     return true;
 }
 
-/*
- * Loop over all passed blocks in an SB and perform mode decision for each block,
- * then output the optimal mode distribution/partitioning for the given SB.
- *
- * For each block, selects the best mode through multiple MD stages (accuracy increases
- * while the number of mode candidates decreases as you move from one stage to another).
- * Based on the block costs, selects the best partition for a parent block (if NSQ
- * shapes are present). Finally, performs inter-depth decision towards a final partitiioning.
- */
-bool svt_aom_pick_partition_pd0(SequenceControlSet* scs, PictureControlSet* pcs, ModeDecisionContext* ctx, MdScan* mds,
-                                PC_TREE* pc_tree, int mi_row, int mi_col) {
-    // get the input picture; if high bit-depth, pad the input pic
-    EbPictureBufferDesc* input_pic = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? pcs->input_frame16bit
-                                                                       : pcs->ppcs->enhanced_pic;
+static bool pick_partition_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx, MdScan* mds, PC_TREE* pc_tree,
+                               int mi_row, int mi_col, bool last) {
+    const SequenceControlSet* scs       = pcs->scs;
+    EbPictureBufferDesc*      input_pic = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? pcs->input_frame16bit
+                                                                            : pcs->ppcs->enhanced_pic;
 
     pc_tree->mi_row    = mi_row;
     pc_tree->mi_col    = mi_col;
@@ -10706,7 +10334,7 @@ bool svt_aom_pick_partition_pd0(SequenceControlSet* scs, PictureControlSet* pcs,
 
         // LPD0 always uses one block (first block in the shape) so no NSQ offset to mi_row/col needed
         init_block_data(pcs, ctx, mi_row, mi_col, shape, blk_idx_mds);
-        md_encode_block_pd0(pcs, ctx, input_pic);
+        md_encode_block_pd0(pcs, ctx, input_pic, last);
         pc_tree->tested_blk[shape][0] = true;
 
         pc_tree->rdc.rd_cost = pc_tree->block_data[shape][0]->cost;
@@ -10715,15 +10343,19 @@ bool svt_aom_pick_partition_pd0(SequenceControlSet* scs, PictureControlSet* pcs,
     }
 
     if (mds->split_flag) {
-        const bool valid_part = test_split_partition_pd0(scs, pcs, ctx, mds, pc_tree, mi_row, mi_col);
-        if (!valid_part && pc_tree->rdc.valid) {
+        const bool valid_part = test_split_partition_pd0(pcs, ctx, mds, pc_tree, mi_row, mi_col, last);
+        if (!last && !valid_part && pc_tree->rdc.valid) {
             mode_decision_update_neighbor_arrays_pd0(ctx, pc_tree);
         }
-    } else if (pc_tree->rdc.valid && mds->index < 3) {
+    } else if (!last && pc_tree->rdc.valid && mds->index < 3) {
         mode_decision_update_neighbor_arrays_pd0(ctx, pc_tree);
     }
 
     return pc_tree->rdc.valid;
+}
+
+void svt_aom_pick_partition_pd0(PictureControlSet* pcs, ModeDecisionContext* ctx) {
+    pick_partition_pd0(pcs, ctx, ctx->mds, ctx->pc_tree, ctx->sb_origin_y >> 2, ctx->sb_origin_x >> 2, true);
 }
 
 static void test_split_partition_lpd1(SequenceControlSet* scs, PictureControlSet* pcs, ModeDecisionContext* ctx,

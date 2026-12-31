@@ -773,13 +773,6 @@ typedef enum CandClass {
 
 typedef enum MdStage { MD_STAGE_0, MD_STAGE_1, MD_STAGE_2, MD_STAGE_3, MD_STAGE_TOTAL, INVALID_MD_STAGE } MdStage;
 
-typedef enum MdStagingMode {
-    MD_STAGING_MODE_0,
-    MD_STAGING_MODE_1,
-    MD_STAGING_MODE_2,
-    MD_STAGING_MODE_TOTAL
-} MdStagingMode;
-
 static INLINE bool is_intra_class(CandClass c) {
     return (c == CAND_CLASS_0 || c == CAND_CLASS_3 || c == CAND_CLASS_4);
 }
@@ -856,13 +849,13 @@ typedef enum IfsLevel {
     IFS_OFF, // IFS OFF
     IFS_MDS0, // IFS @ md_stage_0()
     IFS_MDS1, // IFS @ md_stage_1()
-    IFS_MDS2, // IFS @ md_stage_2()
+    IFS_MDS2, // Deferred to md_stage_3()
     IFS_MDS3, // IFS @ md_stage_3()
 } IfsLevel;
 
 typedef enum SpatialSseLevel {
     SSSE_MDS1, // Spatial SSE @ md_stage_1() and beyond
-    SSSE_MDS2, // Spatial SSE @ md_stage_2() and beyond
+    SSSE_MDS2, // Deferred to md_stage_3()
     SSSE_MDS3, // Spatial SSE @ md_stage_3() and beyond
     SSSE_OFF // Spatial SSE OFF
 } SpatialSseLevel;

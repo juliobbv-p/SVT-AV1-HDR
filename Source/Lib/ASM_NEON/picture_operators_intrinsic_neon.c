@@ -15,147 +15,85 @@
 #include "transpose_neon.h"
 #include "pack_unpack_c.h"
 
-static inline void residual_kernel4xh_neon(const uint8_t* restrict input, const uint32_t input_stride,
-                                           const uint8_t* restrict pred, const uint32_t pred_stride, int16_t* residual,
-                                           const uint32_t residual_stride, uint32_t area_height) {
-    do {
-        uint8x8_t s = load_u8_4x2(input, input_stride);
-        uint8x8_t p = load_u8_4x2(pred, pred_stride);
-
-        int16x8_t diff = vreinterpretq_s16_u16(vsubl_u8(s, p));
-
-        vst1_s16(residual + 0 * residual_stride, vget_low_s16(diff));
-        vst1_s16(residual + 1 * residual_stride, vget_high_s16(diff));
-
-        input += 2 * input_stride;
-        pred += 2 * pred_stride;
-        residual += 2 * residual_stride;
-        area_height -= 2;
-    } while (area_height != 0);
-}
-
-static inline void residual_kernel8xh_neon(const uint8_t* restrict input, const uint32_t input_stride,
-                                           const uint8_t* restrict pred, const uint32_t pred_stride, int16_t* residual,
-                                           const uint32_t residual_stride, uint32_t area_height) {
-    do {
-        const uint8x8_t in = vld1_u8(input);
-        const uint8x8_t pr = vld1_u8(pred);
-        const int16x8_t re = vreinterpretq_s16_u16(vsubl_u8(in, pr));
-        vst1q_s16(residual, re);
-
-        input += input_stride;
-        pred += pred_stride;
-        residual += residual_stride;
-    } while (--area_height != 0);
-}
-
-static inline void residual_kernel16xh_neon(const uint8_t* restrict input, const uint32_t input_stride,
-                                            const uint8_t* restrict pred, const uint32_t pred_stride, int16_t* residual,
-                                            const uint32_t residual_stride, uint32_t area_height) {
-    do {
-        const uint8x16_t in = vld1q_u8(input);
-        const uint8x16_t pr = vld1q_u8(pred);
-
-        const int16x8_t diff0 = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(in), vget_low_u8(pr)));
-        const int16x8_t diff1 = vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(in), vget_high_u8(pr)));
-
-        store_s16_8x2(residual, 8, diff0, diff1);
-
-        input += input_stride;
-        pred += pred_stride;
-        residual += residual_stride;
-    } while (--area_height != 0);
-}
-
-static inline void residual_kernel32x1_neon(const uint8_t* restrict input, const uint8_t* restrict pred,
-                                            int16_t* residual) {
-    const uint8x16_t in0 = vld1q_u8(input);
-    const uint8x16_t in1 = vld1q_u8(input + 16);
-    const uint8x16_t pr0 = vld1q_u8(pred);
-    const uint8x16_t pr1 = vld1q_u8(pred + 16);
-
-    const int16x8_t diff0_lo = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(in0), vget_low_u8(pr0)));
-    const int16x8_t diff0_hi = vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(in0), vget_high_u8(pr0)));
-    const int16x8_t diff1_lo = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(in1), vget_low_u8(pr1)));
-    const int16x8_t diff1_hi = vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(in1), vget_high_u8(pr1)));
-
-    store_s16_8x4(residual, 8, diff0_lo, diff0_hi, diff1_lo, diff1_hi);
-}
-
-static inline void residual_kernel32xh_neon(const uint8_t* restrict input, const uint32_t input_stride,
-                                            const uint8_t* restrict pred, const uint32_t pred_stride, int16_t* residual,
-                                            const uint32_t residual_stride, uint32_t area_height) {
-    do {
-        residual_kernel32x1_neon(input, pred, residual);
-
-        input += input_stride;
-        pred += pred_stride;
-        residual += residual_stride;
-    } while (--area_height != 0);
-}
-
-static inline void residual_kernel64xh_neon(const uint8_t* restrict input, const uint32_t input_stride,
-                                            const uint8_t* restrict pred, const uint32_t pred_stride, int16_t* residual,
-                                            const uint32_t residual_stride, uint32_t area_height) {
-    do {
-        residual_kernel32x1_neon(input, pred, residual);
-        residual_kernel32x1_neon(input + 32, pred + 32, residual + 32);
-
-        input += input_stride;
-        pred += pred_stride;
-        residual += residual_stride;
-    } while (--area_height != 0);
-}
-
-static inline void residual_kernel128xh_neon(const uint8_t* restrict input, const uint32_t input_stride,
-                                             const uint8_t* restrict pred, const uint32_t  pred_stride,
-                                             int16_t* residual, const uint32_t residual_stride, uint32_t area_height) {
-    do {
-        for (int i = 0; i < 128; i += 32) {
-            residual_kernel32x1_neon(input + i, pred + i, residual + i);
+static AOM_FORCE_INLINE void residual_rows(const void* input, uint32_t input_stride, const void* pred,
+                                           uint32_t pred_stride, int16_t* residual, uint32_t residual_stride,
+                                           uint32_t w, uint32_t h, bool high) {
+#if defined(__clang__)
+#pragma clang loop unroll_count(4)
+#endif
+    for (uint32_t y = 0; y < h; ++y) {
+        int16_t* dst = residual + y * residual_stride;
+        if (high) {
+            const uint16_t* a = (const uint16_t*)input + y * input_stride;
+            const uint16_t* b = (const uint16_t*)pred + y * pred_stride;
+            uint32_t        x = 0;
+            for (; x + 8 <= w; x += 8) {
+                vst1q_s16(dst + x, vreinterpretq_s16_u16(vsubq_u16(vld1q_u16(a + x), vld1q_u16(b + x))));
+            }
+            if (x < w) {
+                vst1_s16(dst + x, vreinterpret_s16_u16(vsub_u16(vld1_u16(a + x), vld1_u16(b + x))));
+            }
+        } else {
+            const uint8_t* a = (const uint8_t*)input + y * input_stride;
+            const uint8_t* b = (const uint8_t*)pred + y * pred_stride;
+            if (w == 4) {
+                const uint8x8_t av = load_unaligned_u8_4x1(a);
+                const uint8x8_t bv = load_unaligned_u8_4x1(b);
+                vst1_s16(dst, vget_low_s16(vreinterpretq_s16_u16(vsubl_u8(av, bv))));
+            } else if (w == 8) {
+                vst1q_s16(dst, vreinterpretq_s16_u16(vsubl_u8(vld1_u8(a), vld1_u8(b))));
+            } else {
+                uint32_t x = 0;
+                for (; x + 16 <= w; x += 16) {
+                    const uint8x16_t av = vld1q_u8(a + x);
+                    const uint8x16_t bv = vld1q_u8(b + x);
+                    vst1q_s16(dst + x, vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(av), vget_low_u8(bv))));
+                    vst1q_s16(dst + x + 8, vreinterpretq_s16_u16(vsubl_high_u8(av, bv)));
+                }
+                for (; x < w; ++x) {
+                    dst[x] = a[x] - b[x];
+                }
+            }
         }
+    }
+}
 
-        input += input_stride;
-        pred += pred_stride;
-        residual += residual_stride;
-    } while (--area_height != 0);
+static AOM_FORCE_INLINE void residual_neon(const void* input, uint32_t input_stride, const void* pred,
+                                           uint32_t pred_stride, int16_t* residual, uint32_t residual_stride,
+                                           uint32_t w, uint32_t h, bool high) {
+    switch (w) {
+    case 4:
+        residual_rows(input, input_stride, pred, pred_stride, residual, residual_stride, 4, h, high);
+        break;
+    case 8:
+        residual_rows(input, input_stride, pred, pred_stride, residual, residual_stride, 8, h, high);
+        break;
+    case 16:
+        residual_rows(input, input_stride, pred, pred_stride, residual, residual_stride, 16, h, high);
+        break;
+    case 32:
+        residual_rows(input, input_stride, pred, pred_stride, residual, residual_stride, 32, h, high);
+        break;
+    case 64:
+        residual_rows(input, input_stride, pred, pred_stride, residual, residual_stride, 64, h, high);
+        break;
+
+    default:
+        assert(!(w & 3));
+        residual_rows(input, input_stride, pred, pred_stride, residual, residual_stride, w, h, high);
+    }
 }
 
 void svt_residual_kernel8bit_neon(uint8_t* input, uint32_t input_stride, uint8_t* pred, uint32_t pred_stride,
                                   int16_t* residual, uint32_t residual_stride, uint32_t area_width,
                                   uint32_t area_height) {
-    switch (area_width) {
-    case 4: {
-        residual_kernel4xh_neon(input, input_stride, pred, pred_stride, residual, residual_stride, area_height);
-        break;
-    }
+    residual_neon(input, input_stride, pred, pred_stride, residual, residual_stride, area_width, area_height, false);
+}
 
-    case 8: {
-        residual_kernel8xh_neon(input, input_stride, pred, pred_stride, residual, residual_stride, area_height);
-        break;
-    }
-
-    case 16: {
-        residual_kernel16xh_neon(input, input_stride, pred, pred_stride, residual, residual_stride, area_height);
-        break;
-    }
-
-    case 32: {
-        residual_kernel32xh_neon(input, input_stride, pred, pred_stride, residual, residual_stride, area_height);
-        break;
-    }
-
-    case 64: {
-        residual_kernel64xh_neon(input, input_stride, pred, pred_stride, residual, residual_stride, area_height);
-        break;
-    }
-
-    default: // 128
-    {
-        residual_kernel128xh_neon(input, input_stride, pred, pred_stride, residual, residual_stride, area_height);
-        break;
-    }
-    }
+void svt_residual_kernel16bit_neon(uint16_t* input, uint32_t input_stride, uint16_t* pred, uint32_t pred_stride,
+                                   int16_t* residual, uint32_t residual_stride, uint32_t area_width,
+                                   uint32_t area_height) {
+    residual_neon(input, input_stride, pred, pred_stride, residual, residual_stride, area_width, area_height, true);
 }
 
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
@@ -1049,167 +987,6 @@ void svt_full_distortion_kernel_cbf_zero32_bits_neon(int32_t* coeff, uint32_t co
                                                      uint32_t area_height) {
     const uint64_t energy = coeff_sse_neon(coeff, NULL, coeff_stride, area_width, area_height);
     vst1q_u64(distortion_result, vdupq_n_u64(energy));
-}
-
-/******************************************************************************************************
-                                       svt_residual_kernel16bit_neon
-******************************************************************************************************/
-void svt_residual_kernel16bit_neon(uint16_t* input, uint32_t input_stride, uint16_t* pred, uint32_t pred_stride,
-                                   int16_t* residual, uint32_t residual_stride, uint32_t area_width,
-                                   uint32_t area_height) {
-    if (area_width == 4) {
-        for (uint32_t height = 0; height < area_height; height += 2) {
-            const uint16x4_t residual64_0 = vsub_u16(vld1_u16(input), vld1_u16(pred));
-            const uint16x4_t residual64_1 = vsub_u16(vld1_u16((input + input_stride)), vld1_u16((pred + pred_stride)));
-
-            vst1_s16(residual, vreinterpret_s16_u16(residual64_0));
-            vst1_s16((residual + residual_stride), vreinterpret_s16_u16(residual64_1));
-
-            input += input_stride << 1;
-            pred += pred_stride << 1;
-            residual += residual_stride << 1;
-        }
-    } else if (area_width == 8) {
-        for (uint32_t height = 0; height < area_height; height += 2) {
-            const uint16x8_t residual0 = vsubq_u16(vld1q_u16(input), vld1q_u16(pred));
-            const uint16x8_t residual1 = vsubq_u16(vld1q_u16((input + input_stride)), vld1q_u16((pred + pred_stride)));
-
-            vst1q_s16(residual, vreinterpretq_s16_u16(residual0));
-            vst1q_s16((residual + residual_stride), vreinterpretq_s16_u16(residual1));
-
-            input += input_stride << 1;
-            pred += pred_stride << 1;
-            residual += residual_stride << 1;
-        }
-    } else if (area_width == 16) {
-        for (uint32_t height = 0; height < area_height; height += 2) {
-            const uint16x8_t residual0 = vsubq_u16(vld1q_u16(input), vld1q_u16(pred));
-            const uint16x8_t residual1 = vsubq_u16(vld1q_u16((input + 8)), vld1q_u16((pred + 8)));
-            const uint16x8_t residual2 = vsubq_u16(vld1q_u16((input + input_stride)), vld1q_u16((pred + pred_stride)));
-            const uint16x8_t residual3 = vsubq_u16(vld1q_u16((input + input_stride + 8)),
-                                                   vld1q_u16((pred + pred_stride + 8)));
-
-            vst1q_s16(residual, vreinterpretq_s16_u16(residual0));
-            vst1q_s16((residual + 8), vreinterpretq_s16_u16(residual1));
-            vst1q_s16((residual + residual_stride), vreinterpretq_s16_u16(residual2));
-            vst1q_s16((residual + residual_stride + 8), vreinterpretq_s16_u16(residual3));
-
-            input += input_stride << 1;
-            pred += pred_stride << 1;
-            residual += residual_stride << 1;
-        }
-    } else if (area_width == 32) {
-        for (uint32_t height = 0; height < area_height; height += 2) {
-            vst1q_s16(residual, vreinterpretq_s16_u16(vsubq_u16(vld1q_u16(input), vld1q_u16(pred))));
-            vst1q_s16((residual + 8), vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + 8)), vld1q_u16((pred + 8)))));
-            vst1q_s16((residual + 16),
-                      vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + 16)), vld1q_u16((pred + 16)))));
-            vst1q_s16((residual + 24),
-                      vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + 24)), vld1q_u16((pred + 24)))));
-
-            vst1q_s16(
-                (residual + residual_stride),
-                vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + input_stride)), vld1q_u16((pred + pred_stride)))));
-            vst1q_s16((residual + residual_stride + 8),
-                      vreinterpretq_s16_u16(
-                          vsubq_u16(vld1q_u16((input + input_stride + 8)), vld1q_u16((pred + pred_stride + 8)))));
-            vst1q_s16((residual + residual_stride + 16),
-                      vreinterpretq_s16_u16(
-                          vsubq_u16(vld1q_u16((input + input_stride + 16)), vld1q_u16((pred + pred_stride + 16)))));
-            vst1q_s16((residual + residual_stride + 24),
-                      vreinterpretq_s16_u16(
-                          vsubq_u16(vld1q_u16((input + input_stride + 24)), vld1q_u16((pred + pred_stride + 24)))));
-
-            input += input_stride << 1;
-            pred += pred_stride << 1;
-            residual += residual_stride << 1;
-        }
-    } else if (area_width == 64) { // Branch was not tested because the encoder had max txb_size of 32
-        for (uint32_t height = 0; height < area_height; height += 2) {
-            vst1q_s16(residual, vreinterpretq_s16_u16(vsubq_u16(vld1q_u16(input), vld1q_u16(pred))));
-            vst1q_s16((residual + 8), vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + 8)), vld1q_u16((pred + 8)))));
-            vst1q_s16((residual + 16),
-                      vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + 16)), vld1q_u16((pred + 16)))));
-            vst1q_s16((residual + 24),
-                      vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + 24)), vld1q_u16((pred + 24)))));
-            vst1q_s16((residual + 32),
-                      vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + 32)), vld1q_u16((pred + 32)))));
-            vst1q_s16((residual + 40),
-                      vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + 40)), vld1q_u16((pred + 40)))));
-            vst1q_s16((residual + 48),
-                      vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + 48)), vld1q_u16((pred + 48)))));
-            vst1q_s16((residual + 56),
-                      vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + 56)), vld1q_u16((pred + 56)))));
-
-            vst1q_s16(
-                (residual + residual_stride),
-                vreinterpretq_s16_u16(vsubq_u16(vld1q_u16((input + input_stride)), vld1q_u16((pred + pred_stride)))));
-            vst1q_s16((residual + residual_stride + 8),
-                      vreinterpretq_s16_u16(
-                          vsubq_u16(vld1q_u16((input + input_stride + 8)), vld1q_u16((pred + pred_stride + 8)))));
-            vst1q_s16((residual + residual_stride + 16),
-                      vreinterpretq_s16_u16(
-                          vsubq_u16(vld1q_u16((input + input_stride + 16)), vld1q_u16((pred + pred_stride + 16)))));
-            vst1q_s16((residual + residual_stride + 24),
-                      vreinterpretq_s16_u16(
-                          vsubq_u16(vld1q_u16((input + input_stride + 24)), vld1q_u16((pred + pred_stride + 24)))));
-            vst1q_s16((residual + residual_stride + 32),
-                      vreinterpretq_s16_u16(
-                          vsubq_u16(vld1q_u16((input + input_stride + 32)), vld1q_u16((pred + pred_stride + 32)))));
-            vst1q_s16((residual + residual_stride + 40),
-                      vreinterpretq_s16_u16(
-                          vsubq_u16(vld1q_u16((input + input_stride + 40)), vld1q_u16((pred + pred_stride + 40)))));
-            vst1q_s16((residual + residual_stride + 48),
-                      vreinterpretq_s16_u16(
-                          vsubq_u16(vld1q_u16((input + input_stride + 48)), vld1q_u16((pred + pred_stride + 48)))));
-            vst1q_s16((residual + residual_stride + 56),
-                      vreinterpretq_s16_u16(
-                          vsubq_u16(vld1q_u16((input + input_stride + 56)), vld1q_u16((pred + pred_stride + 56)))));
-
-            input += input_stride << 1;
-            pred += pred_stride << 1;
-            residual += residual_stride << 1;
-        }
-    } else {
-        const uint32_t input_stride_diff    = 2 * input_stride - area_width;
-        const uint32_t pred_stride_diff     = 2 * pred_stride - area_width;
-        const uint32_t residual_stride_diff = 2 * residual_stride - area_width;
-
-        if (!(area_width & 7)) {
-            for (uint32_t height = 0; height < area_height; height += 2) {
-                for (uint32_t width = 0; width < area_width; width += 8) {
-                    vst1q_s16(residual, vreinterpretq_s16_u16(vsubq_u16(vld1q_u16(input), vld1q_u16(pred))));
-                    vst1q_s16((residual + residual_stride),
-                              vreinterpretq_s16_u16(
-                                  vsubq_u16(vld1q_u16((input + input_stride)), vld1q_u16((pred + pred_stride)))));
-
-                    input += 8;
-                    pred += 8;
-                    residual += 8;
-                }
-                input    = input + input_stride_diff;
-                pred     = pred + pred_stride_diff;
-                residual = residual + residual_stride_diff;
-            }
-        } else {
-            for (uint32_t height = 0; height < area_height; height += 2) {
-                for (uint32_t width = 0; width < area_width; width += 4) {
-                    vst1_s16(residual,
-                             vreinterpret_s16_u16(vget_low_u16(vsubq_u16(vld1q_u16(input), vld1q_u16(pred)))));
-                    vst1_s16((residual + residual_stride),
-                             vreinterpret_s16_u16(vget_low_u16(
-                                 vsubq_u16(vld1q_u16((input + input_stride)), vld1q_u16((pred + pred_stride))))));
-
-                    input += 4;
-                    pred += 4;
-                    residual += 4;
-                }
-                input += input_stride_diff;
-                pred += pred_stride_diff;
-                residual += residual_stride_diff;
-            }
-        }
-    }
 }
 
 void svt_convert_8bit_to_16bit_neon(uint8_t* src, uint32_t src_stride, uint16_t* dst, uint32_t dst_stride,

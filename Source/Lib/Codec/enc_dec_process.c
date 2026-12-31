@@ -3283,13 +3283,7 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         }
                         set_blocks_to_be_tested(scs, pcs, md_ctx, md_ctx->mds, 0);
                         svt_aom_init_sb_data(scs, pcs, md_ctx);
-                        svt_aom_pick_partition_pd0(scs,
-                                                   pcs,
-                                                   ed_ctx->md_ctx,
-                                                   md_ctx->mds,
-                                                   md_ctx->pc_tree,
-                                                   md_ctx->sb_origin_y >> 2,
-                                                   md_ctx->sb_origin_x >> 2);
+                        svt_aom_pick_partition_pd0(pcs, md_ctx);
                         // Re-build mdc_blk_ptr for the 2nd PD Pass [PD_PASS_1]
                         // Reset neighbor information to current SB @ position (0,0)
                         if (!ed_ctx->md_ctx->skip_intra) {

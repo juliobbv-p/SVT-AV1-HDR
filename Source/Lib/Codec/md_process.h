@@ -31,7 +31,9 @@ extern "C" {
  * Defines
  **************************************/
 #define MODE_DECISION_CANDIDATE_MAX_COUNT_Y 1855
-#define MODE_DECISION_CANDIDATE_MAX_COUNT (MODE_DECISION_CANDIDATE_MAX_COUNT_Y + 84)
+// Exclude CfL and allow angle deltas only for the eight directional modes.
+#define MAX_INDEPENDENT_UV_CANDIDATES (UV_PAETH_PRED + 1 + (UV_D67_PRED - UV_V_PRED + 1) * 2 * MAX_ANGLE_DELTA)
+#define MODE_DECISION_CANDIDATE_MAX_COUNT (MODE_DECISION_CANDIDATE_MAX_COUNT_Y + MAX_INDEPENDENT_UV_CANDIDATES)
 #define MAX_MVP_CANIDATES 4
 /**************************************
  * Macros
@@ -452,77 +454,21 @@ typedef struct CoeffShavingCtrls {
     int32_t rd_zero_strength; // RD-zero aggressiveness in [0..10]; 0 disables, 10 is strongest
 } CoeffShavingCtrls;
 
-typedef struct NicScalingCtrls {
-    // Scaling numerator for post-stage 0 NICS: <x>/16
-    uint8_t stage1_scaling_num;
-    // Scaling numerator for post-stage 1 NICS: <x>/16
-    uint8_t stage2_scaling_num;
-    // Scaling numerator for post-stage 2 NICS: <x>/16
-    uint8_t stage3_scaling_num;
-} NicScalingCtrls;
-
-typedef struct NicPruningCtrls {
-    // class pruning signal(s)
-    // mdsx_class_th (for class removal); reduce cand if deviation to the best_cand is higher than mdsx_cand_th
-
-    // All bands (except the last) are derived as follows:
-    // For band_index=0 to band_index=(mdsx_band_cnt-2),
-    //     band=[band_index*band_width, (band_index+1)*band_width]; band_width = mdsx_class_th/(band_cnt-1)
-    //     multiplier= 1 / ((band_index+1)*2)
-    // Last band is [mds1_class_th, +?] = kill (nic=0)
-
-    // e.g. mds1_class_th=20 and mds1_band_cnt=3
-    // band_index |0       |1         |2        |
-    // band       |0 to 10 |10 to 20  |20 to +? |
-    // action     |nic * 1 |nic * 1/2 |nic * 0  |
-    uint64_t mds1_class_th; // Class threshold after MDS0 (ignored for intra frames)
-    uint8_t  mds1_band_cnt;
-    uint64_t mds2_class_th; // Class threshold after MDS1 (ignored for intra frames)
-    uint8_t  mds2_band_cnt;
-    uint64_t mds3_class_th; // Class threshold after MDS2
-    uint8_t  i_mds3_class_th_mult; // Multiplier applied to MDS3 class pruning for intra frames only
-    // cand pruning signal(s)
-    // mdsx_cand_th (for single cand removal per class); remove cand if
-    // deviation to the best_cand for @ the target class is higher than mdsx_cand_th
-    // mdsx_cand_th = base_th + sq_offset_th + intra_class_offset_th Post mds0
-    uint8_t mds3_band_cnt;
-    // Post-MDS0 candidate pruning TH for intra classes
-    uint64_t mds1_cand_base_th_intra;
-    // Post-MDS0 candidate pruning TH for inter classes
-    uint64_t mds1_cand_base_th_inter;
-
-    // Use a more aggressive MDS0 candidate pruning TH based on how the candidate is ranked compared to others
-    // (2nd best candidate will use a safer pruning TH than the 3rd best, and so on).
-    // The new_th = mds1_cand_base_th / (mds1_cand_th_rank_factor * cand_count); where cand_count is the
-    // number of candidates with better cost than the current candidate. 0 is off. Higher is more aggressive.
-    uint16_t mds1_cand_th_rank_factor;
-
-    // Post mds1
-    uint64_t mds2_cand_base_th;
-    // Use a more aggressive MDS1 candidate pruning TH based on how the candidate is ranked compared
-    // to others (2nd best candidate will use a safer pruning TH than the 3rd best, and so on). The
-    // new_th = mds2_cand_base_th / (mds2_cand_th_rank_factor * cand_count); where cand_count is the
-    // number of candidates with better cost than the current candidate. 0 is off. Higher is more
-    // aggressive.
-    uint16_t mds2_cand_th_rank_factor;
-    // Prune candidates based on the relative deviation compared to the previous candidate.
-    // Deviations are still computed compared to the best candidate. If dev > previous_dev + th then
-    // prune the candidate.
-    uint16_t mds2_relative_dev_th;
-
-    // Post mds2
-    uint64_t mds3_cand_base_th;
-
-    // enable skipping MDS1 in PD1 when there is only 1 cand post-mds0
-    bool    enable_skipping_mds1;
-    uint8_t merge_inter_cands_mult;
-} NicPruningCtrls;
+// Thresholds are percentages above the best cost. UINT64_MAX disables a limit.
+typedef struct NicStage {
+    uint64_t class_th;
+    uint64_t cand_th;
+    uint8_t  bands;
+    uint8_t  rank_factor;
+    uint8_t  max_count[CAND_CLASS_TOTAL];
+} NicStage;
 
 typedef struct NicCtrls {
-    NicPruningCtrls pruning_ctrls;
-    NicScalingCtrls scaling_ctrls;
-    // to specify the number of md-stage(s)
-    uint8_t md_staging_mode;
+    NicStage stage[3]; // MDS1, MDS2, MDS3
+    uint64_t intra_th; // MDS1 intra class candidate limit
+    uint8_t  relative; // Maximum change in deviation between consecutive candidates after MDS1
+    bool     skip_if_one;
+    uint8_t  merge_inter_cands_mult;
 } NicCtrls;
 
 typedef struct CandEliminationCtlrs {
@@ -663,17 +609,12 @@ typedef struct UvCtrls {
 } UvCtrls;
 
 typedef struct InterpolationSearchCtrls {
-    // Specifies the MD Stage where the interpolation filter search will take place (IFS_MDS0,
-    // IFS_MDS1, IFS_MDS2, or IFS_MDS3 for respectively MD Stage 0, MD Stage 1, MD Stage 2, and MD
-    // Stage 3)
+    // Run the search in MDS3 if the requested stage is skipped.
     IfsLevel level;
 } InterpolationSearchCtrls;
 
 typedef struct SpatialSSECtrls {
-    // Specifies the MD Stage where the spatial SSE will start being used in the full loop (SSSE_MDS1, SSSE_MDS2, or
-    // SSSE_MDS3 for respectively MD Stage 1, MD Stage 2, and MD Stage 3).  Spatial SSE will also be enabled
-    // in all subsequent MD stages, beyond the stage in which it's first enabled.  For example, if set to SSSE_MDS2,
-    // spatial SSE would be enabled in MDS2 and MDS3.
+    // First stage to use spatial SSE in the full loop.
     SpatialSseLevel level;
 } SpatialSSECtrls;
 
@@ -1000,15 +941,14 @@ typedef struct ModeDecisionContext {
     uint8_t subsampling_x;
     uint8_t subsampling_y;
 
-    EbFifo*                       mode_decision_configuration_input_fifo_ptr;
-    EbFifo*                       mode_decision_output_fifo_ptr;
-    ModeDecisionCandidate*        fast_cand_array;
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array;
-    ModeDecisionCandidateBuffer*  cand_bf_pool; // backs cand_bf_ptr_array[] with one allocation
-    ModeDecisionCandidateBuffer*  cand_bf_tx_depth_1;
-    ModeDecisionCandidateBuffer*  cand_bf_tx_depth_2;
-    MdRateEstimationContext*      md_rate_est_ctx;
-    MdRateEstimationContext*      rate_est_table;
+    EbFifo*                      mode_decision_configuration_input_fifo_ptr;
+    EbFifo*                      mode_decision_output_fifo_ptr;
+    ModeDecisionCandidate*       fast_cand_array;
+    ModeDecisionCandidateBuffer* cand_bf_pool;
+    ModeDecisionCandidateBuffer* cand_bf_tx_depth_1;
+    ModeDecisionCandidateBuffer* cand_bf_tx_depth_2;
+    MdRateEstimationContext*     md_rate_est_ctx;
+    MdRateEstimationContext*     rate_est_table;
     // Map geometry indices to the blocks visited in the current SB
     uint16_t*    md_blk_index;
     uint16_t     md_blk_count;
@@ -1022,8 +962,6 @@ typedef struct ModeDecisionContext {
     uint16_t          bypass_next[BLOCK_SIZES_ALL];
     SvtPicBufDescPool coeff_tmp_pool;
     SvtPicBufDescPool recon_tmp_pool;
-    // Backing pools for the candidate buffers' pred/rec_coeff/quant (one alloc each
-    // across all max_nics_uv candidates) and the per-transform-type recon/coeff buffers.
     SvtPicBufDescPool cand_pred_pool;
     SvtPicBufDescPool cand_rec_coeff_pool;
     SvtPicBufDescPool cand_quant_pool;
@@ -1075,8 +1013,6 @@ typedef struct ModeDecisionContext {
     struct EncDecContext* ed_ctx;
 
     uint64_t* fast_cost_array;
-    uint64_t* full_cost_array;
-    uint64_t* full_cost_ssim_array;
     // Lambda
     uint32_t fast_lambda_md[2];
     uint32_t full_lambda_md[2];
@@ -1126,10 +1062,11 @@ typedef struct ModeDecisionContext {
     int16_t*       pred_buf_q3;
     // Track all MVs that are prepared for candidates prior to MDS0. Used to avoid MV duplication.
     Mv (*injected_mvs)[2];
-    // Track the reference types for each MV
-    MvReferenceFrame* injected_ref_types;
-    uint16_t          injected_mv_count;
-    uint32_t          me_block_offset;
+    // After candidate injection, reuse the one-based reference links for the MDS0 class order.
+    uint16_t* cand_order;
+    uint16_t  injected_mv_head[MODE_CTX_REF_FRAMES];
+    uint16_t  injected_mv_count;
+    uint32_t  me_block_offset;
     // Pointer to a scratch buffer used by CFL & IFS
     EbPictureBufferDesc* scratch_prediction_ptr;
     uint8_t              tx_depth;
@@ -1178,16 +1115,7 @@ typedef struct ModeDecisionContext {
     int16_t*  diff10;
     MdStage   md_stage;
     uint32_t* cand_buff_indices[CAND_CLASS_TOTAL];
-    uint8_t   bypass_md_stage_1;
-    uint8_t   bypass_md_stage_2;
-    uint32_t  md_stage_0_count[CAND_CLASS_TOTAL];
-    uint32_t  md_stage_1_count[CAND_CLASS_TOTAL];
-    uint32_t  md_stage_2_count[CAND_CLASS_TOTAL];
-    uint32_t  md_stage_3_count[CAND_CLASS_TOTAL];
-    uint32_t  md_stage_1_total_count;
-    uint32_t  md_stage_2_total_count;
     uint32_t  md_stage_3_total_count;
-    CandClass target_class;
     uint8_t   perform_mds1;
     uint8_t   use_tx_shortcuts_mds3;
     // Signals controlling which features are used at each MD stage
@@ -1288,14 +1216,8 @@ typedef struct ModeDecisionContext {
     bool            mds0_use_hadamard_sb;
     bool            mds0_use_hadamard_blk;
     uint8_t         max_block_size;
-    uint64_t        mds0_best_cost_per_class[CAND_CLASS_TOTAL];
     uint64_t        mds0_best_cost;
-    uint8_t         mds0_best_class;
     uint32_t        mds0_best_idx;
-    CandClass       mds0_best_class_it;
-    uint64_t        mds0_best_class0_cost;
-    uint32_t        mds1_best_idx;
-    CandClass       mds1_best_class_it;
     Mds0Ctrls       mds0_ctrls;
     uint32_t        md_me_dist;
     uint32_t        md_pme_dist;
@@ -1307,10 +1229,7 @@ typedef struct ModeDecisionContext {
     // Maximum number of candidates MD can support
     uint32_t max_nics;
     // Maximum number of candidates MD can support
-    uint32_t max_nics_uv;
-    // Persistent scratch for sort_fast_cost_based_candidates in search_best_independent_uv_mode
-    // (was a per-call EB_MALLOC_ARRAY/EB_FREE_ARRAY). Sized max_nics_uv at ctor.
-    uint32_t*                uv_cand_buff_indices;
+    uint32_t                 max_nics_uv;
     InterpolationSearchCtrls ifs_ctrls;
     // If enabled, will bypass EncDec and copy recon/quant coeffs from MD
     bool bypass_encdec;

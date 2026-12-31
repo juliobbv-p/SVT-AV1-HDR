@@ -740,7 +740,7 @@ static void perform_intra_coding_loop(PictureControlSet* pcs, EncDecContext* ed_
     // temp buffers for performing the transform/generating the recon
     EbPictureBufferDesc* residual_buffer      = ed_ctx->md_ctx->temp_residual;
     EbPictureBufferDesc* transform_buffer     = ed_ctx->md_ctx->tx_coeffs;
-    EbPictureBufferDesc* inverse_quant_buffer = ed_ctx->md_ctx->cand_bf_ptr_array[0]->rec_coeff;
+    EbPictureBufferDesc* inverse_quant_buffer = ed_ctx->md_ctx->cand_bf_pool[0].rec_coeff;
 
     blk_ptr->y_has_coeff = 0;
     blk_ptr->u_has_coeff = 0;
@@ -1144,7 +1144,7 @@ static void perform_inter_coding_loop(PictureControlSet* pcs, EncDecContext* ctx
     // temp buffers for performing the transform/generating the recon
     EbPictureBufferDesc* residual_buffer      = ctx->md_ctx->temp_residual;
     EbPictureBufferDesc* transform_buffer     = ctx->md_ctx->tx_coeffs;
-    EbPictureBufferDesc* inverse_quant_buffer = ctx->md_ctx->cand_bf_ptr_array[0]->rec_coeff;
+    EbPictureBufferDesc* inverse_quant_buffer = ctx->md_ctx->cand_bf_pool[0].rec_coeff;
 
     bool                 is_16bit = ctx->is_16bit;
     EbPictureBufferDesc* recon_buffer;
@@ -1546,12 +1546,7 @@ void update_coeff_cdf(PictureControlSet* pcs, EncDecContext* ctx, BlkStruct* blk
                             &md_ctx->cr_dc_sign_context);
     }
 
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array_base = md_ctx->cand_bf_ptr_array;
-    ModeDecisionCandidateBuffer** cand_bf_ptr_array      = &(cand_bf_ptr_array_base[0]);
-    ModeDecisionCandidateBuffer*  cand_bf;
-
-    // Set the Candidate Buffer
-    cand_bf = cand_bf_ptr_array[0];
+    ModeDecisionCandidateBuffer* cand_bf = &md_ctx->cand_bf_pool[0];
     // Rate estimation function uses the values from CandidatePtr. The right values are copied from blk_ptr to CandidatePtr
     cand_bf->cand->block_mi.mode              = blk_ptr->block_mi.mode;
     cand_bf->cand->block_mi.filter_intra_mode = blk_ptr->block_mi.filter_intra_mode;
