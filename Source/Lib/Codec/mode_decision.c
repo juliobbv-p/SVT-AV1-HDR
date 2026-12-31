@@ -872,9 +872,9 @@ static void inj_non_simple_modes(PictureControlSet* pcs, ModeDecisionContext* ct
 
 #if CONFIG_ENABLE_OBMC || CONFIG_ENABLE_WARP
     // INJECT WARP
-    const uint8_t is_warp_allowed = warped_motion_mode_allowed(pcs, ctx) &&
-        svt_aom_is_valid_unipred_ref(ctx, WARP_GROUP, list_idx, ref_idx);
-    if (enable_wm && is_warp_allowed) {
+    if (enable_wm && warped_motion_mode_allowed(pcs, ctx) &&
+        svt_aom_is_valid_unipred_ref(ctx, WARP_GROUP, list_idx, ref_idx) &&
+        ctx->wm_sample_info[simple_trans_cand->block_mi.ref_frame[0]].num) {
         ModeDecisionCandidate* cand = &ctx->fast_cand_array[cand_count];
         memcpy(cand, simple_trans_cand, sizeof(ModeDecisionCandidate));
 
@@ -1860,102 +1860,80 @@ uint8_t svt_aom_wm_motion_refinement(PictureControlSet* pcs, ModeDecisionContext
     int best_cost     = INT_MAX;
     // local WM always uses one ref - MV for ref0 stored in idx0
     assert(cand->block_mi.ref_frame[1] == NONE_FRAME);
+    assert(cand->block_mi.motion_mode == WARPED_CAUSAL);
+    const EbPictureBufferDesc* ref         = svt_aom_get_ref_pic_buffer(pcs, cand->block_mi.ref_frame[0]);
+    EbPictureBufferDesc*       pred        = ctx->scratch_prediction_ptr;
+    ConvolveParams             conv_params = get_conv_params(0, EB_EIGHT_BIT);
+
     Mv       search_centre_mv = {.as_int = cand->block_mi.mv[0].as_int};
     Mv       best_mv          = {.as_int = cand->block_mi.mv[0].as_int};
-    Mv       prev_mv          = {.as_int = cand->block_mi.mv[0].as_int};
     const Mv ref_mv           = {.as_int = cand->pred_mv[0].as_int};
 
-    int      max_iterations  = ctx->wm_ctrls.refinement_iterations;
-    int      tot_checked_pos = 0;
-    uint32_t mv_record[256];
+    // The search spans at most max_iterations + 1 positions per axis including the outer neighbors.
+    // The low five bits of each coordinate therefore identify a unique trial.
+    const int max_iterations = ctx->wm_ctrls.refinement_iterations;
+    assert(max_iterations + 1 < 32);
+    uint32_t visited[32] = {0};
     for (int iter = 0; iter < max_iterations; iter++) {
         // search the (0,0) offset position only for the first search iteration
         for (int i = (iter ? 1 : 0); i < (ctx->wm_ctrls.refine_diag ? 9 : 5); i++) {
             const Mv test_mv = (Mv){{search_centre_mv.x + (neighbors[i].x * (1 << mv_prec_shift)),
                                      search_centre_mv.y + (neighbors[i].y * (1 << mv_prec_shift))}};
 
-            // Don't re-test previously tested positions
-            if (iter) {
-                if (prev_mv.as_int == test_mv.as_int) {
-                    continue;
-                }
-                int match_found = 0;
-                for (int j = 0; j < tot_checked_pos; j++) {
-                    if (test_mv.as_int == mv_record[j]) {
-                        match_found = 1;
-                    }
-                }
-                if (match_found) {
-                    continue;
-                }
+            const unsigned row = ((uint16_t)test_mv.y >> mv_prec_shift) & 31;
+            const uint32_t bit = 1u << (((uint16_t)test_mv.x >> mv_prec_shift) & 31);
+            if (visited[row] & bit) {
+                continue;
             }
-            mv_record[tot_checked_pos++] = test_mv.as_int;
-            uint8_t local_warp_valid     = svt_aom_warped_motion_parameters(ctx,
-                                                                            test_mv,
-                                                                            ctx->blk_geom,
-                                                                            cand->block_mi.ref_frame[0],
-                                                                            &cand->wm_params_l0,
-                                                                            &cand->block_mi.num_proj_ref,
-                                                                            ctx->wm_ctrls.lower_band_th,
-                                                                            ctx->wm_ctrls.upper_band_th,
-                                                                            shut_approx);
+            visited[row] |= bit;
+
+            uint8_t local_warp_valid = svt_aom_warped_motion_parameters(ctx,
+                                                                        test_mv,
+                                                                        ctx->blk_geom,
+                                                                        cand->block_mi.ref_frame[0],
+                                                                        &cand->wm_params_l0,
+                                                                        &cand->block_mi.num_proj_ref,
+                                                                        ctx->wm_ctrls.lower_band_th,
+                                                                        ctx->wm_ctrls.upper_band_th,
+                                                                        shut_approx);
             if (!local_warp_valid) {
                 continue;
             }
-            assert(cand->block_mi.ref_frame[1] == NONE_FRAME);
-            EbPictureBufferDesc* ref_pic_0 = svt_aom_get_ref_pic_buffer(pcs, cand->block_mi.ref_frame[0]);
-            EbPictureBufferDesc* ref_pic_1 = NULL; // will stay NULL b/c this is unipred candidate
-
-            // update MV to be testing MV before calling prediction function
-            cand->block_mi.mv[0].as_int = test_mv.as_int;
-            svt_aom_inter_prediction(pcs->scs,
-                                     pcs,
-                                     &cand->block_mi,
-                                     &cand->wm_params_l0,
-                                     &cand->wm_params_l1,
-                                     ctx->blk_ptr,
-                                     ctx->blk_geom->bsize,
-                                     ctx->shape,
-                                     // If using 8bit MD for HBD content, can't use pre-computed OBMC/II to
-                                     // generate conformant recon
-                                     true, //use_precomputed_obmc - not used here
-                                     true, //use_precomputed_ii - not used here
-                                     ctx,
-                                     ctx->recon_neigh_y,
-                                     ctx->recon_neigh_cb,
-                                     ctx->recon_neigh_cr,
-                                     ref_pic_0,
-                                     ref_pic_1, // this is NULL
-                                     ctx->blk_org_x,
-                                     ctx->blk_org_y,
-                                     ctx->scratch_prediction_ptr,
-                                     0,
-                                     0,
-                                     PICTURE_BUFFER_DESC_LUMA_MASK,
-                                     EB_EIGHT_BIT,
-                                     0); // is_16bit_pipeline
-
-            int var = fn_ptr->vf(ctx->scratch_prediction_ptr->y_buffer,
-                                 ctx->scratch_prediction_ptr->y_stride,
-                                 src_y,
-                                 input_pic->y_stride,
-                                 &sse);
-            if (ctx->approx_inter_rate) {
-                var += svt_aom_mv_err_cost_light(test_mv, ref_mv);
-            } else {
-                var += svt_aom_mv_err_cost(test_mv, ref_mv, mvjcost, mvcost, error_per_bit);
+            const int mv_cost = ctx->approx_inter_rate
+                ? svt_aom_mv_err_cost_light(test_mv, ref_mv)
+                : svt_aom_mv_err_cost(test_mv, ref_mv, mvjcost, mvcost, error_per_bit);
+            if (mv_cost >= best_cost) {
+                continue;
             }
+            svt_warp_plane(&cand->wm_params_l0,
+                           ref->y_buffer,
+                           ref->width,
+                           ref->height,
+                           ref->y_stride,
+                           pred->y_buffer,
+                           ctx->blk_org_x,
+                           ctx->blk_org_y,
+                           ctx->blk_geom->bwidth,
+                           ctx->blk_geom->bheight,
+                           pred->y_stride,
+                           0,
+                           0,
+                           &conv_params);
 
-            if (var < best_cost) {
+            const int cost = mv_cost +
+                (int)fn_ptr->vf(pred->y_buffer, pred->y_stride, src_y, input_pic->y_stride, &sse);
+            if (cost < best_cost) {
                 best_mv.as_int = test_mv.as_int;
-                best_cost      = var;
+                best_cost      = cost;
             }
         }
-        prev_mv.as_int          = search_centre_mv.as_int;
-        search_centre_mv.as_int = best_mv.as_int;
-        if (prev_mv.as_int == best_mv.as_int) {
+        if (best_mv.as_int == search_centre_mv.as_int) {
             break;
         }
+        search_centre_mv = best_mv;
+    }
+    if (best_cost == INT_MAX) {
+        return 0;
     }
     cand->block_mi.mv[0].as_int = best_mv.as_int;
 

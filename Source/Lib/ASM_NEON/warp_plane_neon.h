@@ -22,7 +22,7 @@
 #include "sum_neon.h"
 #include "transpose_neon.h"
 #include "utility.h"
-#include "warped_motion.h"
+#include "warp_filter_neon.h"
 
 static AOM_FORCE_INLINE void vertical_filter_4x1_f4(const int16x8_t* src, int32x4_t* res, int sy, int gamma);
 
@@ -201,6 +201,18 @@ static AOM_FORCE_INLINE void warp_affine_vertical(uint8_t* pred, int p_width, in
     sy4 += gamma * (-4) + delta * (-4) + (1 << (WARPEDDIFF_PREC_BITS - 1)) +
         (WARPEDPIXEL_PREC_SHIFTS << WARPEDDIFF_PREC_BITS);
     sy4 &= ~((1 << WARP_PARAM_REDUCE_BITS) - 1);
+
+    if (!is_compound && p_width >= 8 && i + 8 <= p_height && gamma) {
+        // The vertical offset contributes 256 after shifting, leaving only the horizontal bias.
+        for (int k = 0; k < 8; ++k) {
+            int32x4_t lo, hi;
+            vertical_filter_8x1_f8(tmp + k, &lo, &hi, sy4 + delta * k, gamma);
+            const int16x8_t v = vcombine_s16(vrshrn_n_s32(lo, 2 * FILTER_BITS - ROUND0_BITS),
+                                             vrshrn_n_s32(hi, 2 * FILTER_BITS - ROUND0_BITS));
+            vst1_u8(pred + (i + k) * p_stride + j, vqmovun_s16(vsubq_s16(v, vdupq_n_s16(1 << (bd - 1)))));
+        }
+        return;
+    }
 
     if (p_width > 4) {
         for (int k = -4; k < AOMMIN(4, p_height - i - 4); ++k) {

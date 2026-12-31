@@ -51,41 +51,7 @@ static AOM_FORCE_INLINE void vertical_filter_4x1_f4(const int16x8_t* src, int32x
 
 static AOM_FORCE_INLINE void vertical_filter_8x1_f8(const int16x8_t* src, int32x4_t* res_low, int32x4_t* res_high,
                                                     int sy, int gamma) {
-    int16x8_t s0 = src[0];
-    int16x8_t s1 = src[1];
-    int16x8_t s2 = src[2];
-    int16x8_t s3 = src[3];
-    int16x8_t s4 = src[4];
-    int16x8_t s5 = src[5];
-    int16x8_t s6 = src[6];
-    int16x8_t s7 = src[7];
-    transpose_elems_inplace_s16_8x8(&s0, &s1, &s2, &s3, &s4, &s5, &s6, &s7);
-
-    int16x8_t f[8];
-    load_filters_8(f, sy, gamma);
-
-    int32x4_t m0 = vmull_s16(vget_low_s16(s0), vget_low_s16(f[0]));
-    m0           = vmlal_s16(m0, vget_high_s16(s0), vget_high_s16(f[0]));
-    int32x4_t m1 = vmull_s16(vget_low_s16(s1), vget_low_s16(f[1]));
-    m1           = vmlal_s16(m1, vget_high_s16(s1), vget_high_s16(f[1]));
-    int32x4_t m2 = vmull_s16(vget_low_s16(s2), vget_low_s16(f[2]));
-    m2           = vmlal_s16(m2, vget_high_s16(s2), vget_high_s16(f[2]));
-    int32x4_t m3 = vmull_s16(vget_low_s16(s3), vget_low_s16(f[3]));
-    m3           = vmlal_s16(m3, vget_high_s16(s3), vget_high_s16(f[3]));
-    int32x4_t m4 = vmull_s16(vget_low_s16(s4), vget_low_s16(f[4]));
-    m4           = vmlal_s16(m4, vget_high_s16(s4), vget_high_s16(f[4]));
-    int32x4_t m5 = vmull_s16(vget_low_s16(s5), vget_low_s16(f[5]));
-    m5           = vmlal_s16(m5, vget_high_s16(s5), vget_high_s16(f[5]));
-    int32x4_t m6 = vmull_s16(vget_low_s16(s6), vget_low_s16(f[6]));
-    m6           = vmlal_s16(m6, vget_high_s16(s6), vget_high_s16(f[6]));
-    int32x4_t m7 = vmull_s16(vget_low_s16(s7), vget_low_s16(f[7]));
-    m7           = vmlal_s16(m7, vget_high_s16(s7), vget_high_s16(f[7]));
-
-    int32x4_t m0123_pairs[] = {m0, m1, m2, m3};
-    int32x4_t m4567_pairs[] = {m4, m5, m6, m7};
-
-    *res_low  = horizontal_add_4d_s32x4(m0123_pairs);
-    *res_high = horizontal_add_4d_s32x4(m4567_pairs);
+    warp_vertical_8x1_neon(src, res_low, res_high, sy, gamma);
 }
 
 void svt_av1_warp_affine_neon_i8mm(const int32_t* mat, const uint8_t* ref, int width, int height, int stride,

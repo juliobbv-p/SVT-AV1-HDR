@@ -362,12 +362,11 @@ static int is_affine_shear_allowed(int16_t alpha, int16_t beta, int16_t gamma, i
     }
 }
 
-static int find_affine_int(int np, const int* pts1, const int* pts2, BlockSize bsize, Mv mv, WarpedMotionParams* wm,
-                           int mi_row, int mi_col) {
+bool svt_find_projection(int np, const int* pts1, const int* pts2, BlockSize bsize, Mv mv, WarpedMotionParams* wm,
+                         int mi_row, int mi_col, uint8_t* num_samples) {
     int32_t A[2][2] = {{0, 0}, {0, 0}};
     int32_t bx[2]   = {0, 0};
     int32_t by[2]   = {0, 0};
-    int     i;
 
     const int bw   = block_size_wide[bsize];
     const int bh   = block_size_high[bsize];
@@ -402,13 +401,21 @@ static int find_affine_int(int np, const int* pts1, const int* pts2, BlockSize b
     //
     // The loop below computes: A = P'P, bx = P'q, by = P'r
     // We need to just compute inv(A).bx and inv(A).by for the solutions.
-    // Contribution from neighbor block
-    for (i = 0; i < np; i++) {
-        const int dx = pts2[i * 2] - dux;
-        const int dy = pts2[i * 2 + 1] - duy;
-        const int sx = pts1[i * 2] - sux;
-        const int sy = pts1[i * 2 + 1] - suy;
-        if (abs(sx - dx) < LS_MV_MAX && abs(sy - dy) < LS_MV_MAX) {
+    // Visit sample 0 last so it can serve as the fallback if all MVs exceed the threshold.
+    const int threshold = clamp(AOMMAX(bw, bh), 16, 112);
+    uint8_t   selected  = 0;
+    for (int i = np - 1; i >= 0; --i) {
+        const int dx     = pts2[i * 2] - dux;
+        const int dy     = pts2[i * 2 + 1] - duy;
+        const int sx     = pts1[i * 2] - sux;
+        const int sy     = pts1[i * 2 + 1] - suy;
+        const int diff_x = abs(sx - dx);
+        const int diff_y = abs(sy - dy);
+        if ((i || selected) && diff_x + diff_y > threshold) {
+            continue;
+        }
+        ++selected;
+        if (diff_x < LS_MV_MAX && diff_y < LS_MV_MAX) {
             A[0][0] += LS_SQUARE(sx);
             A[0][1] += LS_PRODUCT1(sx, sy);
             A[1][1] += LS_SQUARE(sy);
@@ -419,7 +426,7 @@ static int find_affine_int(int np, const int* pts1, const int* pts2, BlockSize b
         }
     }
 
-    // Just for debugging, and can be removed later.
+    *num_samples = selected;
     assert(A[0][0] >= LS_MAT_MIN && A[0][0] <= LS_MAT_MAX);
     assert(A[0][1] >= LS_MAT_MIN && A[0][1] <= LS_MAT_MAX);
     assert(A[1][1] >= LS_MAT_MIN && A[1][1] <= LS_MAT_MAX);
@@ -467,21 +474,7 @@ static int find_affine_int(int np, const int* pts1, const int* pts2, BlockSize b
     wm->wmmat[0] = clamp(vx, -WARPEDMODEL_TRANS_CLAMP, WARPEDMODEL_TRANS_CLAMP - 1);
     wm->wmmat[1] = clamp(vy, -WARPEDMODEL_TRANS_CLAMP, WARPEDMODEL_TRANS_CLAMP - 1);
 
-    return 0;
-}
-
-bool svt_find_projection(int np, int* pts1, int* pts2, BlockSize bsize, Mv mv, WarpedMotionParams* wm_params,
-                         int mi_row, int mi_col) {
-    if (find_affine_int(np, pts1, pts2, bsize, mv, wm_params, mi_row, mi_col)) {
-        return 1;
-    }
-
-    // check compatibility with the fast warp filter
-    if (!svt_get_shear_params(wm_params)) {
-        return 1;
-    }
-
-    return 0;
+    return !svt_get_shear_params(wm);
 }
 
 /* The warp filter for ROTZOOM and AFFINE models works as follows:
@@ -929,27 +922,4 @@ int svt_get_shear_params(WarpedMotionParams* wm) {
     }
 
     return 1;
-}
-
-// Select samples according to the motion vector difference.
-uint8_t svt_aom_select_samples(Mv mv, int* pts, int* pts_inref, int len, BlockSize bsize) {
-    const int bw     = block_size_wide[bsize];
-    const int bh     = block_size_high[bsize];
-    const int thresh = clamp(AOMMAX(bw, bh), 16, 112);
-    uint8_t   ret    = 0;
-
-    // Only keep the samples with MV differences within threshold.
-    for (int i = 0; i < len; ++i) {
-        const int diff = abs(pts_inref[2 * i] - pts[2 * i] - mv.x) + abs(pts_inref[2 * i + 1] - pts[2 * i + 1] - mv.y);
-        if (diff > thresh) {
-            continue;
-        }
-        if (ret != i) {
-            memcpy(pts + 2 * ret, pts + 2 * i, 2 * sizeof(pts[0]));
-            memcpy(pts_inref + 2 * ret, pts_inref + 2 * i, 2 * sizeof(pts_inref[0]));
-        }
-        ++ret;
-    }
-    // Keep at least 1 sample.
-    return AOMMAX(ret, 1);
 }

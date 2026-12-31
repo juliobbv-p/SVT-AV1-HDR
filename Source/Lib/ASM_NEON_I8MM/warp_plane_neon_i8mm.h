@@ -23,20 +23,11 @@ static AOM_FORCE_INLINE int16x8_t horizontal_filter_4x1_f4(const uint8x16_t in, 
     // performing the pairwise add later.
     const int32x4_t add_const = vreinterpretq_s32_u64(vdupq_n_u64(1 << (8 + FILTER_BITS - 1)));
 
-    // Loading the 4 filter taps
-    int16x8_t f[4];
-    load_filters_4(f, sx, alpha);
+    const int8x16_t f01_u8 = warp_filter_pair(sx, alpha, 0);
+    const int8x16_t f23_u8 = warp_filter_pair(sx, alpha, 2);
 
-    int8x16_t f01_u8 = vcombine_s8(vmovn_s16(f[0]), vmovn_s16(f[1]));
-    int8x16_t f23_u8 = vcombine_s8(vmovn_s16(f[2]), vmovn_s16(f[3]));
-
-    uint8x8_t in0 = vget_low_u8(in);
-    uint8x8_t in1 = vget_low_u8(vextq_u8(in, in, 1));
-    uint8x8_t in2 = vget_low_u8(vextq_u8(in, in, 2));
-    uint8x8_t in3 = vget_low_u8(vextq_u8(in, in, 3));
-
-    int32x4_t m01 = vusdotq_s32(add_const, vcombine_u8(in0, in1), f01_u8);
-    int32x4_t m23 = vusdotq_s32(add_const, vcombine_u8(in2, in3), f23_u8);
+    int32x4_t m01 = vusdotq_s32(add_const, vqtbl1q_u8(in, vld1q_u8(warp_pair_perm[0])), f01_u8);
+    int32x4_t m23 = vusdotq_s32(add_const, vqtbl1q_u8(in, vld1q_u8(warp_pair_perm[1])), f23_u8);
 
     int32x4_t m0123 = vpaddq_s32(m01, m23);
 
@@ -49,28 +40,15 @@ static AOM_FORCE_INLINE int16x8_t horizontal_filter_8x1_f8(const uint8x16_t in, 
     // performing the pairwise add later.
     const int32x4_t add_const = vreinterpretq_s32_u64(vdupq_n_u64(1 << (8 + FILTER_BITS - 1)));
 
-    // Loading the 8 filter taps
-    int16x8_t f[8];
-    load_filters_8(f, sx, alpha);
+    const int8x16_t f01_u8 = warp_filter_pair(sx, alpha, 0);
+    const int8x16_t f23_u8 = warp_filter_pair(sx, alpha, 2);
+    const int8x16_t f45_u8 = warp_filter_pair(sx, alpha, 4);
+    const int8x16_t f67_u8 = warp_filter_pair(sx, alpha, 6);
 
-    int8x16_t f01_u8 = vcombine_s8(vmovn_s16(f[0]), vmovn_s16(f[1]));
-    int8x16_t f23_u8 = vcombine_s8(vmovn_s16(f[2]), vmovn_s16(f[3]));
-    int8x16_t f45_u8 = vcombine_s8(vmovn_s16(f[4]), vmovn_s16(f[5]));
-    int8x16_t f67_u8 = vcombine_s8(vmovn_s16(f[6]), vmovn_s16(f[7]));
-
-    uint8x8_t in0 = vget_low_u8(in);
-    uint8x8_t in1 = vget_low_u8(vextq_u8(in, in, 1));
-    uint8x8_t in2 = vget_low_u8(vextq_u8(in, in, 2));
-    uint8x8_t in3 = vget_low_u8(vextq_u8(in, in, 3));
-    uint8x8_t in4 = vget_low_u8(vextq_u8(in, in, 4));
-    uint8x8_t in5 = vget_low_u8(vextq_u8(in, in, 5));
-    uint8x8_t in6 = vget_low_u8(vextq_u8(in, in, 6));
-    uint8x8_t in7 = vget_low_u8(vextq_u8(in, in, 7));
-
-    int32x4_t m01 = vusdotq_s32(add_const, vcombine_u8(in0, in1), f01_u8);
-    int32x4_t m23 = vusdotq_s32(add_const, vcombine_u8(in2, in3), f23_u8);
-    int32x4_t m45 = vusdotq_s32(add_const, vcombine_u8(in4, in5), f45_u8);
-    int32x4_t m67 = vusdotq_s32(add_const, vcombine_u8(in6, in7), f67_u8);
+    int32x4_t m01 = vusdotq_s32(add_const, vqtbl1q_u8(in, vld1q_u8(warp_pair_perm[0])), f01_u8);
+    int32x4_t m23 = vusdotq_s32(add_const, vqtbl1q_u8(in, vld1q_u8(warp_pair_perm[1])), f23_u8);
+    int32x4_t m45 = vusdotq_s32(add_const, vqtbl1q_u8(in, vld1q_u8(warp_pair_perm[2])), f45_u8);
+    int32x4_t m67 = vusdotq_s32(add_const, vqtbl1q_u8(in, vld1q_u8(warp_pair_perm[3])), f67_u8);
 
     int32x4_t m0123 = vpaddq_s32(m01, m23);
     int32x4_t m4567 = vpaddq_s32(m45, m67);
@@ -222,6 +200,19 @@ static AOM_FORCE_INLINE void warp_affine_horizontal_neon_i8mm(const uint8_t* ref
     sx4 += alpha * (-4) + beta * (-4) + (1 << (WARPEDDIFF_PREC_BITS - 1)) +
         (WARPEDPIXEL_PREC_SHIFTS << WARPEDDIFF_PREC_BITS);
     sx4 &= ~((1 << WARP_PARAM_REDUCE_BITS) - 1);
+
+    // Interior tiles need no padding or row clamping.
+    if (alpha && beta && p_width >= 8 && height_limit == 15 && ix4 >= 7 && ix4 + 8 < width && iy4 >= 7 &&
+        iy4 + 7 < height) {
+        const uint8_t* src = ref + (iy4 - 7) * stride + ix4 - 7;
+#ifdef __clang__
+#pragma clang loop unroll_count(3)
+#endif
+        for (int k = 0; k < 15; ++k) {
+            tmp[k] = horizontal_filter_8x1_f8(vld1q_u8(src + k * stride), sx4 + beta * (k - 3), alpha);
+        }
+        return;
+    }
 
     if (warp_affine_special_case(ref, ix4, iy4, width, height, stride, height_limit, tmp)) {
         return;
