@@ -87,7 +87,7 @@ static INLINE bool svt_aom_avif_ec_can_overlap(const PictureParentControlSet* pp
 
 static INLINE void svt_aom_post_ec_result(EbFifo* fifo, EbObjectWrapper* pcs_wrapper, uint16_t tile_index,
                                           uint16_t row_end, bool cdef_syntax_ready) {
-    PictureControlSet* pcs = pcs_wrapper->object_ptr;
+    PictureControlSet* pcs = (PictureControlSet*)pcs_wrapper->object_ptr;
     if (svt_aom_use_avif_row_fifos(pcs->scs)) {
         EntropyTileInfo* tile = pcs->ec_info[tile_index];
         svt_block_on_mutex(pcs->entropy_coding_pic_mutex);
@@ -107,7 +107,7 @@ static INLINE void svt_aom_post_ec_result(EbFifo* fifo, EbObjectWrapper* pcs_wra
 
     EbObjectWrapper* wrapper;
     svt_get_empty_object(fifo, &wrapper);
-    RestResults* result       = wrapper->object_ptr;
+    RestResults* result       = (RestResults*)wrapper->object_ptr;
     result->pcs_wrapper       = pcs_wrapper;
     result->tile_index        = tile_index;
     result->cdef_syntax_ready = cdef_syntax_ready;

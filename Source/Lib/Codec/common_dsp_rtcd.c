@@ -210,13 +210,8 @@ static INLINE bool have_feature(const char *feature) {
 #endif
 
 EbCpuFlags svt_aom_get_cpu_flags(void) {
-#if CONFIG_ARM_NEON_IS_GUARANTEED
+    // NEON is mandatory on Apple arm64, even if the sandbox blocks the feature query.
     EbCpuFlags flags = EB_CPU_FLAGS_NEON;
-#else
-    EbCpuFlags flags = 0;
-    if (have_feature("hw.optional.neon"))
-        flags |= EB_CPU_FLAGS_NEON;
-#endif
 #if HAVE_ARM_CRC32
     if (have_feature("hw.optional.armv8_crc32"))
         flags |= EB_CPU_FLAGS_ARM_CRC32;
