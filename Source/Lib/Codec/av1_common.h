@@ -70,9 +70,7 @@ typedef struct Av1Common {
     int32_t                   subsampling_y;
     struct PictureControlSet* child_pcs;
     // Output of loop restoration
-    Yv12BufferConfig  rst_frame;
     Yv12BufferConfig* frame_to_show;
-    int32_t           byte_alignment;
     int32_t           last_tile_cols, last_tile_rows;
     int32_t           log2_tile_cols; // only valid for uniform tiles
     int32_t           log2_tile_rows; // only valid for uniform tiles

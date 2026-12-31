@@ -1159,9 +1159,6 @@ static void picture_parent_control_set_dctor(EbPtr ptr) {
     EB_FREE_ARRAY(obj->me_8x8_cost_variance);
     if (obj->av1_cm) {
         EB_FREE_ARRAY(obj->av1_cm->frame_to_show);
-        if (obj->av1_cm->rst_frame.buffer_alloc_sz) {
-            EB_FREE_ARRAY(obj->av1_cm->rst_frame.buffer_alloc);
-        }
         EB_FREE_ARRAY(obj->av1_cm);
     }
 
@@ -1350,9 +1347,6 @@ static EbErrorType picture_parent_control_set_ctor(PictureParentControlSet* obje
 
     object_ptr->av1_cm->mi_cols = init_data_ptr->picture_width >> MI_SIZE_LOG2;
     object_ptr->av1_cm->mi_rows = init_data_ptr->picture_height >> MI_SIZE_LOG2;
-
-    object_ptr->av1_cm->byte_alignment = 0;
-    memset(&object_ptr->av1_cm->rst_frame, 0, sizeof(Yv12BufferConfig));
 
     EB_MALLOC_ARRAY(object_ptr->av1x, 1);
 

@@ -337,15 +337,12 @@ typedef struct PictureControlSet {
     RestUnitSearchInfo* rusi_picture[3]; // for 3 planes
 
     RestorationInfo rst_info[MAX_PLANES];
-    // rst_end_stripe[i] is one more than the index of the bottom stripe
-    // for tile row i.
-    int32_t  rst_end_stripe[MAX_TILE_ROWS];
-    uint8_t  ref_intra_percentage;
-    uint8_t  ref_skip_percentage;
-    int16_t  ref_hp_percentage;
-    uint64_t avg_me_clpx;
-    uint64_t min_me_clpx;
-    uint64_t max_me_clpx;
+    uint8_t         ref_intra_percentage;
+    uint8_t         ref_skip_percentage;
+    int16_t         ref_hp_percentage;
+    uint64_t        avg_me_clpx;
+    uint64_t        min_me_clpx;
+    uint64_t        max_me_clpx;
     // use approximate rate for inter cost (set at pic-level b/c some pic-level initializations will
     // be removed)
     // 0: off, 1: on, 2: on (more aggressive)

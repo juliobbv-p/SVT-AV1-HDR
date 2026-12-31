@@ -1461,198 +1461,67 @@ int64_t svt_av1_lowbd_pixel_proj_error_neon(const uint8_t* src8, int32_t width, 
 }
 
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
+static AOM_FORCE_INLINE int64_t highbd_proj_error(const uint16_t* src, int src_stride, const uint16_t* dat,
+                                                  int dat_stride, int width, int height, const int32_t* flt0,
+                                                  int stride0, int xq0, const int32_t* flt1, int stride1, int xq1) {
+    // Both filters subtract dat << SGRPROJ_RST_BITS. Combine the weights before multiplying.
+    const int16_t scale = -(xq0 + xq1) * (1 << SGRPROJ_RST_BITS);
+    int64x2_t     sse   = vdupq_n_s64(0);
+    for (int y = 0; y < height; ++y) {
+        int32x4_t sum_lo = vdupq_n_s32(0);
+        int32x4_t sum_hi = vdupq_n_s32(0);
+        for (int x = 0; x < width; x += 8) {
+            const int       i  = AOMMIN(x, width - 8);
+            const int16x8_t d  = vreinterpretq_s16_u16(vld1q_u16(dat + i));
+            const int16x8_t s  = vreinterpretq_s16_u16(vld1q_u16(src + i));
+            int32x4_t       lo = vmull_n_s16(vget_low_s16(d), scale);
+            int32x4_t       hi = vmull_high_n_s16(d, scale);
+            lo                 = vmlaq_n_s32(lo, vld1q_s32(flt0 + i), xq0);
+            hi                 = vmlaq_n_s32(hi, vld1q_s32(flt0 + i + 4), xq0);
+            if (flt1) {
+                lo = vmlaq_n_s32(lo, vld1q_s32(flt1 + i), xq1);
+                hi = vmlaq_n_s32(hi, vld1q_s32(flt1 + i + 4), xq1);
+            }
+            const int16x4_t v    = vrshrn_n_s32(lo, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS);
+            const int16x8_t proj = vrshrn_high_n_s32(v, hi, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS);
+            int16x8_t       e    = vaddq_s16(vsubq_s16(d, s), proj);
+            if (i != x) {
+                // The final load overlaps a vector already counted.
+                e = vandq_s16(e, vld1q_s16(mask_16x8[width % 8 - 1]));
+            }
+            sum_lo = vmlal_s16(sum_lo, vget_low_s16(e), vget_low_s16(e));
+            sum_hi = vmlal_high_s16(sum_hi, e, e);
+        }
+        sse = vpadalq_s32(sse, sum_lo);
+        sse = vpadalq_s32(sse, sum_hi);
+        dat += dat_stride;
+        src += src_stride;
+        flt0 += stride0;
+        if (flt1) {
+            flt1 += stride1;
+        }
+    }
+    return vaddvq_s64(sse);
+}
+
 int64_t svt_av1_highbd_pixel_proj_error_neon(const uint8_t* src8, int32_t width, int32_t height, int32_t src_stride,
                                              const uint8_t* dat8, int32_t dat_stride, int32_t* flt0,
                                              int32_t flt0_stride, int32_t* flt1, int32_t flt1_stride,
                                              const int32_t xq[2], const SgrParamsType* params) {
-    const uint16_t* src     = CONVERT_TO_SHORTPTR(src8);
-    const uint16_t* dat     = CONVERT_TO_SHORTPTR(dat8);
-    int64x2_t       sse_s64 = vdupq_n_s64(0);
-
-    if (params->r[0] > 0 && params->r[1] > 0) {
-        int32x2_t  xq_v     = vld1_s32(xq);
-        uint16x4_t xq_sum_v = vreinterpret_u16_s32(vshl_n_s32(vpadd_s32(xq_v, xq_v), 4));
-
-        do {
-            int       j       = 0;
-            int32x4_t sse_s32 = vdupq_n_s32(0);
-
-            while (j <= width - 8) {
-                const uint16x8_t d      = vld1q_u16(&dat[j]);
-                const uint16x8_t s      = vld1q_u16(&src[j]);
-                int32x4_t        flt0_0 = vld1q_s32(&flt0[j]);
-                int32x4_t        flt0_1 = vld1q_s32(&flt0[j + 4]);
-                int32x4_t        flt1_0 = vld1q_s32(&flt1[j]);
-                int32x4_t        flt1_1 = vld1q_s32(&flt1[j + 4]);
-
-                int32x4_t d_s32_lo = vreinterpretq_s32_u32(vmull_lane_u16(vget_low_u16(d), xq_sum_v, 0));
-                int32x4_t d_s32_hi = vreinterpretq_s32_u32(vmull_lane_u16(vget_high_u16(d), xq_sum_v, 0));
-
-                int32x4_t v0 = vsubq_s32(vdupq_n_s32(1 << (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS - 1)), d_s32_lo);
-                int32x4_t v1 = vsubq_s32(vdupq_n_s32(1 << (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS - 1)), d_s32_hi);
-
-                v0 = vmlaq_lane_s32(v0, flt0_0, xq_v, 0);
-                v1 = vmlaq_lane_s32(v1, flt0_1, xq_v, 0);
-                v0 = vmlaq_lane_s32(v0, flt1_0, xq_v, 1);
-                v1 = vmlaq_lane_s32(v1, flt1_1, xq_v, 1);
-
-                int16x4_t vr0 = vshrn_n_s32(v0, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS);
-                int16x4_t vr1 = vshrn_n_s32(v1, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS);
-
-                int16x8_t e = vaddq_s16(vcombine_s16(vr0, vr1), vreinterpretq_s16_u16(vsubq_u16(d, s)));
-
-                sse_s32 = vmlal_s16(sse_s32, vget_low_s16(e), vget_low_s16(e));
-                sse_s32 = vmlal_s16(sse_s32, vget_high_s16(e), vget_high_s16(e));
-
-                j += 8;
-            }
-
-            if (j != width) {
-                int              offset_idx = 8 - (width - j);
-                int16x8_t        mask       = vld1q_s16(mask_16x8[width % 8 - 1]);
-                const uint16x8_t d          = vld1q_u16(&dat[j - offset_idx]);
-                const uint16x8_t s          = vld1q_u16(&src[j - offset_idx]);
-                int32x4_t        flt0_0     = vld1q_s32(&flt0[j - offset_idx]);
-                int32x4_t        flt0_1     = vld1q_s32(&flt0[j - offset_idx + 4]);
-                int32x4_t        flt1_0     = vld1q_s32(&flt1[j - offset_idx]);
-                int32x4_t        flt1_1     = vld1q_s32(&flt1[j - offset_idx + 4]);
-
-                int32x4_t d_s32_lo = vreinterpretq_s32_u32(vmull_lane_u16(vget_low_u16(d), xq_sum_v, 0));
-                int32x4_t d_s32_hi = vreinterpretq_s32_u32(vmull_lane_u16(vget_high_u16(d), xq_sum_v, 0));
-
-                int32x4_t v0 = vsubq_s32(vdupq_n_s32(1 << (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS - 1)), d_s32_lo);
-                int32x4_t v1 = vsubq_s32(vdupq_n_s32(1 << (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS - 1)), d_s32_hi);
-
-                v0 = vmlaq_lane_s32(v0, flt0_0, xq_v, 0);
-                v1 = vmlaq_lane_s32(v1, flt0_1, xq_v, 0);
-                v0 = vmlaq_lane_s32(v0, flt1_0, xq_v, 1);
-                v1 = vmlaq_lane_s32(v1, flt1_1, xq_v, 1);
-
-                int16x4_t vr0 = vshrn_n_s32(v0, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS);
-                int16x4_t vr1 = vshrn_n_s32(v1, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS);
-
-                int16x8_t e = vaddq_s16(vcombine_s16(vr0, vr1), vreinterpretq_s16_u16(vsubq_u16(d, s)));
-                e           = vandq_s16(e, mask);
-
-                sse_s32 = vmlal_s16(sse_s32, vget_low_s16(e), vget_low_s16(e));
-                sse_s32 = vmlal_s16(sse_s32, vget_high_s16(e), vget_high_s16(e));
-            }
-
-            sse_s64 = vpadalq_s32(sse_s64, sse_s32);
-
-            dat += dat_stride;
-            src += src_stride;
-            flt0 += flt0_stride;
-            flt1 += flt1_stride;
-        } while (--height != 0);
-    } else if (params->r[0] > 0 || params->r[1] > 0) {
-        int       xq_active  = (params->r[0] > 0) ? xq[0] : xq[1];
-        int32_t*  flt        = (params->r[0] > 0) ? flt0 : flt1;
-        int       flt_stride = (params->r[0] > 0) ? flt0_stride : flt1_stride;
-        int32x4_t xq_v       = vdupq_n_s32(xq_active);
-
-        do {
-            int       j       = 0;
-            int32x4_t sse_s32 = vdupq_n_s32(0);
-
-            while (j <= width - 8) {
-                const uint16x8_t d0     = vld1q_u16(&dat[j]);
-                const uint16x8_t s0     = vld1q_u16(&src[j]);
-                int32x4_t        flt0_0 = vld1q_s32(&flt[j]);
-                int32x4_t        flt0_1 = vld1q_s32(&flt[j + 4]);
-
-                uint16x8_t d_u16 = vshlq_n_u16(d0, 4);
-                int32x4_t  sub0  = vreinterpretq_s32_u32(vsubw_u16(vreinterpretq_u32_s32(flt0_0), vget_low_u16(d_u16)));
-                int32x4_t  sub1 = vreinterpretq_s32_u32(vsubw_u16(vreinterpretq_u32_s32(flt0_1), vget_high_u16(d_u16)));
-
-                int32x4_t v0 = vmlaq_s32(vdupq_n_s32(1 << (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS - 1)), sub0, xq_v);
-                int32x4_t v1 = vmlaq_s32(vdupq_n_s32(1 << (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS - 1)), sub1, xq_v);
-
-                int16x4_t vr0 = vshrn_n_s32(v0, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS);
-                int16x4_t vr1 = vshrn_n_s32(v1, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS);
-
-                int16x8_t e = vaddq_s16(vcombine_s16(vr0, vr1), vreinterpretq_s16_u16(vsubq_u16(d0, s0)));
-
-                sse_s32 = vmlal_s16(sse_s32, vget_low_s16(e), vget_low_s16(e));
-                sse_s32 = vmlal_s16(sse_s32, vget_high_s16(e), vget_high_s16(e));
-
-                j += 8;
-            }
-
-            if (j != width) {
-                int              offset_idx = 8 - (width - j);
-                int16x8_t        mask       = vld1q_s16(mask_16x8[width % 8 - 1]);
-                const uint16x8_t d0         = vld1q_u16(&dat[j - offset_idx]);
-                const uint16x8_t s0         = vld1q_u16(&src[j - offset_idx]);
-                int32x4_t        flt0_0     = vld1q_s32(&flt[j - offset_idx]);
-                int32x4_t        flt0_1     = vld1q_s32(&flt[j - offset_idx + 4]);
-
-                uint16x8_t d_u16 = vshlq_n_u16(d0, 4);
-                int32x4_t  sub0  = vreinterpretq_s32_u32(vsubw_u16(vreinterpretq_u32_s32(flt0_0), vget_low_u16(d_u16)));
-                int32x4_t  sub1 = vreinterpretq_s32_u32(vsubw_u16(vreinterpretq_u32_s32(flt0_1), vget_high_u16(d_u16)));
-
-                int32x4_t v0 = vmlaq_s32(vdupq_n_s32(1 << (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS - 1)), sub0, xq_v);
-                int32x4_t v1 = vmlaq_s32(vdupq_n_s32(1 << (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS - 1)), sub1, xq_v);
-
-                int16x4_t vr0 = vshrn_n_s32(v0, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS);
-                int16x4_t vr1 = vshrn_n_s32(v1, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS);
-
-                int16x8_t e = vaddq_s16(vcombine_s16(vr0, vr1), vreinterpretq_s16_u16(vsubq_u16(d0, s0)));
-                e           = vandq_s16(e, mask);
-
-                sse_s32 = vmlal_s16(sse_s32, vget_low_s16(e), vget_low_s16(e));
-                sse_s32 = vmlal_s16(sse_s32, vget_high_s16(e), vget_high_s16(e));
-            }
-
-            sse_s64 = vpadalq_s32(sse_s64, sse_s32);
-
-            dat += dat_stride;
-            flt += flt_stride;
-            src += src_stride;
-        } while (--height != 0);
-    } else {
-        do {
-            int j = 0;
-
-            while (j <= width - 8) {
-                const uint16x8_t d = vld1q_u16(&dat[j]);
-                const uint16x8_t s = vld1q_u16(&src[j]);
-
-                uint16x8_t diff    = vabdq_u16(d, s);
-                uint16x4_t diff_lo = vget_low_u16(diff);
-                uint16x4_t diff_hi = vget_high_u16(diff);
-
-                uint32x4_t sqr_lo = vmull_u16(diff_lo, diff_lo);
-                uint32x4_t sqr_hi = vmull_u16(diff_hi, diff_hi);
-
-                sse_s64 = vpadalq_s32(sse_s64, vreinterpretq_s32_u32(sqr_lo));
-                sse_s64 = vpadalq_s32(sse_s64, vreinterpretq_s32_u32(sqr_hi));
-
-                j += 8;
-            }
-
-            if (j != width) {
-                int              offset_idx = 8 - (width - j);
-                int16x8_t        mask       = vld1q_s16(mask_16x8[width % 8 - 1]);
-                const uint16x8_t d          = vld1q_u16(&dat[j - offset_idx]);
-                const uint16x8_t s          = vld1q_u16(&src[j - offset_idx]);
-
-                uint16x8_t diff    = vandq_u16(vabdq_u16(d, s), vreinterpretq_u16_s16(mask));
-                uint16x4_t diff_lo = vget_low_u16(diff);
-                uint16x4_t diff_hi = vget_high_u16(diff);
-
-                uint32x4_t sqr_lo = vmull_u16(diff_lo, diff_lo);
-                uint32x4_t sqr_hi = vmull_u16(diff_hi, diff_hi);
-
-                sse_s64 = vpadalq_s32(sse_s64, vreinterpretq_s32_u32(sqr_lo));
-                sse_s64 = vpadalq_s32(sse_s64, vreinterpretq_s32_u32(sqr_hi));
-            }
-
-            dat += dat_stride;
-            src += src_stride;
-        } while (--height != 0);
+    if (width < 8 || (!params->r[0] && !params->r[1])) {
+        return svt_av1_highbd_pixel_proj_error_c(
+            src8, width, height, src_stride, dat8, dat_stride, flt0, flt0_stride, flt1, flt1_stride, xq, params);
     }
 
-    return vaddvq_s64(sse_s64);
+    const uint16_t* src = CONVERT_TO_SHORTPTR(src8);
+    const uint16_t* dat = CONVERT_TO_SHORTPTR(dat8);
+    if (params->r[0] && params->r[1]) {
+        return highbd_proj_error(
+            src, src_stride, dat, dat_stride, width, height, flt0, flt0_stride, xq[0], flt1, flt1_stride, xq[1]);
+    }
+    const int32_t* flt    = params->r[0] ? flt0 : flt1;
+    const int      stride = params->r[0] ? flt0_stride : flt1_stride;
+    const int      weight = params->r[0] ? xq[0] : xq[1];
+    return highbd_proj_error(src, src_stride, dat, dat_stride, width, height, flt, stride, weight, NULL, 0, 0);
 }
 #endif
