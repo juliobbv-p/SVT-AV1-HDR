@@ -1328,6 +1328,15 @@ unsigned int svt_aom_sub_pixel_variance64x128_neon(const uint8_t *src,int src_st
 unsigned int svt_aom_sub_pixel_variance128x64_neon(const uint8_t *src,int src_stride,int xoffset, int yoffset,const uint8_t *ref, int ref_stride, unsigned int  *sse);
 unsigned int svt_aom_sub_pixel_variance128x128_neon(const uint8_t *src,int src_stride,int xoffset, int yoffset,const uint8_t *ref, int ref_stride, unsigned int  *sse);
 
+void svt_aom_variance_grid_neon_dotprod(const uint8_t* src, int src_stride, const uint8_t* ref, int ref_stride,
+                                        int w, int h, int nx, int ny, int step, uint32_t* var);
+unsigned int svt_aom_variance_vert_6tap_neon_dotprod(const uint8_t* ref, int stride, const uint8_t* src,
+                                                      int src_stride, int w, int h, const int16_t* f);
+void svt_aom_variance_halfpel_pair_neon_dotprod(const uint8_t* ref, int stride, const uint8_t* src,
+                                                int src_stride, int w, int h, uint32_t var[2]);
+void svt_aom_sub_pixel_variance_cross_neon_dotprod(const uint8_t* c, int c_stride, int sx, int sy, const uint8_t* src,
+                                                   int src_stride, int w, int h, uint32_t var[4], int step);
+
 unsigned int svt_aom_sub_pixel_variance4x8_neon_dotprod(const uint8_t *src,int src_stride,int xoffset, int yoffset,const uint8_t *ref, int ref_stride, unsigned int  *sse);
 unsigned int svt_aom_sub_pixel_variance4x16_neon_dotprod(const uint8_t *src,int src_stride,int xoffset, int yoffset,const uint8_t *ref, int ref_stride, unsigned int  *sse);
 

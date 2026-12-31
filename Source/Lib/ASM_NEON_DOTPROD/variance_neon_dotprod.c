@@ -13,6 +13,7 @@
 #include <assert.h>
 
 #include "aom_dsp_rtcd.h"
+#include "inter_prediction.h"
 #include "mem_neon.h"
 #include "var_filter_neon.h"
 
@@ -923,4 +924,263 @@ unsigned int svt_aom_mse16x16_neon_dotprod(const uint8_t* src, int src_stride, c
 
     unsigned int sse = vaddvq_u32(vaddq_u32(sse_u32[0], sse_u32[1]));
     return sse;
+}
+
+// Reuse each source vector across three or five columns. Pack two rows for 8-wide blocks.
+static AOM_FORCE_INLINE uint8x16_t grid_load(const uint8_t* pixels, int stride, int w) {
+    return w == 8 ? load_u8_8x2(pixels, stride) : vld1q_u8(pixels);
+}
+
+static AOM_FORCE_INLINE void variance_grid(const uint8_t* src, int src_stride, const uint8_t* ref, int ref_stride,
+                                           int w, int h, int nx, int ny, int step, uint32_t* var) {
+    const int        shift   = get_msb(w * h);
+    const uint8x16_t ones    = vdupq_n_u8(1);
+    const int        rows    = w == 8 ? 2 : 1;
+    uint32x4_t       src_sum = vdupq_n_u32(0);
+    for (int i = 0; i < h; i += rows) {
+        for (int j = 0; j < w; j += 16) {
+            const uint8x16_t s = grid_load(src + i * src_stride + j, src_stride, w);
+            src_sum            = vdotq_u32(src_sum, s, ones);
+        }
+    }
+    const int64_t total = vaddvq_u32(src_sum);
+    for (int y = 0; y < ny; y++) {
+        uint32x4_t     sum[5] = {0}, sse[5] = {0};
+        const uint8_t* row = ref + y * step * ref_stride;
+        for (int i = 0; i < h; i += rows) {
+            for (int j = 0; j < w; j += 16) {
+                const uint8x16_t s = grid_load(src + i * src_stride + j, src_stride, w);
+                for (int x = 0; x < nx; x++) {
+                    const uint8x16_t r = grid_load(row + i * ref_stride + j + x * step, ref_stride, w);
+                    const uint8x16_t d = vabdq_u8(s, r);
+                    sum[x]             = vdotq_u32(sum[x], r, ones);
+                    sse[x]             = vdotq_u32(sse[x], d, d);
+                }
+            }
+        }
+        for (int x = 0; x < nx; x++) {
+            const int64_t diff = total - vaddvq_u32(sum[x]);
+            var[x * ny + y]    = vaddvq_u32(sse[x]) - (uint32_t)((diff * diff) >> shift);
+        }
+    }
+}
+
+static AOM_FORCE_INLINE void grid_width(const uint8_t* src, int src_stride, const uint8_t* ref, int ref_stride, int w,
+                                        int h, int nx, int ny, int step, uint32_t* var) {
+    assert((w == 8 || w == 16 || w == 32 || w == 64) && !(h & 1));
+    assert(nx == 3 || nx == 5);
+    if (nx == 3) {
+        variance_grid(src, src_stride, ref, ref_stride, w, h, 3, ny, step, var);
+    } else {
+        variance_grid(src, src_stride, ref, ref_stride, w, h, 5, ny, step, var);
+    }
+}
+
+void svt_aom_variance_grid_neon_dotprod(const uint8_t* src, int src_stride, const uint8_t* ref, int ref_stride, int w,
+                                        int h, int nx, int ny, int step, uint32_t* var) {
+    switch (w) {
+    case 8:
+        grid_width(src, src_stride, ref, ref_stride, 8, h, nx, ny, step, var);
+        break;
+    case 16:
+        grid_width(src, src_stride, ref, ref_stride, 16, h, nx, ny, step, var);
+        break;
+    case 32:
+        grid_width(src, src_stride, ref, ref_stride, 32, h, nx, ny, step, var);
+        break;
+    case 64:
+        grid_width(src, src_stride, ref, ref_stride, 64, h, nx, ny, step, var);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static AOM_FORCE_INLINE uint8x16_t cross_load(const uint8_t* p, const bool w8) {
+    return w8 ? vcombine_u8(vld1_u8(p), vdup_n_u8(0)) : vld1q_u8(p);
+}
+
+static AOM_FORCE_INLINE uint8x16_t cross_blend(uint8x16_t a, uint8x16_t b, const int o) {
+    return o == 2 ? interp_3_1_w16(a, b) : o == 4 ? interp_1_1_w16(a, b) : interp_1_3_w16(a, b);
+}
+
+static AOM_FORCE_INLINE uint8x16_t cross_hpass(const uint8_t* p, const int xo, const bool w8) {
+    const uint8x16_t a = cross_load(p, w8);
+    return xo == 0 ? a : cross_blend(a, cross_load(p + 1, w8), xo);
+}
+
+static AOM_FORCE_INLINE void cross_accumulate(uint8x16_t pred, uint8x16_t src, uint32x4_t* sum, uint32x4_t* sse) {
+    const uint8x16_t d = vabdq_u8(pred, src);
+    *sum               = vdotq_u32(*sum, pred, vdupq_n_u8(1));
+    *sse               = vdotq_u32(*sse, d, d);
+}
+
+// Reuse the horizontal pass for both vertical neighbors. At half-pel the lower prediction
+// also supplies the upper prediction for the next row.
+static AOM_FORCE_INLINE void cross_variance(const uint8_t* c, int c_stride, const uint8_t* src, int src_stride, int w,
+                                            int h, uint32_t var[4], const int sx, const int sy, const int step) {
+    const bool w8 = w == 8;
+
+    const int        lx  = sx == 0 ? -1 : 0;
+    const int        lxo = sx == 0 ? 8 - step : sx - step, rxo = sx + step;
+    const uint8x16_t ones = vdupq_n_u8(1);
+    uint32x4_t       sse[4], psum[4];
+    uint32x4_t       ssum = vdupq_n_u32(0);
+    for (int k = 0; k < 4; k++) {
+        sse[k]  = vdupq_n_u32(0);
+        psum[k] = vdupq_n_u32(0);
+    }
+    for (int x = 0; x < w; x += 16) {
+        const uint8_t* p  = c + x;
+        const uint8_t* ps = src + x;
+        uint8x16_t     hc = cross_hpass(p, sx, w8), up, hl, hr;
+        if (sy == 0) {
+            up = cross_blend(cross_hpass(p - c_stride, sx, w8), hc, 8 - step);
+        } else {
+            hl = cross_hpass(p + lx, lxo, w8);
+            hr = cross_hpass(p, rxo, w8);
+        }
+        for (int y = 0; y < h; y++) {
+            const uint8x16_t s    = cross_load(ps, w8);
+            const uint8x16_t next = cross_hpass(p + c_stride, sx, w8);
+            ssum                  = vdotq_u32(ssum, s, ones);
+            if (sy == 0) {
+                cross_accumulate(cross_hpass(p + lx, lxo, w8), s, &psum[0], &sse[0]);
+                cross_accumulate(cross_hpass(p, rxo, w8), s, &psum[1], &sse[1]);
+                cross_accumulate(up, s, &psum[2], &sse[2]);
+                const uint8x16_t down = cross_blend(hc, next, step);
+                cross_accumulate(down, s, &psum[3], &sse[3]);
+                up = cross_blend(hc, next, 8 - step);
+            } else {
+                const uint8x16_t ln = cross_hpass(p + c_stride + lx, lxo, w8);
+                const uint8x16_t rn = cross_hpass(p + c_stride, rxo, w8);
+                cross_accumulate(vrhaddq_u8(hl, ln), s, &psum[0], &sse[0]);
+                cross_accumulate(vrhaddq_u8(hr, rn), s, &psum[1], &sse[1]);
+                cross_accumulate(cross_blend(hc, next, 2), s, &psum[2], &sse[2]);
+                cross_accumulate(cross_blend(hc, next, 6), s, &psum[3], &sse[3]);
+                hl = ln;
+                hr = rn;
+            }
+            hc = next;
+            p += c_stride;
+            ps += src_stride;
+        }
+    }
+    // The squared errors fit in 32 bits, but squaring the sum needs 64.
+    const int        shift   = get_msb(w * h);
+    const uint32x4_t squares = vpaddq_u32(vpaddq_u32(sse[0], sse[1]), vpaddq_u32(sse[2], sse[3]));
+    const uint32x4_t totals  = vpaddq_u32(vpaddq_u32(psum[0], psum[1]), vpaddq_u32(psum[2], psum[3]));
+    const int32x4_t  diff    = vreinterpretq_s32_u32(vsubq_u32(totals, vdupq_n_u32(vaddvq_u32(ssum))));
+    const int64x2_t  amount  = vdupq_n_s64(-shift);
+    const int64x2_t  lo      = vshlq_s64(vmull_s32(vget_low_s32(diff), vget_low_s32(diff)), amount);
+    const int64x2_t  hi      = vshlq_s64(vmull_high_s32(diff, diff), amount);
+    vst1q_u32(var, vsubq_u32(squares, vuzp1q_u32(vreinterpretq_u32_s64(lo), vreinterpretq_u32_s64(hi))));
+}
+
+// Offsets are in eighths of a pixel.
+void svt_aom_sub_pixel_variance_cross_neon_dotprod(const uint8_t* c, int c_stride, int sx, int sy, const uint8_t* src,
+                                                   int src_stride, int w, int h, uint32_t var[4], int step) {
+    assert((w == 8 || w == 16 || w == 32 || w == 64) && h <= 64);
+    assert((step == 4 && !sx && !sy) || (step == 2 && (sx == 0 || sx == 4) && (sy == 0 || sy == 4)));
+    if (step == 4) {
+        cross_variance(c, c_stride, src, src_stride, w, h, var, 0, 0, 4);
+    } else if (!sy) {
+        if (!sx) {
+            cross_variance(c, c_stride, src, src_stride, w, h, var, 0, 0, 2);
+        } else {
+            cross_variance(c, c_stride, src, src_stride, w, h, var, 4, 0, 2);
+        }
+    } else if (!sx) {
+        cross_variance(c, c_stride, src, src_stride, w, h, var, 0, 4, 2);
+    } else {
+        cross_variance(c, c_stride, src, src_stride, w, h, var, 4, 4, 2);
+    }
+}
+
+// At offsets 2..6 the regular filter is [0, 2, -a, b, c, -d, 2, 0].
+// Halve the even coefficients to add the outer samples directly.
+static inline uint8x16_t regular_6tap(uint8x16_t r0, uint8x16_t r1, uint8x16_t r2, uint8x16_t r3, uint8x16_t r4,
+                                      uint8x16_t r5, uint8x16_t a, uint8x16_t b, uint8x16_t c, uint8x16_t d) {
+    uint16x8_t lo = vaddl_u8(vget_low_u8(r0), vget_low_u8(r5));
+    lo            = vmlsl_u8(lo, vget_low_u8(r1), vget_low_u8(a));
+    lo            = vmlsl_u8(lo, vget_low_u8(r4), vget_low_u8(d));
+    lo            = vmlal_u8(lo, vget_low_u8(r2), vget_low_u8(b));
+    lo            = vmlal_u8(lo, vget_low_u8(r3), vget_low_u8(c));
+    uint16x8_t hi = vaddl_high_u8(r0, r5);
+    hi            = vmlsl_high_u8(hi, r1, a);
+    hi            = vmlsl_high_u8(hi, r4, d);
+    hi            = vmlal_high_u8(hi, r2, b);
+    hi            = vmlal_high_u8(hi, r3, c);
+    return vcombine_u8(vqrshrun_n_s16(vreinterpretq_s16_u16(lo), FILTER_BITS - 1),
+                       vqrshrun_n_s16(vreinterpretq_s16_u16(hi), FILTER_BITS - 1));
+}
+
+static AOM_FORCE_INLINE uint32_t subpel_variance(uint32x4_t sse, uint32x4_t difference, int shift) {
+    const int64_t d = vaddvq_s32(vreinterpretq_s32_u32(difference));
+    return vaddvq_u32(sse) - (uint32_t)((d * d) >> shift);
+}
+
+static AOM_FORCE_INLINE uint32_t variance_vertical(const uint8_t* ref, int stride, const uint8_t* src, int src_stride,
+                                                   int w, int h, const int16_t* f, uint32_t* upper) {
+    assert(w >= 16 && !(w & 15) && w <= 64 && h <= 64);
+    assert(!f[0] && f[1] == 2 && f[6] == 2 && !f[7]);
+    const uint8x16_t a = vdupq_n_u8(-f[2] / 2), b = vdupq_n_u8(f[3] / 2);
+    const uint8x16_t c = vdupq_n_u8(f[4] / 2), d = vdupq_n_u8(-f[5] / 2);
+    const uint8x16_t ones = vdupq_n_u8(1);
+    uint32x4_t       sse = vdupq_n_u32(0), psum = sse, ssum = sse, upper_sse = sse, edges = sse;
+    for (int x = 0; x < w; x += 16) {
+        const uint8_t* p  = ref + x;
+        uint8x16_t     r0 = vld1q_u8(p - 2 * stride);
+        uint8x16_t     r1 = vld1q_u8(p - stride);
+        uint8x16_t     r2 = vld1q_u8(p);
+        uint8x16_t     r3 = vld1q_u8(p + stride);
+        uint8x16_t     r4 = vld1q_u8(p + 2 * stride);
+        // At half-pel the predictions differ by one row. Adjust the sum at the top and bottom.
+        uint8x16_t prev;
+        if (upper) {
+            prev  = regular_6tap(vld1q_u8(p - 3 * stride), r0, r1, r2, r3, r4, a, b, c, d);
+            edges = vdotq_u32(edges, prev, ones);
+        }
+#if defined(__clang__)
+#pragma clang loop unroll_count(8)
+#endif
+        for (int y = 0; y < h; y++) {
+            const uint8x16_t r5    = vld1q_u8(p + (y + 3) * stride);
+            const uint8x16_t pred  = regular_6tap(r0, r1, r2, r3, r4, r5, a, b, c, d);
+            const uint8x16_t row   = vld1q_u8(src + x + y * src_stride);
+            const uint8x16_t delta = vabdq_u8(pred, row);
+            sse                    = vdotq_u32(sse, delta, delta);
+            psum                   = vdotq_u32(psum, pred, ones);
+            ssum                   = vdotq_u32(ssum, row, ones);
+            if (upper) {
+                const uint8x16_t du = vabdq_u8(prev, row);
+                upper_sse           = vdotq_u32(upper_sse, du, du);
+                prev                = pred;
+            }
+            r0 = r1;
+            r1 = r2;
+            r2 = r3;
+            r3 = r4;
+            r4 = r5;
+        }
+        if (upper) {
+            edges = vsubq_u32(edges, vdotq_u32(vdupq_n_u32(0), prev, ones));
+        }
+    }
+    const int        shift = svt_ctz(w * h);
+    const uint32x4_t diff  = vsubq_u32(psum, ssum);
+    if (upper) {
+        *upper = subpel_variance(upper_sse, vaddq_u32(diff, edges), shift);
+    }
+    return subpel_variance(sse, diff, shift);
+}
+
+unsigned int svt_aom_variance_vert_6tap_neon_dotprod(const uint8_t* ref, int stride, const uint8_t* src, int src_stride,
+                                                     int w, int h, const int16_t* f) {
+    return variance_vertical(ref, stride, src, src_stride, w, h, f, NULL);
+}
+
+void svt_aom_variance_halfpel_pair_neon_dotprod(const uint8_t* ref, int stride, const uint8_t* src, int src_stride,
+                                                int w, int h, uint32_t var[2]) {
+    var[1] = variance_vertical(ref, stride, src, src_stride, w, h, sub_pel_filters_8[8], var);
 }

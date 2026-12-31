@@ -2053,6 +2053,52 @@ static void svt_init_mv_cost_params(svt_mv_cost_param* mv_cost_params, ModeDecis
     mv_cost_params->mvcost[1]     = ctx->md_rate_est_ctx->nmvcoststack[1];
 }
 
+static AOM_FORCE_INLINE uint32_t md_full_pel_dist(const ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic,
+                                                  EbPictureBufferDesc* ref_pic, uint32_t input_origin_index,
+                                                  int32_t ref_origin_index, DistortionType dist_type, uint8_t hbd_md) {
+    if (dist_type == VAR) {
+        const AomVarianceFnPtr* fn_ptr = &svt_aom_mefn_ptr[ctx->blk_geom->bsize];
+
+        unsigned int sse;
+        if (!hbd_md) {
+            uint8_t* pred_y = ref_pic->y_buffer + ref_origin_index;
+            uint8_t* src_y  = input_pic->y_buffer + input_origin_index;
+            return fn_ptr->vf(pred_y, ref_pic->y_stride, src_y, input_pic->y_stride, &sse);
+        }
+        uint16_t* pred_y = ((uint16_t*)ref_pic->y_buffer) + ref_origin_index;
+        uint16_t* src_y  = ((uint16_t*)input_pic->y_buffer) + input_origin_index;
+        return fn_ptr->vf_hbd_10(
+            CONVERT_TO_BYTEPTR(pred_y), ref_pic->y_stride, CONVERT_TO_BYTEPTR(src_y), input_pic->y_stride, &sse);
+    }
+    if (dist_type == SSD) {
+        EbSpatialFullDistType spatial_full_dist_type_fun = hbd_md ? svt_full_distortion_kernel16_bits
+                                                                  : svt_spatial_full_distortion_kernel;
+        return (uint32_t)spatial_full_dist_type_fun(input_pic->y_buffer,
+                                                    input_origin_index,
+                                                    input_pic->y_stride,
+                                                    ref_pic->y_buffer,
+                                                    ref_origin_index,
+                                                    ref_pic->y_stride,
+                                                    ctx->blk_geom->bwidth,
+                                                    ctx->blk_geom->bheight);
+    }
+    assert((ctx->blk_geom->bwidth >> 3) < 17);
+    if (hbd_md) {
+        return sad_16b_kernel(((uint16_t*)input_pic->y_buffer) + input_origin_index,
+                              input_pic->y_stride,
+                              ((uint16_t*)ref_pic->y_buffer) + ref_origin_index,
+                              ref_pic->y_stride,
+                              ctx->blk_geom->bheight,
+                              ctx->blk_geom->bwidth);
+    }
+    return svt_nxm_sad_kernel(input_pic->y_buffer + input_origin_index,
+                              input_pic->y_stride,
+                              ref_pic->y_buffer + ref_origin_index,
+                              ref_pic->y_stride,
+                              ctx->blk_geom->bheight,
+                              ctx->blk_geom->bwidth);
+}
+
 static void md_full_pel_search(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic,
                                EbPictureBufferDesc* ref_pic, uint32_t input_origin_index, DistortionType dist_type,
                                int16_t mvx, int16_t mvy, int16_t search_position_start_x, int16_t search_position_end_x,
@@ -2065,7 +2111,6 @@ static void md_full_pel_search(PictureControlSet* pcs, ModeDecisionContext* ctx,
     uint32_t          rdmult  = dist_type != SAD ? ctx->full_lambda_md[hbd_md ? EB_10_BIT_MD : EB_8_BIT_MD]
                                                  : ctx->fast_lambda_md[hbd_md ? EB_10_BIT_MD : EB_8_BIT_MD];
     svt_init_mv_cost_params(&mv_cost_params, ctx, ctx->ref_mv, frm_hdr->quantization_params.base_q_idx, rdmult, hbd_md);
-    uint32_t cost;
     // Search area adjustment
     if ((ctx->blk_org_x + (mvx >> 3) + search_position_start_x) < (-ref_pic->border + 1)) {
         search_position_start_x = (-ref_pic->border + 1) - (ctx->blk_org_x + (mvx >> 3));
@@ -2112,118 +2157,70 @@ static void md_full_pel_search(PictureControlSet* pcs, ModeDecisionContext* ctx,
     assert(
         !(dist_type == SAD && ctx->enable_psad && !hbd_md && (search_position_end_x - search_position_start_x) >= 7));
 #endif
-    const int32_t bw = ctx->blk_geom->bwidth;
-    const int32_t nx = search_position_end_x - search_position_start_x + 1;
-    const int32_t ny = search_position_end_y - search_position_start_y + 1;
-    if (SVT_X86_ONLY_KERNEL_PATHS && dist_type == VAR && !hbd_md && sparse_search_step == 1 &&
-        (bw == 16 || bw == 32 || bw == 64) && ctx->blk_geom->bheight <= 64 && nx * ny >= 25 && nx * ny <= 128 &&
-        svt_aom_variance_window != svt_aom_variance_window_c) {
-        // all window variances in one pass (pays off on larger windows); same visiting order and tie rule as below
-        uint32_t var[128];
-        svt_aom_variance_window(input_pic->y_buffer + input_origin_index,
-                                input_pic->y_stride,
-                                ref_pic->y_buffer + (ctx->blk_org_x + (mvx >> 3) + search_position_start_x) +
-                                    (ctx->blk_org_y + (mvy >> 3) + search_position_start_y) * ref_pic->y_stride,
-                                ref_pic->y_stride,
-                                bw,
-                                ctx->blk_geom->bheight,
-                                nx,
-                                ny,
-                                var);
-        for (int32_t i = 0; i < nx; i++) {
-            for (int32_t j = 0; j < ny; j++) {
-                Mv mv;
-                mv.x             = mvx + ((search_position_start_x + i) * 8);
-                mv.y             = mvy + ((search_position_start_y + j) * 8);
-                const uint32_t c = var[i * ny + j] + svt_aom_fp_mv_err_cost(mv, &mv_cost_params);
-                if (c < *best_cost) {
-                    *best_mvx  = mv.x;
-                    *best_mvy  = mv.y;
-                    *best_cost = c;
-                }
-            }
-        }
+    const int width  = search_position_end_x - search_position_start_x + 1;
+    const int height = search_position_end_y - search_position_start_y + 1;
+    if (width <= 0 || height <= 0) {
         return;
     }
-    for (int32_t refinement_pos_x = search_position_start_x; refinement_pos_x <= search_position_end_x;
-         refinement_pos_x         = refinement_pos_x + sparse_search_step) {
-        for (int32_t refinement_pos_y = search_position_start_y; refinement_pos_y <= search_position_end_y;
-             refinement_pos_y         = refinement_pos_y + sparse_search_step) {
-            // If sparse search level_1, and if search level_0 previously performed
-            if (sparse_search_step == 2 && is_sprs_lev0_performed) {
-                // If level_0 range
-                if ((refinement_pos_x + (mvx >> 3)) >= ctx->sprs_lev0_start_x &&
-                    (refinement_pos_x + (mvx >> 3)) <= ctx->sprs_lev0_end_x &&
-                    (refinement_pos_y + (mvy >> 3)) >= ctx->sprs_lev0_start_y &&
-                    (refinement_pos_y + (mvy >> 3)) <= ctx->sprs_lev0_end_y) {
-                    // If level_0 position
-                    if (refinement_pos_x % 4 == 0 && refinement_pos_y % 4 == 0) {
-                        continue;
-                    }
-                }
+    const int step = sparse_search_step;
+    assert(step > 0);
+    const int nx     = (width - 1) / step + 1;
+    const int ny     = (height - 1) / step + 1;
+    const int x0     = (mvx >> 3) + search_position_start_x;
+    const int y0     = (mvy >> 3) + search_position_start_y;
+    const int origin = ctx->blk_org_x + x0 + (ctx->blk_org_y + y0) * ref_pic->y_stride;
+
+    // Visit the SIMD results in scalar order to preserve sparse exclusions and break ties.
+    uint32_t var[128];
+    bool     have_grid = false;
+    if (dist_type == VAR && !hbd_md && nx * ny <= 128) {
+        const int      bw  = ctx->blk_geom->bwidth;
+        const int      bh  = ctx->blk_geom->bheight;
+        const uint8_t* src = input_pic->y_buffer + input_origin_index;
+        const uint8_t* ref = ref_pic->y_buffer + origin;
+        if (SVT_X86_ONLY_KERNEL_PATHS && step == 1 && (bw == 16 || bw == 32 || bw == 64) && bh <= 64 && nx * ny >= 25 &&
+            svt_aom_variance_window != svt_aom_variance_window_c) {
+            svt_aom_variance_window(src, input_pic->y_stride, ref, ref_pic->y_stride, bw, bh, nx, ny, var);
+            have_grid = true;
+        }
+#if defined(ARCH_AARCH64) && HAVE_NEON_DOTPROD
+        if ((nx == 3 || nx == 5) && (bw == 8 || bw == 16 || bw == 32 || bw == 64) &&
+            svt_aom_variance16x16 == svt_aom_variance16x16_neon_dotprod) {
+            svt_aom_variance_grid_neon_dotprod(
+                src, input_pic->y_stride, ref, ref_pic->y_stride, bw, bh, nx, ny, step, var);
+            have_grid = true;
+        }
+#endif
+    }
+
+    uint32_t best    = *best_cost;
+    Mv       best_mv = {{0, 0}};
+    for (int i = 0; i < nx; ++i) {
+        const int x = search_position_start_x + i * step;
+        for (int j = 0; j < ny; ++j) {
+            const int y = search_position_start_y + j * step;
+            // Level zero already visited these positions on its four-pixel grid.
+            if (step == 2 && is_sprs_lev0_performed && x % 4 == 0 && y % 4 == 0 &&
+                x0 + i * step >= ctx->sprs_lev0_start_x && x0 + i * step <= ctx->sprs_lev0_end_x &&
+                y0 + j * step >= ctx->sprs_lev0_start_y && y0 + j * step <= ctx->sprs_lev0_end_y) {
+                continue;
             }
-            int32_t ref_origin_index = (ctx->blk_org_x + (mvx >> 3) + refinement_pos_x) +
-                (ctx->blk_org_y + (mvy >> 3) + refinement_pos_y) * ref_pic->y_stride;
-
-            if (dist_type == VAR) {
-                if (!hbd_md) {
-                    const AomVarianceFnPtr* fn_ptr = &svt_aom_mefn_ptr[ctx->blk_geom->bsize];
-                    unsigned int            sse;
-                    uint8_t*                pred_y = ref_pic->y_buffer + ref_origin_index;
-                    uint8_t*                src_y  = input_pic->y_buffer + input_origin_index;
-                    cost = fn_ptr->vf(pred_y, ref_pic->y_stride, src_y, input_pic->y_stride, &sse);
-                } else {
-                    const AomVarianceFnPtr* fn_ptr = &svt_aom_mefn_ptr[ctx->blk_geom->bsize];
-                    unsigned int            sse;
-                    uint16_t*               pred_y = ((uint16_t*)ref_pic->y_buffer) + ref_origin_index;
-                    uint16_t*               src_y  = ((uint16_t*)input_pic->y_buffer) + input_origin_index;
-                    cost                           = fn_ptr->vf_hbd_10(CONVERT_TO_BYTEPTR(pred_y),
-                                                                       ref_pic->y_stride,
-                                                                       CONVERT_TO_BYTEPTR(src_y),
-                                                                       input_pic->y_stride,
-                                                                       &sse);
-                }
-            } else if (dist_type == SSD) {
-                EbSpatialFullDistType spatial_full_dist_type_fun = hbd_md ? svt_full_distortion_kernel16_bits
-                                                                          : svt_spatial_full_distortion_kernel;
-
-                cost = (uint32_t)spatial_full_dist_type_fun(input_pic->y_buffer,
-                                                            input_origin_index,
-                                                            input_pic->y_stride,
-                                                            ref_pic->y_buffer,
-                                                            ref_origin_index,
-                                                            ref_pic->y_stride,
-                                                            ctx->blk_geom->bwidth,
-                                                            ctx->blk_geom->bheight);
-            } else {
-                assert((ctx->blk_geom->bwidth >> 3) < 17);
-
-                if (hbd_md) {
-                    cost = sad_16b_kernel(((uint16_t*)input_pic->y_buffer) + input_origin_index,
-                                          input_pic->y_stride,
-                                          ((uint16_t*)ref_pic->y_buffer) + ref_origin_index,
-                                          ref_pic->y_stride,
-                                          ctx->blk_geom->bheight,
-                                          ctx->blk_geom->bwidth);
-                } else {
-                    cost = svt_nxm_sad_kernel(input_pic->y_buffer + input_origin_index,
-                                              input_pic->y_stride,
-                                              ref_pic->y_buffer + ref_origin_index,
-                                              ref_pic->y_stride,
-                                              ctx->blk_geom->bheight,
-                                              ctx->blk_geom->bwidth);
-                }
-            }
-            Mv best_mv;
-            best_mv.x = mvx + (refinement_pos_x * 8);
-            best_mv.y = mvy + (refinement_pos_y * 8);
-            cost += svt_aom_fp_mv_err_cost(best_mv, &mv_cost_params);
-            if (cost < *best_cost) {
-                *best_mvx  = mvx + (refinement_pos_x * 8);
-                *best_mvy  = mvy + (refinement_pos_y * 8);
-                *best_cost = cost;
+            const int      index = origin + (i + j * ref_pic->y_stride) * step;
+            const uint32_t dist  = have_grid
+                 ? var[i * ny + j]
+                 : md_full_pel_dist(ctx, input_pic, ref_pic, input_origin_index, index, dist_type, hbd_md);
+            const Mv       mv    = {{(int16_t)(mvx + x * 8), (int16_t)(mvy + y * 8)}};
+            const uint32_t cost  = dist + svt_aom_fp_mv_err_cost(mv, &mv_cost_params);
+            if (dist < best && cost < best) {
+                best_mv = mv;
+                best    = cost;
             }
         }
+    }
+    if (best < *best_cost) {
+        *best_mvx  = best_mv.x;
+        *best_mvy  = best_mv.y;
+        *best_cost = best;
     }
 }
 
@@ -3268,101 +3265,66 @@ static void perform_md_reference_pruning(PictureControlSet* pcs, ModeDecisionCon
  * Read/store all nearest/near MVs for a block for single ref case, and save the best distortion for each ref.
  */
 static void build_single_ref_mvp_array(PictureControlSet* pcs, ModeDecisionContext* ctx) {
-    const uint8_t        hbd_md         = EB_8_BIT_MD;
-    EbPictureBufferDesc* input_pic      = pcs->ppcs->enhanced_pic;
-    const MacroBlockD*   xd             = ctx->blk_ptr->av1xd;
-    const BlockGeom*     blk_geom       = ctx->blk_geom;
-    const bool           shut_fast_rate = ctx->shut_fast_rate;
-    for (int ref_it = 0; ref_it < ctx->tot_ref_frame_types; ++ref_it) {
-        const MvReferenceFrame ref_pair = ctx->ref_frame_type_arr[ref_it];
+    const MacroBlockD*      xd    = ctx->blk_ptr->av1xd;
+    const BlockGeom*        geom  = ctx->blk_geom;
+    EbPictureBufferDesc*    input = pcs->ppcs->enhanced_pic;
+    const uint8_t*          src   = input->y_buffer + ctx->blk_org_y * input->y_stride + ctx->blk_org_x;
+    const AomVarianceFnPtr* f     = &svt_aom_mefn_ptr[geom->bsize];
+    for (int i = 0; i < ctx->tot_ref_frame_types; ++i) {
+        const MvReferenceFrame rf = ctx->ref_frame_type_arr[i];
+        if (rf >= TOTAL_REFS_PER_FRAME) {
+            continue;
+        }
+        const int list       = get_list_idx(rf);
+        const int ref        = get_ref_frame_idx(rf);
+        Mv*       candidates = ctx->mvp_array[list][ref];
+        if (ctx->shut_fast_rate) {
+            candidates[0].as_int      = 0;
+            ctx->mvp_count[list][ref] = 1;
+            continue;
+        }
+        EbPictureBufferDesc* pic = svt_aom_get_ref_pic_buffer(pcs, rf);
+        if (pic->width != input->width) {
+            EbReferenceObject* obj = pcs->ref_pic_ptr_array[list][ref]->object_ptr;
+            svt_aom_use_scaled_rec_refs_if_needed(pcs, input, obj, &pic, EB_8_BIT_MD);
+        }
 
-        MvReferenceFrame rf[2];
-        av1_set_ref_frame(rf, ref_pair);
-        // Single ref
-        if (rf[1] == NONE_FRAME) {
-            const MvReferenceFrame frame_type = rf[0];
-            const uint8_t          list       = get_list_idx(rf[0]);
-            const uint8_t          ref        = get_ref_frame_idx(rf[0]);
-            EbReferenceObject*     ref_obj    = pcs->ref_pic_ptr_array[list][ref]->object_ptr;
-            EbPictureBufferDesc*   ref_pic    = svt_aom_get_ref_pic_buffer(pcs, rf[0]);
-            // -------
-            // Use scaled references if resolution of the reference is different from that of the input
-            // -------
-            svt_aom_use_scaled_rec_refs_if_needed(pcs, input_pic, ref_obj, &ref_pic, hbd_md);
-            if (shut_fast_rate) {
-                ctx->mvp_array[list][ref][0].as_int = 0;
-                ctx->mvp_count[list][ref]           = 1;
-                continue;
+        const int last = svt_aom_get_max_drl_index(xd->ref_mv_count[rf], NEARMV);
+        assert(last < MAX_MVP_CANIDATES);
+        int count = 0;
+        for (int j = 0; j <= last; ++j) {
+            const Mv mv      = ctx->ref_mv_stack[rf][j].this_mv;
+            Mv       rounded = {{(mv.x + 4) & ~7, (mv.y + 4) & ~7}};
+            clip_mv_on_pic_boundary(
+                ctx->blk_org_x, ctx->blk_org_y, geom->bwidth, geom->bheight, pic, &rounded.x, &rounded.y);
+            int idx = 0;
+            while (idx < count && candidates[idx].as_int != rounded.as_int) {
+                ++idx;
             }
-            int8_t mvp_count = 0;
-
-            //NEAREST
-            const Mv as_mv                         = ctx->ref_mv_stack[frame_type][0].this_mv;
-            ctx->mvp_array[list][ref][mvp_count].x = (as_mv.x + 4) & ~0x07;
-            ctx->mvp_array[list][ref][mvp_count].y = (as_mv.y + 4) & ~0x07;
-            clip_mv_on_pic_boundary(ctx->blk_org_x,
-                                    ctx->blk_org_y,
-                                    blk_geom->bwidth,
-                                    blk_geom->bheight,
-                                    ref_pic,
-                                    &ctx->mvp_array[list][ref][mvp_count].x,
-                                    &ctx->mvp_array[list][ref][mvp_count].y);
-            mvp_count++;
-
-            //NEAR
-            const uint8_t max_drl_index = svt_aom_get_max_drl_index(xd->ref_mv_count[frame_type], NEARMV);
-
-            for (int drli = 0; drli < max_drl_index; drli++) {
-                Mv nearmv = ctx->ref_mv_stack[frame_type][1 + drli].this_mv;
-                // cppcheck doesn't work well when the rhs and lhs have the same union
-                // store temp values before reassigning
-                const int16_t x = (nearmv.x + 4) & ~0x07;
-                const int16_t y = (nearmv.y + 4) & ~0x07;
-                nearmv.x        = x;
-                nearmv.y        = y;
-                clip_mv_on_pic_boundary(
-                    ctx->blk_org_x, ctx->blk_org_y, blk_geom->bwidth, blk_geom->bheight, ref_pic, &nearmv.x, &nearmv.y);
-
-                bool inj_near_mv = true;
-                for (int idx = 0; idx < mvp_count; idx++) {
-                    if (nearmv.as_int == ctx->mvp_array[list][ref][idx].as_int) {
-                        inj_near_mv = false;
-                        break;
-                    }
-                }
-                if (inj_near_mv) {
-                    ctx->mvp_array[list][ref][mvp_count].as_int = nearmv.as_int;
-                    mvp_count++;
-                }
-            }
-            ctx->mvp_count[list][ref] = mvp_count;
-
-            // Compute the best distortion and save the best MVP index (results used in subpel, PME, and ref pruning)
-            uint32_t best_mvp_cost      = (int32_t)~0;
-            uint32_t input_origin_index = (ctx->blk_org_y) * input_pic->y_stride + (ctx->blk_org_x);
-
-            for (int8_t mvp_index = 0; mvp_index < ctx->mvp_count[list][ref]; mvp_index++) {
-                int32_t ref_origin_index = (ctx->blk_org_x + (ctx->mvp_array[list][ref][mvp_index].x >> 3)) +
-                    (ctx->blk_org_y + (ctx->mvp_array[list][ref][mvp_index].y >> 3)) * ref_pic->y_stride;
-                const Mv fp_mv = {{(int16_t)(ctx->mvp_array[list][ref][mvp_index].x & ~7),
-                                   (int16_t)(ctx->mvp_array[list][ref][mvp_index].y & ~7)}};
-                uint32_t mvp_cost, sse;
-                if (!get_pd0_fullpel_var(ctx, svt_get_ref_frame_type(list, ref), fp_mv, &mvp_cost, &sse)) {
-                    const AomVarianceFnPtr* fn_ptr = &svt_aom_mefn_ptr[ctx->blk_geom->bsize];
-                    mvp_cost                       = fn_ptr->vf(ref_pic->y_buffer + ref_origin_index,
-                                                                ref_pic->y_stride,
-                                                                input_pic->y_buffer + input_origin_index,
-                                                                input_pic->y_stride,
-                                                                &sse);
-                }
-
-                if (mvp_cost < best_mvp_cost) {
-                    ctx->best_fp_mvp_idx[list][ref]  = mvp_index;
-                    ctx->best_fp_mvp_dist[list][ref] = mvp_cost;
-                    best_mvp_cost                    = mvp_cost;
-                }
+            if (idx == count) {
+                candidates[count++] = rounded;
             }
         }
+        ctx->mvp_count[list][ref] = count;
+
+        const uint8_t* base     = pic->y_buffer + ctx->blk_org_y * pic->y_stride + ctx->blk_org_x;
+        uint32_t       best     = UINT32_MAX;
+        uint8_t        best_idx = 0;
+        for (int j = 0; j < count && best; ++j) {
+            const Mv mv = candidates[j];
+            uint32_t var, sse;
+            if (!get_pd0_fullpel_var(ctx, rf, mv, &var, &sse)) {
+                const uint8_t* pred = base + (mv.y >> 3) * pic->y_stride + (mv.x >> 3);
+                var                 = f->vf(pred, pic->y_stride, src, input->y_stride, &sse);
+            }
+            if (var < best) {
+                best_idx = j;
+                best     = var;
+            }
+        }
+        ctx->best_fp_mvp_idx[list][ref]  = best_idx;
+        ctx->best_fp_mvp_dist[list][ref] = best;
+        ctx->fp_mvp_valid_mask |= 1 << rf;
     }
 }
 
@@ -9385,6 +9347,8 @@ static void convert_md_recon_16bit_to_8bit(PictureControlSet* pcs, ModeDecisionC
 
 static void md_encode_block_light_pd1(PictureControlSet* pcs, ModeDecisionContext* ctx,
                                       EbPictureBufferDesc* input_pic) {
+    ctx->fp_mvp_valid_mask = 0;
+
     ModeDecisionCandidateBuffer** cand_bf_ptr_array_base = ctx->cand_bf_ptr_array;
     ModeDecisionCandidateBuffer** cand_bf_ptr_array;
     const BlockGeom*              blk_geom = ctx->blk_geom;
@@ -9748,11 +9712,13 @@ static INLINE SsimLevel get_mds3_ssim_level(const EbSvtAv1EncConfiguration* conf
 
 static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
                             const MdScan* const mds, EbPictureBufferDesc* input_pic) {
-    const int                     chroma_ss              = ctx->subsampling_x;
     ModeDecisionCandidateBuffer** cand_bf_ptr_array_base = ctx->cand_bf_ptr_array;
     ModeDecisionCandidateBuffer** cand_bf_ptr_array;
-    const BlockGeom*              blk_geom = ctx->blk_geom;
-    BlockLocation                 loc;
+    ctx->fp_mvp_valid_mask = 0;
+
+    const int        chroma_ss = ctx->subsampling_x;
+    const BlockGeom* blk_geom  = ctx->blk_geom;
+    BlockLocation    loc;
     loc.input_origin_index       = (ctx->blk_org_y) * input_pic->y_stride + (ctx->blk_org_x);
     loc.input_cb_origin_in_index = ((ctx->round_origin_y >> chroma_ss)) * input_pic->u_stride +
         ((ctx->round_origin_x >> chroma_ss));
