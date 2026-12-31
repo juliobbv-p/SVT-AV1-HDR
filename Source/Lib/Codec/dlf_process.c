@@ -25,8 +25,7 @@
 static void dlf_context_dctor(EbPtr p) {
     EbThreadContext* thread_ctx = (EbThreadContext*)p;
     DlfContext*      obj        = (DlfContext*)thread_ctx->priv;
-    EB_DELETE(obj->temp_lf_recon_pic);
-    EB_DELETE(obj->temp_lf_recon_pic_16bit);
+    EB_FREE_ALIGNED(obj->scratch);
     EB_FREE_ARRAY(obj);
 }
 
@@ -98,39 +97,33 @@ EbErrorType svt_aom_dlf_kernel_iter(void* context) {
         EbPictureBufferDesc* recon_buffer;
         svt_aom_get_recon_pic(pcs, &recon_buffer, is_16bit);
         svt_av1_loop_filter_init(pcs);
-        pcs->temp_lf_recon_pic       = context_ptr->temp_lf_recon_pic;
-        pcs->temp_lf_recon_pic_16bit = context_ptr->temp_lf_recon_pic_16bit;
-        svt_av1_pick_filter_level((EbPictureBufferDesc*)pcs->ppcs->enhanced_pic, pcs);
-        context_ptr->temp_lf_recon_pic       = pcs->temp_lf_recon_pic;
-        context_ptr->temp_lf_recon_pic_16bit = pcs->temp_lf_recon_pic_16bit;
-        pcs->temp_lf_recon_pic               = NULL;
-        pcs->temp_lf_recon_pic_16bit         = NULL;
-        if (pcs->zero_filt_sse == -1 &&
-            (frm_hdr->loop_filter_params.filter_level[0] || frm_hdr->loop_filter_params.filter_level[1])) {
-            pcs->zero_filt_sse = picture_sse_calculations(pcs, recon_buffer, /*plane*/ 0);
+        svt_av1_pick_filter_level(pcs, context_ptr);
+        LoopFilter* lf      = &frm_hdr->loop_filter_params;
+        bool        enabled = lf->filter_level[0] || lf->filter_level[1];
+        // Check zero separately if the search skipped it.
+        if (enabled && pcs->zero_filt_sse == -1 && (pcs->best_filt_sse != -1 || ppcs->is_ref)) {
+            pcs->zero_filt_sse = picture_sse_calculations(pcs, recon_buffer, 0);
             if (pcs->best_filt_sse != -1 && pcs->zero_filt_sse <= pcs->best_filt_sse) {
-                frm_hdr->loop_filter_params.filter_level[0] = 0;
-                frm_hdr->loop_filter_params.filter_level[1] = 0;
-                frm_hdr->loop_filter_params.filter_level_u  = 0;
-                frm_hdr->loop_filter_params.filter_level_v  = 0;
+                lf->filter_level[0] = 0;
+                lf->filter_level[1] = 0;
+                lf->filter_level_u  = 0;
+                lf->filter_level_v  = 0;
+                enabled             = false;
             }
         }
 
-        // The search did not measure the filtered SSE (e.g. levels taken from the references), so it is
-        // computed below from the filtered recon
-        const bool need_filt_sse = pcs->best_filt_sse == -1 &&
-            (frm_hdr->loop_filter_params.filter_level[0] || frm_hdr->loop_filter_params.filter_level[1]);
-        // The levels are final; only filter the recon if something uses it
-        if (lf_recon_needed || need_filt_sse) {
+        if (lf_recon_needed) {
             svt_av1_loop_filter_frame(recon_buffer, pcs, 0, 3);
         }
-        if (need_filt_sse) {
-            pcs->best_filt_sse = picture_sse_calculations(pcs, recon_buffer, /*plane*/ 0);
+        // Only references export distortion to the next picture's DLF search.
+        if (ppcs->is_ref) {
+            if (enabled && pcs->best_filt_sse == -1) {
+                pcs->best_filt_sse = picture_sse_calculations(pcs, recon_buffer, 0);
+            }
+            pcs->dlf_dist_dev = !enabled || pcs->zero_filt_sse == 0
+                ? 0
+                : (int32_t)(1000 - ((1000 * pcs->best_filt_sse) / pcs->zero_filt_sse));
         }
-        pcs->dlf_dist_dev = pcs->zero_filt_sse == 0 ||
-                !(frm_hdr->loop_filter_params.filter_level[0] || frm_hdr->loop_filter_params.filter_level[1])
-            ? 0
-            : (int32_t)(1000 - ((1000 * pcs->best_filt_sse) / pcs->zero_filt_sse));
     }
 
     //pre-cdef prep

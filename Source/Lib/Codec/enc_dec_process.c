@@ -3474,9 +3474,7 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         }
                         if (use_sb_dlf) {
                             svt_av1_loop_filter_init(pcs);
-                            svt_av1_pick_filter_level(ppcs->enhanced_pic, pcs);
-                            EB_DELETE(pcs->temp_lf_recon_pic);
-                            EB_DELETE(pcs->temp_lf_recon_pic_16bit);
+                            svt_av1_pick_filter_level(pcs, NULL);
                             svt_av1_loop_filter_frame_init(&ppcs->frm_hdr, &ppcs->lf_info, 0, 3);
                         }
                     }

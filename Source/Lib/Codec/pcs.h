@@ -334,9 +334,6 @@ typedef struct PictureControlSet {
     // Total SB count of unscaled picture (used for memory alloc/dealloc when superres is used)
     uint16_t sb_total_count_unscaled;
 
-    EbPictureBufferDesc* temp_lf_recon_pic;
-    EbPictureBufferDesc* temp_lf_recon_pic_16bit;
-
     RestUnitSearchInfo* rusi_picture[3]; // for 3 planes
 
     RestorationInfo rst_info[MAX_PLANES];

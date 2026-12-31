@@ -2073,7 +2073,7 @@ static INLINE void setup_pred_plane(Buf2D* dst, BlockSize bsize, uint8_t* src, i
 
     const int x = (MI_SIZE * mi_col) >> subsampling_x;
     const int y = (MI_SIZE * mi_row) >> subsampling_y;
-    dst->buf    = src + (y * stride + x); // scaled_buffer_offset(x, y, stride, scale);
+    dst->buf    = src + (y * stride + x);
     dst->buf0   = src;
     dst->width  = width;
     dst->height = height;
