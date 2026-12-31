@@ -22,6 +22,7 @@
 #include "enc_inter_prediction.h"
 #include "intra_classifier.h"
 #include "sobel_partition.h"
+#include "psy_energy_cache.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -1399,7 +1400,21 @@ typedef struct ModeDecisionContext {
     DECLARE_ALIGNED(16, int8_t, md_coeff_contexts[MAX_TX_SQUARE]);
     SobelPartitionPlan* sobel_partition;
     IntraEdgeCache      intra_edge;
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    PsyEnergyCache* psy_energy_cache;
+    DECLARE_ALIGNED(16, PsyEnergyCache, psy_energy_storage[MAX_PLANES]);
+#endif
 } ModeDecisionContext;
+
+static INLINE PsyEnergyCache* svt_aom_get_psy_energy_cache(ModeDecisionContext* ctx, int plane) {
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    return ctx->psy_energy_cache ? &ctx->psy_energy_cache[plane] : NULL;
+#else
+    (void)ctx;
+    (void)plane;
+    return NULL;
+#endif
+}
 
 // Returns the VLPD0 full-pel variance/SSE of the current block if VLPD0 evaluated the same reference and MV.
 static INLINE bool get_pd0_fullpel_var(const ModeDecisionContext* ctx, MvReferenceFrame ref_frame, Mv mv, uint32_t* var,

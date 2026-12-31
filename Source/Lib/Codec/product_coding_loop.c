@@ -6078,7 +6078,7 @@ static void perform_dct_dct_tx(PictureControlSet* pcs, ModeDecisionContext* ctx,
                                                         pcs->scs->static_config.ac_bias,
                                                         pcs->scs->static_config.tx_bias);
         if (!residual_only && effective_ac_bias) {
-            y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] += get_svt_psy_full_dist(
+            y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] += get_svt_psy_full_dist_cached(
                 input_pic->y_buffer,
                 input_txb_origin_index,
                 input_pic->y_stride,
@@ -6088,7 +6088,8 @@ static void perform_dct_dct_tx(PictureControlSet* pcs, ModeDecisionContext* ctx,
                 cropped_tx_width,
                 cropped_tx_height,
                 SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                effective_ac_bias);
+                effective_ac_bias,
+                svt_aom_get_psy_energy_cache(ctx, PLANE_Y));
         }
 
         // With no coefficients, reconstruction is the copied prediction.
@@ -6112,7 +6113,7 @@ static void perform_dct_dct_tx(PictureControlSet* pcs, ModeDecisionContext* ctx,
                                                             pcs->scs->static_config.ac_bias,
                                                             pcs->scs->static_config.tx_bias);
             if (effective_ac_bias) {
-                y_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] += get_svt_psy_full_dist(
+                y_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] += get_svt_psy_full_dist_cached(
                     input_pic->y_buffer,
                     input_txb_origin_index,
                     input_pic->y_stride,
@@ -6122,7 +6123,8 @@ static void perform_dct_dct_tx(PictureControlSet* pcs, ModeDecisionContext* ctx,
                     cropped_tx_width,
                     cropped_tx_height,
                     SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                    effective_ac_bias);
+                    effective_ac_bias,
+                    svt_aom_get_psy_energy_cache(ctx, PLANE_Y));
             }
         }
         y_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] <<= 4;
@@ -9710,8 +9712,8 @@ static INLINE SsimLevel get_mds3_ssim_level(const EbSvtAv1EncConfiguration* conf
     return slice_type != I_SLICE || enc_mode <= ENC_M7 ? SSIM_LVL_3 : SSIM_LVL_0;
 }
 
-static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
-                            const MdScan* const mds, EbPictureBufferDesc* input_pic) {
+static void md_encode_block_internal(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
+                                     const MdScan* const mds, EbPictureBufferDesc* input_pic) {
     ModeDecisionCandidateBuffer** cand_bf_ptr_array_base = ctx->cand_bf_ptr_array;
     ModeDecisionCandidateBuffer** cand_bf_ptr_array;
     ctx->fp_mvp_valid_mask = 0;
@@ -10118,6 +10120,23 @@ static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, co
         ctx->blk_geom->bsize >= BLOCK_8X8 && ctx->blk_geom->sq_size > ctx->nsq_geom_ctrls.min_nsq_block_size) {
         svt_aom_non_normative_txs(pcs, ctx, blk_ptr, cand_bf);
     }
+}
+
+static INLINE void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
+                                   const MdScan* const mds, EbPictureBufferDesc* input_pic) {
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    assert(ctx->psy_energy_cache == NULL);
+    if (ctx->encoder_bit_depth > EB_EIGHT_BIT) {
+        for (int plane = 0; plane < MAX_PLANES; ++plane) {
+            ctx->psy_energy_storage[plane].input = NULL;
+        }
+        ctx->psy_energy_cache = ctx->psy_energy_storage;
+    }
+#endif
+    md_encode_block_internal(pcs, ctx, pc_tree, mds, input_pic);
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    ctx->psy_energy_cache = NULL;
+#endif
 }
 
 static bool update_skip_nsq_based_on_split_rate(PictureControlSet* pcs, ModeDecisionContext* ctx,
