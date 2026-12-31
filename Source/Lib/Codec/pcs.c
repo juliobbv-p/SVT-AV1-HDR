@@ -1338,24 +1338,12 @@ static void me_dctor(EbPtr p) {
     MotionEstimationData* obj = (MotionEstimationData*)p;
     EB_FREE_ARRAY(obj->me_sb_mv_pool);
     EB_FREE_ARRAY(obj->me_list_indices);
-    if (obj->tpl_stats) {
-        EB_FREE_2D(obj->tpl_stats);
-    }
-    if (obj->tpl_beta) {
-        EB_FREE_ARRAY(obj->tpl_beta);
-    }
-    if (obj->tpl_rdmult_scaling_factors) {
-        EB_FREE_ARRAY(obj->tpl_rdmult_scaling_factors);
-    }
-    if (obj->tpl_sb_rdmult_scaling_factors) {
-        EB_FREE_ARRAY(obj->tpl_sb_rdmult_scaling_factors);
-    }
-    if (obj->tpl_src_stats_buffer) {
-        EB_FREE_ARRAY(obj->tpl_src_stats_buffer);
-    }
-    if (obj->ssim_rdmult_scaling_factors) {
-        EB_FREE_ARRAY(obj->ssim_rdmult_scaling_factors);
-    }
+    EB_FREE_ARRAY(obj->tpl_stats);
+    EB_FREE_ARRAY(obj->tpl_beta);
+    EB_FREE_ARRAY(obj->tpl_rdmult_scaling_factors);
+    EB_FREE_ARRAY(obj->tpl_sb_rdmult_scaling_factors);
+    EB_FREE_ARRAY(obj->tpl_src_stats_buffer);
+    EB_FREE_ARRAY(obj->ssim_rdmult_scaling_factors);
 }
 
 /*
@@ -1390,38 +1378,27 @@ static EbErrorType me_ctor(MotionEstimationData* object_ptr, EbPtr object_init_d
         EB_MALLOC_ARRAY(object_ptr->me_sb_mv_pool, (size_t)sb_total_count * pus * refs);
         EB_CALLOC_ARRAY(object_ptr->me_list_indices, (size_t)sb_total_count * pus);
     }
-    uint16_t adaptive_picture_width_in_mb  = (uint16_t)((init_data_ptr->picture_width + 15) / 16);
-    uint16_t adaptive_picture_height_in_mb = (uint16_t)((init_data_ptr->picture_height + 15) / 16);
+    const uint32_t width  = init_data_ptr->picture_width;
+    const uint32_t height = init_data_ptr->picture_height;
+    const uint32_t blocks = tpl_grid_size(width, 16) * tpl_grid_size(height, 16);
     if (init_data_ptr->static_config.tune == TUNE_SSIM || init_data_ptr->static_config.tune == TUNE_IQ ||
         init_data_ptr->static_config.tune == TUNE_MS_SSIM) {
-        EB_MALLOC_ARRAY(object_ptr->ssim_rdmult_scaling_factors,
-                        adaptive_picture_width_in_mb * adaptive_picture_height_in_mb);
+        EB_MALLOC_ARRAY(object_ptr->ssim_rdmult_scaling_factors, blocks);
     } else {
         object_ptr->ssim_rdmult_scaling_factors = NULL;
     }
     if (init_data_ptr->enable_tpl_la) {
-        const uint16_t picture_width_in_mb  = (uint16_t)((init_data_ptr->picture_width + 15) / 16);
-        const uint16_t picture_height_in_mb = (uint16_t)((init_data_ptr->picture_height + 15) / 16);
-        if (init_data_ptr->tpl_synth_size == 8) {
-            adaptive_picture_width_in_mb  = adaptive_picture_width_in_mb << 1;
-            adaptive_picture_height_in_mb = adaptive_picture_height_in_mb << 1;
-        } else if (init_data_ptr->tpl_synth_size == 32) {
-            adaptive_picture_width_in_mb  = (uint16_t)((init_data_ptr->picture_width + 31) / 32);
-            adaptive_picture_height_in_mb = (uint16_t)((init_data_ptr->picture_height + 31) / 32);
-        }
-        EB_MALLOC_2D(
-            object_ptr->tpl_stats, (uint32_t)((adaptive_picture_width_in_mb) * (adaptive_picture_height_in_mb)), 1);
+        const uint8_t  cell  = init_data_ptr->tpl_synth_size;
+        const uint32_t cells = tpl_grid_size(width, cell) * tpl_grid_size(height, cell);
+        EB_MALLOC_ARRAY(object_ptr->tpl_stats, cells);
         if (init_data_ptr->tpl_lad_mg > 0) {
-            EB_MALLOC_ARRAY(object_ptr->tpl_src_stats_buffer,
-                            (uint32_t)picture_width_in_mb * (uint32_t)picture_height_in_mb);
+            EB_MALLOC_ARRAY(object_ptr->tpl_src_stats_buffer, blocks);
         } else {
             object_ptr->tpl_src_stats_buffer = NULL;
         }
         EB_MALLOC_ARRAY(object_ptr->tpl_beta, sb_total_count);
-        EB_MALLOC_ARRAY(object_ptr->tpl_rdmult_scaling_factors,
-                        adaptive_picture_width_in_mb * adaptive_picture_height_in_mb);
-        EB_MALLOC_ARRAY(object_ptr->tpl_sb_rdmult_scaling_factors,
-                        adaptive_picture_width_in_mb * adaptive_picture_height_in_mb);
+        EB_MALLOC_ARRAY(object_ptr->tpl_rdmult_scaling_factors, cells);
+        EB_MALLOC_ARRAY(object_ptr->tpl_sb_rdmult_scaling_factors, cells);
     } else {
         object_ptr->tpl_stats                     = NULL;
         object_ptr->tpl_beta                      = NULL;

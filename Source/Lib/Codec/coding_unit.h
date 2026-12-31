@@ -253,8 +253,8 @@ typedef struct TplSrcStats {
     uint64_t       ref_frame_poc;
     Mv             mv;
     uint8_t        best_mode;
-    int32_t        best_rf_idx;
-    PredictionMode best_intra_mode;
+    int8_t         best_rf_idx; // -1 or a single inter reference index
+    uint8_t        best_intra_mode;
 } TplSrcStats;
 
 typedef struct SuperBlock {

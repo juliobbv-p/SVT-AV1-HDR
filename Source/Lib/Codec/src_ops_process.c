@@ -221,7 +221,7 @@ void generate_lambda_scaling_factor(PictureParentControlSet* pcs, int64_t mc_dep
 
                     const int index1 = (mi_row >> (tpl_synth_size_offset)) * stride +
                         (mi_col >> (tpl_synth_size_offset));
-                    TplStats* tpl_stats_ptr = pcs->pa_me_data->tpl_stats[index1];
+                    TplStats* tpl_stats_ptr = &pcs->pa_me_data->tpl_stats[index1];
                     int64_t   mc_dep_delta  = RDCOST(
                         pcs->pa_me_data->base_rdmult, tpl_stats_ptr->mc_dep_rate, tpl_stats_ptr->mc_dep_dist);
                     recrf_dist_sum += tpl_stats_ptr->recrf_dist;
@@ -327,76 +327,23 @@ static int rate_estimator(TranLow* qcoeff, int eob, TxSize tx_size) {
 
 static void result_model_store(PictureParentControlSet* pcs, TplStats* tpl_stats_ptr, uint32_t mb_origin_x,
                                uint32_t mb_origin_y, uint32_t size) {
-    tpl_stats_ptr->srcrf_dist = AOMMAX(1, tpl_stats_ptr->srcrf_dist);
-    tpl_stats_ptr->recrf_dist = AOMMAX(1, tpl_stats_ptr->recrf_dist);
-    tpl_stats_ptr->srcrf_rate = AOMMAX(1, tpl_stats_ptr->srcrf_rate);
-    tpl_stats_ptr->recrf_rate = AOMMAX(1, tpl_stats_ptr->recrf_rate);
-    if (pcs->tpl_ctrls.synth_blk_size == 32) {
-        const int stride  = (((pcs->aligned_width + 31) / 32));
-        TplStats* dst_ptr = pcs->pa_me_data->tpl_stats[(mb_origin_y >> 5) * stride + (mb_origin_x >> 5)];
-
-        //write to a 32x32 grid
-        *dst_ptr = *tpl_stats_ptr;
-    } else if (pcs->tpl_ctrls.synth_blk_size == 16) {
-        const int stride  = ((pcs->aligned_width + 15) / 16);
-        TplStats* dst_ptr = pcs->pa_me_data->tpl_stats[(mb_origin_y >> 4) * stride + (mb_origin_x >> 4)];
-
-        //write to a 16x16 grid
-        if (size == 32) {
-            //normalize based on the block size 16x16
-            tpl_stats_ptr->srcrf_dist = AOMMAX(1, tpl_stats_ptr->srcrf_dist / 4);
-            tpl_stats_ptr->recrf_dist = AOMMAX(1, tpl_stats_ptr->recrf_dist / 4);
-            tpl_stats_ptr->srcrf_rate = AOMMAX(1, tpl_stats_ptr->srcrf_rate / 4);
-            tpl_stats_ptr->recrf_rate = AOMMAX(1, tpl_stats_ptr->recrf_rate / 4);
-            dst_ptr[0]                = *tpl_stats_ptr;
-            dst_ptr[1]                = *tpl_stats_ptr;
-            dst_ptr[stride]           = *tpl_stats_ptr;
-            dst_ptr[stride + 1]       = *tpl_stats_ptr;
-        } else if (size == 16) {
-            *dst_ptr = *tpl_stats_ptr;
-        }
-    } else {
-        //for small resolution, the 16x16 data is duplicated at an 8x8 grid
-        const int stride  = ((pcs->aligned_width + 15) / 16) << 1;
-        TplStats* dst_ptr = pcs->pa_me_data->tpl_stats[(mb_origin_y >> 3) * stride + (mb_origin_x >> 3)];
-
-        //write to a 8x8 grid
-        if (size == 32) {
-            //normalize based on the block size 8x8
-            tpl_stats_ptr->srcrf_dist = AOMMAX(1, tpl_stats_ptr->srcrf_dist / 16);
-            tpl_stats_ptr->recrf_dist = AOMMAX(1, tpl_stats_ptr->recrf_dist / 16);
-            tpl_stats_ptr->srcrf_rate = AOMMAX(1, tpl_stats_ptr->srcrf_rate / 16);
-            tpl_stats_ptr->recrf_rate = AOMMAX(1, tpl_stats_ptr->recrf_rate / 16);
-            dst_ptr[0]                = *tpl_stats_ptr;
-            dst_ptr[1]                = *tpl_stats_ptr;
-            dst_ptr[2]                = *tpl_stats_ptr;
-            dst_ptr[3]                = *tpl_stats_ptr;
-
-            dst_ptr[stride]     = *tpl_stats_ptr;
-            dst_ptr[stride + 1] = *tpl_stats_ptr;
-            dst_ptr[stride + 2] = *tpl_stats_ptr;
-            dst_ptr[stride + 3] = *tpl_stats_ptr;
-
-            dst_ptr[(stride * 2)]     = *tpl_stats_ptr;
-            dst_ptr[(stride * 2) + 1] = *tpl_stats_ptr;
-            dst_ptr[(stride * 2) + 2] = *tpl_stats_ptr;
-            dst_ptr[(stride * 2) + 3] = *tpl_stats_ptr;
-
-            dst_ptr[(stride * 3)]     = *tpl_stats_ptr;
-            dst_ptr[(stride * 3) + 1] = *tpl_stats_ptr;
-            dst_ptr[(stride * 3) + 2] = *tpl_stats_ptr;
-            dst_ptr[(stride * 3) + 3] = *tpl_stats_ptr;
-
-        } else if (size == 16) {
-            //normalize based on the block size 8x8
-            tpl_stats_ptr->srcrf_dist = AOMMAX(1, tpl_stats_ptr->srcrf_dist / 4);
-            tpl_stats_ptr->recrf_dist = AOMMAX(1, tpl_stats_ptr->recrf_dist / 4);
-            tpl_stats_ptr->srcrf_rate = AOMMAX(1, tpl_stats_ptr->srcrf_rate / 4);
-            tpl_stats_ptr->recrf_rate = AOMMAX(1, tpl_stats_ptr->recrf_rate / 4);
-            dst_ptr[0]                = *tpl_stats_ptr;
-            dst_ptr[1]                = *tpl_stats_ptr;
-            dst_ptr[stride]           = *tpl_stats_ptr;
-            dst_ptr[stride + 1]       = *tpl_stats_ptr;
+    const uint8_t cell = pcs->tpl_ctrls.synth_blk_size;
+    // Divide the cost across the finer grid, keeping at least one unit per cell.
+    if (cell < 32 && size > 32) {
+        return;
+    }
+    const int shift           = cell == 8 ? 3 : cell == 16 ? 4 : 5;
+    const int stride          = tpl_grid_size(pcs->aligned_width, cell);
+    const int side            = cell == 32 ? 1 : size >> shift;
+    const int norm            = side == 4 ? 4 : side == 2 ? 2 : 0;
+    tpl_stats_ptr->srcrf_dist = AOMMAX(1, tpl_stats_ptr->srcrf_dist >> norm);
+    tpl_stats_ptr->recrf_dist = AOMMAX(1, tpl_stats_ptr->recrf_dist >> norm);
+    tpl_stats_ptr->srcrf_rate = AOMMAX(1, tpl_stats_ptr->srcrf_rate >> norm);
+    tpl_stats_ptr->recrf_rate = AOMMAX(1, tpl_stats_ptr->recrf_rate >> norm);
+    TplStats* dst             = &pcs->pa_me_data->tpl_stats[(mb_origin_y >> shift) * stride + (mb_origin_x >> shift)];
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            dst[y * stride + x] = *tpl_stats_ptr;
         }
     }
 }
@@ -725,6 +672,7 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
                                                                        bsize);
                     uint8_t intra_mode_end = pcs->tpl_ctrls.intra_mode_end;
 
+                    // Zero is optimal and ties keep the earlier mode.
                     for (uint8_t ois_intra_mode = DC_PRED; ois_intra_mode <= intra_mode_end; ++ois_intra_mode) {
                         int32_t p_angle = av1_is_directional_mode((PredictionMode)ois_intra_mode)
                             ? mode_to_angle_map[(PredictionMode)ois_intra_mode]
@@ -800,12 +748,15 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
                             best_mode       = ois_intra_mode;
                             best_intra_cost = intra_cost;
                             best_intra_mode = ois_intra_mode;
+                            if (!intra_cost) {
+                                break;
+                            }
                         }
                     }
                 }
             }
 
-            //Inter Src path
+            // Temporal propagation still needs the best inter mode when intra costs zero.
             me_mb_offset = tpl_blk_idx_tab[1][blk_index];
             if (!pcs->enable_me_16x16) {
                 me_mb_offset = (me_mb_offset - 1) / 4;
@@ -946,6 +897,9 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
                     best_rf_idx     = rf_idx;
                     best_inter_cost = inter_cost;
                     final_best_mv   = best_mv;
+                    if (!inter_cost) {
+                        break;
+                    }
                 }
             } // rf_idx
 
@@ -1029,10 +983,10 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
                 tpl_src_stats_buffer->srcrf_dist      = tpl_stats.srcrf_dist;
                 tpl_src_stats_buffer->srcrf_rate      = tpl_stats.srcrf_rate;
                 tpl_src_stats_buffer->mv              = final_best_mv;
-                tpl_src_stats_buffer->best_rf_idx     = best_rf_idx;
+                tpl_src_stats_buffer->best_rf_idx     = (int8_t)best_rf_idx;
                 tpl_src_stats_buffer->ref_frame_poc   = best_ref_poc;
                 tpl_src_stats_buffer->best_mode       = best_mode;
-                tpl_src_stats_buffer->best_intra_mode = best_intra_mode;
+                tpl_src_stats_buffer->best_intra_mode = (uint8_t)best_intra_mode;
             }
         } else {
             // get src based stats from previously computed data
@@ -1042,7 +996,7 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
             best_rf_idx          = tpl_src_stats_buffer->best_rf_idx;
             best_ref_poc         = tpl_src_stats_buffer->ref_frame_poc;
             best_mode            = tpl_src_stats_buffer->best_mode;
-            best_intra_mode      = tpl_src_stats_buffer->best_intra_mode;
+            best_intra_mode      = (PredictionMode)tpl_src_stats_buffer->best_intra_mode;
         }
 
         // Full-pel inter predicts straight from the reference; recon is written to dst_buffer
@@ -1613,8 +1567,8 @@ static AOM_INLINE void tpl_model_update_b(PictureParentControlSet* ref_pcs_ptr, 
             for (int idy = 0; idy < mi_height; idy += step) {
                 for (int idx = 0; idx < mi_width; idx += step) {
                     ref_tpl_stats_ptr =
-                        ref_pcs_ptr->pa_me_data->tpl_stats[((ref_mi_row + idy) >> shift) * (mi_cols_sr >> shift) +
-                                                           ((ref_mi_col + idx) >> shift)];
+                        &ref_pcs_ptr->pa_me_data->tpl_stats[((ref_mi_row + idy) >> shift) * (mi_cols_sr >> shift) +
+                                                            ((ref_mi_col + idx) >> shift)];
                     ref_tpl_stats_ptr->mc_dep_dist += ((cur_dep_dist + mc_dep_dist) * overlap_area) / pix_num;
                     ref_tpl_stats_ptr->mc_dep_rate += ((delta_rate + mc_dep_rate) * overlap_area) / pix_num;
                     assert(overlap_area >= 0);
@@ -1645,8 +1599,8 @@ static AOM_INLINE void tpl_model_update(PictureParentControlSet* pcs_array[MAX_T
 
     for (int idy = 0; idy < mi_height; idy += step) {
         for (int idx = 0; idx < mi_width; idx += step) {
-            TplStats* tpl_stats_ptr = pcs->pa_me_data->tpl_stats[(((mi_row + idy) >> shift) * (mi_cols_sr >> shift)) +
-                                                                 ((mi_col + idx) >> shift)];
+            TplStats* tpl_stats_ptr = &pcs->pa_me_data->tpl_stats[(((mi_row + idy) >> shift) * (mi_cols_sr >> shift)) +
+                                                                  ((mi_col + idx) >> shift)];
 
             while (i < frames_in_sw && pic_num[i] != tpl_stats_ptr->ref_frame_poc) {
                 i++;
@@ -1704,7 +1658,7 @@ void svt_aom_generate_r0beta(PictureParentControlSet* pcs) {
         for (int row = 0; row < cm->mi_rows; row += step) {
             for (int col = 0; col < mi_cols_sr; col += col_step_sr) {
                 TplStats* tpl_stats_ptr =
-                    pcs->pa_me_data->tpl_stats[(row >> shift) * (mi_cols_sr >> shift) + (col >> shift)];
+                    &pcs->pa_me_data->tpl_stats[(row >> shift) * (mi_cols_sr >> shift) + (col >> shift)];
                 int64_t mc_dep_delta = RDCOST(
                     pcs->pa_me_data->base_rdmult, tpl_stats_ptr->mc_dep_rate, tpl_stats_ptr->mc_dep_dist);
                 recrf_dist_base_sum += tpl_stats_ptr->recrf_dist;
@@ -1771,7 +1725,7 @@ void svt_aom_generate_r0beta(PictureParentControlSet* pcs) {
                     }
 
                     int       index         = (row >> shift) * (mi_cols_sr >> shift) + (col >> shift);
-                    TplStats* tpl_stats_ptr = pcs->pa_me_data->tpl_stats[index];
+                    TplStats* tpl_stats_ptr = &pcs->pa_me_data->tpl_stats[index];
                     int64_t   mc_dep_delta  = RDCOST(
                         pcs->pa_me_data->base_rdmult, tpl_stats_ptr->mc_dep_rate, tpl_stats_ptr->mc_dep_dist);
                     recrf_dist_sum += tpl_stats_ptr->recrf_dist;
@@ -1904,17 +1858,10 @@ typedef struct TplRefList {
 #if CONFIG_ENABLE_TPL
 static EbErrorType tpl_mc_flow(EncodeContext* enc_ctx, SequenceControlSet* scs, PictureParentControlSet* pcs,
                                SourceBasedOperationsContext* context_ptr) {
-    int32_t  frames_in_sw         = MIN(MAX_TPL_LA_SW, pcs->tpl_group_size);
-    uint32_t picture_width_in_mb  = (pcs->enhanced_pic->width + 16 - 1) / 16;
-    uint32_t picture_height_in_mb = (pcs->enhanced_pic->height + 16 - 1) / 16;
-
-    if (pcs->tpl_ctrls.synth_blk_size == 8) {
-        picture_width_in_mb  = picture_width_in_mb << 1;
-        picture_height_in_mb = picture_height_in_mb << 1;
-    } else if (pcs->tpl_ctrls.synth_blk_size == 32) {
-        picture_width_in_mb  = (pcs->enhanced_pic->width + 31) / 32;
-        picture_height_in_mb = (pcs->enhanced_pic->height + 31) / 32;
-    }
+    int32_t        frames_in_sw = MIN(MAX_TPL_LA_SW, pcs->tpl_group_size);
+    const uint8_t  cell         = pcs->tpl_ctrls.synth_blk_size;
+    const uint32_t cells        = tpl_grid_size(pcs->enhanced_pic->width, cell) *
+        tpl_grid_size(pcs->enhanced_pic->height, cell);
     // wait for PA ME to be done.
     for (uint32_t i = 1; i < pcs->tpl_group_size; i++) {
         svt_wait_cond_var(&pcs->tpl_group[i]->me_ready, 0);
@@ -1964,13 +1911,9 @@ static EbErrorType tpl_mc_flow(EncodeContext* enc_ctx, SequenceControlSet* scs, 
                     break;
                 }
             }
-            for (uint32_t blky = 0; blky < (picture_height_in_mb); blky++) {
-                memset(pcs->tpl_group[frame_idx]->pa_me_data->tpl_stats[blky * (picture_width_in_mb)],
-                       0,
-                       (picture_width_in_mb) * sizeof(TplStats));
-            }
-            // tpl_stats now belongs to this picture, not the pooled object's previous tenant
-            pcs->tpl_group[frame_idx]->pa_me_data->tpl_stats_valid = true;
+            MotionEstimationData* me = pcs->tpl_group[frame_idx]->pa_me_data;
+            memset(me->tpl_stats, 0, cells * sizeof(*me->tpl_stats));
+            me->tpl_stats_valid = true;
 
             tpl_on = pcs->tpl_valid_pic[frame_idx];
             if (tpl_on) {
@@ -2032,7 +1975,7 @@ static EbErrorType tpl_mc_flow(EncodeContext* enc_ctx, SequenceControlSet* scs, 
             for (int row = 0; row < cm->mi_rows; row += step) {
                 for (int col = 0; col < mi_cols_sr; col += step) {
                     TplStats* tpl_stats_ptr =
-                        pcs_ptr_tmp->pa_me_data->tpl_stats[(row >> shift) * (mi_cols_sr >> shift) + (col >> shift)];
+                        &pcs_ptr_tmp->pa_me_data->tpl_stats[(row >> shift) * (mi_cols_sr >> shift) + (col >> shift)];
                     int64_t mc_dep_delta = RDCOST(
                         pcs->pa_me_data->base_rdmult, tpl_stats_ptr->mc_dep_rate, tpl_stats_ptr->mc_dep_dist);
                     intra_cost_base += (tpl_stats_ptr->recrf_dist << RDDIV_BITS);

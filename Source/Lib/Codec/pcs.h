@@ -388,6 +388,12 @@ typedef struct TileGroupInfo {
     uint16_t tile_group_tile_end_y;
 } TileGroupInfo;
 
+// The 8x8 synthesis grid covers whole 16x16 analysis blocks at picture edges.
+static INLINE uint32_t tpl_grid_size(uint32_t pixels, uint8_t cell) {
+    const uint32_t blocks = (pixels + 15) >> 4;
+    return cell == 8 ? blocks * 2 : cell == 32 ? (pixels + 31) >> 5 : blocks;
+}
+
 typedef struct MotionEstimationData {
     EbDctor   dctor;
     uint8_t   pus_per_sb;
@@ -396,9 +402,8 @@ typedef struct MotionEstimationData {
     uint8_t   max_refs; // MV stride per PU in the current picture
     uint8_t   max_l0; // offset of L1 within that stride
 
-    TplStats** tpl_stats;
-    // False until tpl_mc_flow() fills tpl_stats for this picture; a pooled object still holds the
-    // previous tenant's stale values, lazy rewrite
+    TplStats* tpl_stats;
+    // A reused picture may still contain statistics from the previous frame.
     bool tpl_stats_valid;
 
     TplSrcStats* tpl_src_stats_buffer; // tpl src based stats
