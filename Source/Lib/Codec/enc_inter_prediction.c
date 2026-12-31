@@ -13,6 +13,7 @@
 #include <stdlib.h>
 
 #include "enc_inter_prediction.h"
+#include "temporal_filtering.h"
 #include "enc_intra_prediction.h"
 #include "pic_operators.h"
 #include "aom_dsp_rtcd.h"
@@ -1959,63 +1960,6 @@ static AOM_FORCE_INLINE void compute_subpel_params(SequenceControlSet* scs, int1
     unscaled_subpel_params(pre_y, pre_x, mv, blk_width, blk_height, av1xd, ss_y, ss_x, subpel_params, pos_y, pos_x);
 }
 
-void tf_inter_predictor(SequenceControlSet* scs, uint8_t* src_ptr, uint8_t* dst_ptr, int16_t pre_y, int16_t pre_x,
-                        Mv mv, const struct ScaleFactors* const sf, ConvolveParams* conv_params,
-                        InterpFilters interp_filters, uint16_t frame_width, uint16_t frame_height, uint8_t blk_width,
-                        uint8_t blk_height, MacroBlockD* av1xd, int32_t src_stride, int32_t dst_stride,
-                        uint8_t bit_depth, uint8_t subsamling_shift) {
-    SubpelParams subpel_params;
-    int32_t      pos_y, pos_x;
-    uint8_t      is_highbd = (uint8_t)(SVT_EFFECTIVE_BIT_DEPTH(bit_depth) > EB_EIGHT_BIT);
-
-    compute_subpel_params(scs,
-                          pre_y,
-                          pre_x,
-                          mv,
-                          sf,
-                          frame_width,
-                          frame_height,
-                          blk_width,
-                          blk_height,
-                          av1xd,
-                          0, //ss_y,
-                          0, //ss_x,
-                          &subpel_params,
-                          &pos_y,
-                          &pos_x);
-
-    uint8_t* src_mod;
-    src_mod = src_ptr + ((pos_x + (pos_y * src_stride)) * (1 << is_highbd));
-
-    if (is_highbd) {
-        uint16_t* src16 = (uint16_t*)src_mod;
-        svt_highbd_inter_predictor(src16,
-                                   src_stride << subsamling_shift,
-                                   (uint16_t*)dst_ptr,
-                                   dst_stride << subsamling_shift,
-                                   &subpel_params,
-                                   sf,
-                                   blk_width,
-                                   blk_height >> subsamling_shift,
-                                   conv_params,
-                                   interp_filters,
-                                   0, //use_intrabc,
-                                   bit_depth);
-    } else {
-        svt_inter_predictor(src_mod,
-                            src_stride << subsamling_shift,
-                            dst_ptr,
-                            dst_stride << subsamling_shift,
-                            &subpel_params,
-                            sf,
-                            blk_width,
-                            blk_height >> subsamling_shift,
-                            conv_params,
-                            interp_filters,
-                            0); // use_intrabc);
-    }
-}
-
 static void enc_make_inter_predictor_pd0(uint8_t* src, uint8_t* dst, SubpelParams* subpel_params,
                                          ConvolveParams* conv_params, uint8_t blk_width, uint8_t blk_height,
                                          int32_t src_stride, int32_t dst_stride) {
@@ -2152,48 +2096,115 @@ void svt_aom_enc_make_inter_predictor(SequenceControlSet* scs, uint8_t* src_ptr,
     }
 }
 
-EbErrorType svt_aom_simple_luma_unipred(SequenceControlSet* scs, const ScaleFactors* sf, uint32_t interp_filters,
-                                        BlkStruct* blk_ptr, Mv mv, uint16_t pu_origin_x, uint16_t pu_origin_y,
-                                        uint8_t bwidth, uint8_t bheight, EbPictureBufferDesc* ref_pic_list0,
-                                        EbPictureBufferDesc* prediction_ptr, uint16_t dst_origin_x,
-                                        uint16_t dst_origin_y, uint8_t bit_depth, uint8_t subsampling_shift) {
-    uint8_t     is16bit      = bit_depth > EB_EIGHT_BIT;
-    EbErrorType return_error = EB_ErrorNone;
-    DECLARE_ALIGNED(32, uint16_t, tmp_dstY[128 * 128]); //move this to context if stack does not hold.
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+// Reuse horizontal filtering for probes in the same column.
+static bool tf_predict_from_rows(const TF_SUBPEL_SEARCH_PARAMS* search, const MacroBlockD* xd, Mv mvq,
+                                 const EbPictureBufferDesc* ref_pic, uint16_t* dst, int dst_stride) {
+    TfFilterCache* cache = search->horiz_cache;
+    const int      bsize = search->bsize;
+    const int32_t  fx = mvq.x & SUBPEL_MASK, fy = mvq.y & SUBPEL_MASK;
+    if (!fx) {
+        return false;
+    }
+    InterpFilterParams fpx, fpy;
+    av1_get_convolve_filter_params(search->interp_filters, &fpx, &fpy, bsize, bsize);
+    // The bilinear predictor already combines both passes.
+    if (fpx.taps != SUBPEL_TAPS || fpy.taps != SUBPEL_TAPS || fpx.interp_filter >= BILINEAR ||
+        fpy.interp_filter >= BILINEAR) {
+        return false;
+    }
+    const int32_t row = mvq.y >> SUBPEL_BITS; // integer row offset of this position
 
-    uint8_t is_compound = 0;
+    int c = -1;
+    for (int i = 0; i < TF_CACHE_SLOTS; i++) {
+        if (cache->columns[i].last_used && cache->columns[i].x == mvq.x && row - 3 >= cache->columns[i].first_row &&
+            row + bsize + 4 <= cache->columns[i].first_row + cache->columns[i].row_count) {
+            c = i;
+        }
+    }
+    if (c < 0) {
+        // Clamp the entire vertical search to the same border as each probe.
+        const Mv      lo   = clamp_mv_to_umv_border_sb(xd, (Mv){{0, search->mv_y - search->reach}}, bsize, bsize, 0, 0);
+        const Mv      hi   = clamp_mv_to_umv_border_sb(xd, (Mv){{0, search->mv_y + search->reach}}, bsize, bsize, 0, 0);
+        const int32_t row0 = (lo.y >> SUBPEL_BITS) - 3;
+        const int32_t rows = (hi.y >> SUBPEL_BITS) + bsize + 4 - row0;
+        if (rows > TF_CACHE_MAX_ROWS || row - 3 < row0 || row + bsize + 4 > row0 + rows) {
+            return false;
+        }
+        c = 0;
+        for (int i = 1; i < TF_CACHE_SLOTS; i++) {
+            if (cache->columns[i].last_used < cache->columns[c].last_used) {
+                c = i;
+            }
+        }
+        const uint16_t* src = (const uint16_t*)ref_pic->y_buffer + (search->pu_origin_x + (mvq.x >> SUBPEL_BITS)) +
+            (search->pu_origin_y + row0) * ref_pic->y_stride;
+        svt_aom_highbd_10_sr_horiz_rows_neon(
+            src, ref_pic->y_stride, cache->filtered_rows[c], 64, bsize, rows, &fpx, fx);
+        cache->columns[c].x         = mvq.x;
+        cache->columns[c].first_row = row0;
+        cache->columns[c].row_count = rows;
+    }
+    cache->columns[c].last_used = ++cache->access_count;
+    const uint16_t* im          = cache->filtered_rows[c] + (row - cache->columns[c].first_row) * 64;
+    if (fy) {
+        svt_aom_highbd_10_sr_vert_from_horiz_neon(im, 64, dst, dst_stride, bsize, bsize, &fpy, fy);
+    } else {
+        svt_aom_highbd_10_sr_round_from_horiz_neon(im, 64, dst, dst_stride, bsize, bsize);
+    }
+    return true;
+}
+#endif
 
-    uint8_t*       src_ptr;
-    uint8_t*       dst_ptr;
-    ConvolveParams conv_params;
-    // List0-Y
-    assert(ref_pic_list0 != NULL);
-
-    src_ptr = ref_pic_list0->y_buffer;
-    dst_ptr = prediction_ptr->y_buffer + ((dst_origin_x + (dst_origin_y)*prediction_ptr->y_stride) << is16bit);
-
-    int32_t dst_stride = prediction_ptr->y_stride;
-    conv_params        = get_conv_params_no_round(0, tmp_dstY, 128, is_compound, bit_depth);
-
-    tf_inter_predictor(scs,
-                       src_ptr,
-                       dst_ptr,
-                       (int16_t)pu_origin_y,
-                       (int16_t)pu_origin_x,
-                       mv,
-                       sf,
-                       &conv_params,
-                       interp_filters,
-                       ref_pic_list0->width,
-                       ref_pic_list0->height,
-                       bwidth,
-                       bheight,
-                       blk_ptr->av1xd,
-                       ref_pic_list0->y_stride,
-                       dst_stride,
-                       bit_depth,
-                       subsampling_shift);
-    return return_error;
+void svt_aom_tf_predict_luma(const TF_SUBPEL_SEARCH_PARAMS* search, MacroBlockD* xd, Mv mv, const ScaleFactors* sf,
+                             const EbPictureBufferDesc* ref, EbPictureBufferDesc* pred) {
+    assert(!sf->is_scaled);
+    const int    size  = search->bsize;
+    const int    shift = !search->xd && !search->yd ? search->subsampling_shift : 0;
+    const int    bd    = search->encoder_bit_depth;
+    SubpelParams subpel;
+    int32_t      x, y;
+    const Mv     mv_q4 = unscaled_subpel_params(
+        search->pu_origin_y, search->pu_origin_x, mv, size, size, xd, 0, 0, &subpel, &y, &x);
+    const int      src_offset = x + y * ref->y_stride;
+    const int      dst_offset = search->local_origin_x + search->local_origin_y * pred->y_stride;
+    ConvolveParams conv       = get_conv_params(0, bd);
+    if (SVT_EFFECTIVE_BIT_DEPTH(bd) > EB_EIGHT_BIT) {
+        uint16_t* dst = (uint16_t*)pred->y_buffer + dst_offset;
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+        // Side columns are reusable only when testing diagonal positions.
+        if (search->horiz_cache && (search->subpel_pel_mode < 2 || !search->xd) &&
+            tf_predict_from_rows(search, xd, mv_q4, ref, dst, pred->y_stride)) {
+            return;
+        }
+#else
+        (void)mv_q4;
+#endif
+        svt_highbd_inter_predictor((const uint16_t*)ref->y_buffer + src_offset,
+                                   ref->y_stride << shift,
+                                   dst,
+                                   pred->y_stride << shift,
+                                   &subpel,
+                                   sf,
+                                   size,
+                                   size >> shift,
+                                   &conv,
+                                   search->interp_filters,
+                                   0,
+                                   bd);
+    } else {
+        svt_inter_predictor(ref->y_buffer + src_offset,
+                            ref->y_stride << shift,
+                            pred->y_buffer + dst_offset,
+                            pred->y_stride << shift,
+                            &subpel,
+                            sf,
+                            size,
+                            size >> shift,
+                            &conv,
+                            search->interp_filters,
+                            0);
+    }
 }
 
 void svt_aom_inter_pu_prediction_av1_pd0(ModeDecisionContext* ctx, PictureControlSet* pcs,

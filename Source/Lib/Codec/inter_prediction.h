@@ -193,6 +193,12 @@ void svt_aom_highbd_10_fullpel_avg_neon(const uint16_t* src0, int stride0, const
                                         uint16_t* dst, int dst_stride, int w, int h);
 void svt_aom_highbd_10_comp_avg_cached_neon(const uint16_t* cmp0, const uint16_t* cmp1, int stride0, int stride1,
                                             uint16_t* dst, int dst_stride, int w, int h);
+void svt_aom_highbd_10_sr_horiz_rows_neon(const uint16_t* src, int src_stride, uint16_t* im, int im_stride, int w,
+                                          int rows, const InterpFilterParams* filter_params_x, int subpel_x_qn);
+void svt_aom_highbd_10_sr_vert_from_horiz_neon(const uint16_t* im, int im_stride, uint16_t* dst, int dst_stride, int w,
+                                               int h, const InterpFilterParams* filter_params_y, int subpel_y_qn);
+void svt_aom_highbd_10_sr_round_from_horiz_neon(const uint16_t* im, int im_stride, uint16_t* dst, int dst_stride, int w,
+                                                int h);
 #endif
 
 void highbd_convolve_2d_for_intrabc(const uint16_t* src, int src_stride, uint16_t* dst, int dst_stride, int w, int h,
