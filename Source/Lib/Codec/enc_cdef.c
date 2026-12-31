@@ -816,50 +816,26 @@ uint64_t svt_search_one_dual_c(int* lev0, int* lev1, int nb_strengths, uint64_t*
     return best_tot_mse;
 }
 
-/*
- * Search for the set of luma+chroma strengths that minimizes mse.
- *
- * Params:
- *
- * best_lev0 : Array of indices of selected luma strengths.
- * best_lev1 : Array of indices of selected chroma strengths.
- * nb_strengths : Number of selected (Luma_strength, Chroma_strength) pairs.
- * mse : Array of luma and chroma filtering mse values.
- * sb_count : Number of filter blocks in the frame.
- * start_gi : starting strength index for the search of the additional strengths.
- * end_gi : End index for the for the search of the additional strengths.
-*/
-static uint64_t joint_strength_search_dual(int32_t* best_lev0, int32_t* best_lev1, int32_t nb_strengths,
-                                           uint64_t** mse[2], int32_t sb_count, int32_t start_gi, int32_t end_gi) {
-    uint64_t best_tot_mse;
-    int32_t  i;
-    best_tot_mse = (uint64_t)1 << 63;
-    /* Greedy search: add one strength options at a time.
-
-    Determine nb_strengths (Luma_strength, Chroma_strength) pairs.
-    The list of nb_strengths pairs is determined by adding one such pair at
-    a time through the call to the function search_one_dual. When the
-    function search_one_dual is called, the search accounts for the
-    strength pairs that have already been added in the previous iteration of
-    the loop below. The loop below returns in the end best_tot_mse
-    representing the best filtering mse for the whole frame based on the
-    selected list of best (Luma_strength, Chroma_strength) pairs.
-    */
-    for (i = 0; i < nb_strengths; i++) {
-        best_tot_mse = svt_search_one_dual(best_lev0, best_lev1, i, mse, sb_count, start_gi, end_gi);
-    }
-    /* Performing further refinements on the search based on the results
-    from the step above. Trying to refine the greedy search by reconsidering each
-    already-selected option. */
-    for (i = 0; i < 4 * nb_strengths; i++) {
-        int32_t j;
-        for (j = 0; j < nb_strengths - 1; j++) {
-            best_lev0[j] = best_lev0[j + 1];
-            best_lev1[j] = best_lev1[j + 1];
+// Replace each pair in turn. An unchanged pass restores the same pair order and error.
+static uint64_t refine_strengths(int32_t* y, int32_t* uv, int count, uint64_t** mse[2], int sb_count, int start,
+                                 int end) {
+    uint64_t error = 0;
+    for (int pass = 0; pass < 4; pass++) {
+        bool changed = false;
+        for (int i = 0; i < count; i++) {
+            const int prev_y = y[0], prev_uv = uv[0];
+            for (int j = 1; j < count; j++) {
+                y[j - 1]  = y[j];
+                uv[j - 1] = uv[j];
+            }
+            error = svt_search_one_dual(y, uv, count - 1, mse, sb_count, start, end);
+            changed |= y[count - 1] != prev_y || uv[count - 1] != prev_uv;
         }
-        best_tot_mse = svt_search_one_dual(best_lev0, best_lev1, nb_strengths - 1, mse, sb_count, start_gi, end_gi);
+        if (!changed) {
+            break;
+        }
     }
-    return best_tot_mse;
+    return error;
 }
 
 // This kernel is ported/adapted from libaom (AV1 reference implementation).
@@ -1094,12 +1070,21 @@ void finish_cdef_search(PictureControlSet* pcs) {
     const int     min_index_bits   = alt_cdef && alt_cdef < ALT_CDEF_SOURCE_ONLY ? (ppcs->is_ref ? 3 : 1) : 0;
     uint64_t      best_cost        = UINT64_MAX;
     uint64_t      selected_rd_cost = zero_cost;
+    // Refine a copy so the next search can extend the same greedy prefix.
+    int32_t greedy_y[CDEF_MAX_STRENGTHS] = {0}, greedy_uv[CDEF_MAX_STRENGTHS] = {0};
+    int     count = 0;
     for (i = 0; i <= 3; i++) {
-        int32_t best_lev0[CDEF_MAX_STRENGTHS] = {0};
-        int32_t best_lev1[CDEF_MAX_STRENGTHS] = {0};
-        nb_strengths                          = 1 << i;
-        uint64_t tot_mse                      = joint_strength_search_dual(
-            best_lev0, best_lev1, nb_strengths, mse, sb_count, start_gi, end_gi);
+        nb_strengths     = 1 << i;
+        uint64_t tot_mse = 0;
+        for (; count < nb_strengths; count++) {
+            tot_mse = svt_search_one_dual(greedy_y, greedy_uv, count, mse, sb_count, start_gi, end_gi);
+        }
+        int32_t best_lev0[CDEF_MAX_STRENGTHS] = {0}, best_lev1[CDEF_MAX_STRENGTHS] = {0};
+        memcpy(best_lev0, greedy_y, count * sizeof(*greedy_y));
+        memcpy(best_lev1, greedy_uv, count * sizeof(*greedy_uv));
+        if (count > 1) {
+            tot_mse = refine_strengths(best_lev0, best_lev1, count, mse, sb_count, start_gi, end_gi);
+        }
 
         const int      table_bits = nb_strengths * CDEF_STRENGTH_BITS * 2;
         const int      total_bits = sb_count * AOMMAX(i, min_index_bits) + table_bits;

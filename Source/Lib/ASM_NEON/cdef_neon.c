@@ -11,6 +11,7 @@
 
 #include <arm_neon.h>
 #include <math.h>
+#include <string.h>
 #include "aom_dsp_rtcd.h"
 #include "cdef.h"
 #include "definitions.h"
@@ -211,156 +212,80 @@ static inline uint64_t find_best_mse(const uint64_t* mse0, const uint64_t* mse1,
     return best_mse;
 }
 
-static inline uint64x2_t add_select_best(uint64x2_t a, uint64x2_t b, uint64x2_t best) {
-    uint64x2_t sum  = vaddq_u64(a, b);
-    uint64x2_t comp = vcltq_u64(sum, best);
-    best            = vbslq_u64(comp, sum, best);
-
-    return best;
-}
-
 uint64_t svt_search_one_dual_neon(int* lev0, int* lev1, int nb_strengths, uint64_t** mse[2], int sb_count, int start_gi,
                                   int end_gi) {
-    if (start_gi >= end_gi) {
-        lev0[nb_strengths] = 0;
-        lev1[nb_strengths] = 0;
-        return (uint64_t)1 << 63;
+    if (start_gi != 0 || end_gi <= 0 || !sb_count) {
+        return svt_search_one_dual_c(lev0, lev1, nb_strengths, mse, sb_count, start_gi, end_gi);
     }
 
-    if (sb_count == 0) {
-        lev0[nb_strengths] = 0;
-        lev1[nb_strengths] = 0;
-        return 0;
-    }
-
-    size_t   stride = ((end_gi + 3) & ~3);
-    uint64_t tot_mse[end_gi * stride];
-    size_t   start_idx = start_gi;
-    size_t   end_idx   = end_gi;
-
-    const uint64_t* mse_0_ptr = mse[0][0];
-    const uint64_t* mse_1_ptr = mse[1][0];
-
-    uint64x2_t best_mse0 = vdupq_n_u64(find_best_mse(mse_0_ptr, mse_1_ptr, lev0, lev1, nb_strengths));
-
-    size_t j = start_idx;
-    do {
-        uint64_t*  tot_mse_ptr = tot_mse + j * stride;
-        uint64x2_t mse0        = vld1q_dup_u64(&mse_0_ptr[j]);
-
-        size_t k = start_idx;
-        do {
-            uint64x2_t mse1_0 = vld1q_u64(&mse_1_ptr[k + 0]);
-            uint64x2_t mse1_1 = vld1q_u64(&mse_1_ptr[k + 2]);
-
-            uint64x2_t best_0 = add_select_best(mse0, mse1_0, best_mse0);
-            uint64x2_t best_1 = add_select_best(mse0, mse1_1, best_mse0);
-
-            vst1q_u64(tot_mse_ptr + k + 0, best_0);
-            vst1q_u64(tot_mse_ptr + k + 2, best_1);
-            k += 4;
-        } while (k < end_idx);
-    } while (++j < end_idx);
-
-    /* Loop over the filter blocks in the frame */
-    for (size_t i = 1; i + 2 <= (size_t)sb_count; i += 2) {
-        const uint64_t* mse_0_0_ptr = mse[0][i + 0];
-        const uint64_t* mse_0_1_ptr = mse[0][i + 1];
-        const uint64_t* mse_1_0_ptr = mse[1][i + 0];
-        const uint64_t* mse_1_1_ptr = mse[1][i + 1];
-
-        best_mse0            = vdupq_n_u64(find_best_mse(mse_0_0_ptr, mse_1_0_ptr, lev0, lev1, nb_strengths));
-        uint64x2_t best_mse1 = vdupq_n_u64(find_best_mse(mse_0_1_ptr, mse_1_1_ptr, lev0, lev1, nb_strengths));
-
-        /* Loop over the set of available (Luma_strength, Chroma_strength)
-           pairs, identify any that provide an mse better than best_mse from the
-           step above for the current filter block, and update any corresponding
-           total mse (tot_mse[j * stride + k]). */
-        /* Find best mse when adding each possible new option. */
-        j = start_idx;
-        do {
-            uint64_t*  tot_mse_ptr = tot_mse + j * stride;
-            uint64x2_t mse0_0      = vld1q_dup_u64(mse_0_0_ptr + j);
-            uint64x2_t mse0_1      = vld1q_dup_u64(mse_0_1_ptr + j);
-
-            size_t k = start_idx;
-            do {
-                uint64x2_t mse1_0_0 = vld1q_u64(mse_1_0_ptr + k + 0);
-                uint64x2_t mse1_0_1 = vld1q_u64(mse_1_0_ptr + k + 2);
-
-                uint64x2_t mse1_1_0 = vld1q_u64(mse_1_1_ptr + k + 0);
-                uint64x2_t mse1_1_1 = vld1q_u64(mse_1_1_ptr + k + 2);
-
-                uint64x2_t tot_mse_0 = vld1q_u64(tot_mse_ptr + k + 0);
-                uint64x2_t tot_mse_1 = vld1q_u64(tot_mse_ptr + k + 2);
-
-                uint64x2_t best0_0 = add_select_best(mse0_0, mse1_0_0, best_mse0);
-                uint64x2_t best0_1 = add_select_best(mse0_0, mse1_0_1, best_mse0);
-                uint64x2_t best1_0 = add_select_best(mse0_1, mse1_1_0, best_mse1);
-                uint64x2_t best1_1 = add_select_best(mse0_1, mse1_1_1, best_mse1);
-
-                best0_0 = vaddq_u64(best0_0, best1_0);
-                best0_1 = vaddq_u64(best0_1, best1_1);
-
-                vst1q_u64(tot_mse_ptr + k + 0, vaddq_u64(tot_mse_0, best0_0));
-                vst1q_u64(tot_mse_ptr + k + 2, vaddq_u64(tot_mse_1, best0_1));
-
-                k += 4;
-            } while (k < end_idx);
-        } while (++j < end_idx);
-    }
-
-    if (sb_count % 2 == 0) {
-        mse_0_ptr = mse[0][sb_count - 1];
-        mse_1_ptr = mse[1][sb_count - 1];
-
-        best_mse0 = vdupq_n_u64(find_best_mse(mse_0_ptr, mse_1_ptr, lev0, lev1, nb_strengths));
-
-        j = start_idx;
-        do {
-            uint64_t*  tot_mse_ptr = tot_mse + j * stride;
-            uint64x2_t mse0        = vld1q_dup_u64(&mse_0_ptr[j]);
-
-            size_t k = start_idx;
-            do {
-                uint64x2_t mse1_0 = vld1q_u64(mse_1_ptr + k + 0);
-                uint64x2_t mse1_1 = vld1q_u64(mse_1_ptr + k + 2);
-
-                uint64x2_t tot_mse_0 = vld1q_u64(tot_mse_ptr + k + 0);
-                uint64x2_t tot_mse_1 = vld1q_u64(tot_mse_ptr + k + 2);
-
-                uint64x2_t best_0 = add_select_best(mse0, mse1_0, best_mse0);
-                uint64x2_t best_1 = add_select_best(mse0, mse1_1, best_mse0);
-
-                vst1q_u64(tot_mse_ptr + k + 0, vaddq_u64(tot_mse_0, best_0));
-                vst1q_u64(tot_mse_ptr + k + 2, vaddq_u64(tot_mse_1, best_1));
-                k += 4;
-            } while (k < end_idx);
-        } while (++j < end_idx);
-    }
-
-    /* Loop over the additionally searched (Luma_strength, Chroma_strength) pairs
-       from the step above, and identify any such pair that provided the best mse for
-       the whole frame. The identified pair would be added to the set of already selected pairs. */
-    uint64_t best_tot_mse = (uint64_t)1 << 63;
-    int32_t  best_id0     = 0;
-    int32_t  best_id1     = 0;
-
-    j = start_gi;
-    do {
-        // Loop over the additionally searched luma strengths
-        size_t k = start_gi;
-        do {
-            // Loop over the additionally searched chroma strengths
-            if (tot_mse[j * stride + k] < best_tot_mse) {
-                best_tot_mse = tot_mse[j * stride + k];
-                best_id0     = (int32_t)j; // index for the best luma strength
-                best_id1     = (int32_t)k; // index for the best chroma strength
+    // Before the first pair is chosen the two planes are independent.
+    if (!nb_strengths) {
+        uint64_t total = 0;
+        for (int p = 0; p < 2; ++p) {
+            uint64_t sum[TOTAL_STRENGTHS] = {0};
+            for (int i = 0; i < sb_count; ++i) {
+                for (int j = 0; j < end_gi; ++j) {
+                    sum[j] += mse[p][i][j];
+                }
             }
-        } while (++k < end_idx);
-    } while (++j < end_idx);
+            int best = 0;
+            for (int j = 1; j < end_gi; ++j) {
+                if (sum[j] < sum[best]) {
+                    best = j;
+                }
+            }
+            (p ? lev1 : lev0)[0] = best;
+            total += sum[best];
+        }
+        return total;
+    }
 
-    lev0[nb_strengths] = best_id0; // Add the identified luma strength to the list of selected luma strengths
-    lev1[nb_strengths] = best_id1; // Add the identified chroma strength to the list of selected chroma strengths
-    return best_tot_mse;
+    // Sum max(0, best - luma - chroma) for each pair. Subtract the total gain once
+    // and visit pairs in search order to preserve ties.
+    uint64_t gain[end_gi][end_gi];
+    memset(gain, 0, sizeof(gain));
+    uint64_t baseline = 0;
+    for (int i = 0; i < sb_count; i += 2) {
+        // Give an unpaired last block a second contribution of zero.
+        const int       next  = i + 1 < sb_count ? i + 1 : i;
+        const uint64_t* y0    = mse[0][i];
+        const uint64_t* y1    = mse[0][next];
+        const uint64_t* uv0   = mse[1][i];
+        const uint64_t* uv1   = mse[1][next];
+        const uint64_t  best0 = find_best_mse(y0, uv0, lev0, lev1, nb_strengths);
+        const uint64_t  best1 = next == i ? 0 : find_best_mse(y1, uv1, lev0, lev1, nb_strengths);
+        baseline += best0 + best1;
+        for (int j = 0; j < end_gi; ++j) {
+            const uint64_t left0 = best0 > y0[j] ? best0 - y0[j] : 0;
+            const uint64_t left1 = best1 > y1[j] ? best1 - y1[j] : 0;
+            if (!left0 && !left1) {
+                continue;
+            }
+            const uint64x2_t limit0 = vdupq_n_u64(left0);
+            const uint64x2_t limit1 = vdupq_n_u64(left1);
+            int              k      = 0;
+            for (; k + 1 < end_gi; k += 2) {
+                const uint64x2_t a = vqsubq_u64(limit0, vld1q_u64(uv0 + k));
+                const uint64x2_t b = vqsubq_u64(limit1, vld1q_u64(uv1 + k));
+                vst1q_u64(gain[j] + k, vaddq_u64(vld1q_u64(gain[j] + k), vaddq_u64(a, b)));
+            }
+            if (k < end_gi) {
+                gain[j][k] += left0 > uv0[k] ? left0 - uv0[k] : 0;
+                gain[j][k] += left1 > uv1[k] ? left1 - uv1[k] : 0;
+            }
+        }
+    }
+    uint64_t least     = (uint64_t)1 << 63;
+    lev0[nb_strengths] = lev1[nb_strengths] = 0;
+    for (int j = 0; j < end_gi; ++j) {
+        for (int k = 0; k < end_gi; ++k) {
+            const uint64_t cost = baseline - gain[j][k];
+            if (cost < least) {
+                least              = cost;
+                lev0[nb_strengths] = j;
+                lev1[nb_strengths] = k;
+            }
+        }
+    }
+    return least;
 }
