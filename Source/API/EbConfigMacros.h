@@ -252,7 +252,7 @@
 #ifndef CONFIG_COMPACT_KERNELS
 #define CONFIG_COMPACT_KERNELS              1
 #endif
-// Luma intra edges shared between the MDS0 intra candidates of a block: ~9 KB for ~0.1% instructions.
+// Share prepared luma edges between MDS0 intra candidates of the same block.
 #ifndef CONFIG_ENABLE_INTRA_EDGE_CACHE
 #define CONFIG_ENABLE_INTRA_EDGE_CACHE      0
 #endif

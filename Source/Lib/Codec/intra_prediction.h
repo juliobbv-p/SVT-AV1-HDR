@@ -47,8 +47,6 @@ extern const int8_t eb_av1_filter_intra_taps[FILTER_INTRA_MODES][8][8];
 
 int32_t svt_aom_use_intra_edge_upsample(int32_t bs0, int32_t bs1, int32_t delta, int32_t type);
 
-BlockSize svt_aom_scale_chroma_bsize(BlockSize bsize, int32_t subsampling_x, int32_t subsampling_y);
-
 int32_t svt_aom_intra_edge_filter_strength(int32_t bs0, int32_t bs1, int32_t delta, int32_t type);
 
 enum {
@@ -99,13 +97,15 @@ extern IntraHighPredFn svt_aom_dc_pred_high[2][2][TX_SIZES_ALL];
 void svt_aom_dr_predictor(uint8_t* dst, ptrdiff_t stride, TxSize tx_size, const uint8_t* above, const uint8_t* left,
                           int32_t upsample_above, int32_t upsample_left, int32_t angle);
 
+static INLINE int svt_aom_filtered_intra_corner(int left, int corner, int above) {
+    return (5 * (left + above) + 6 * corner + 8) >> 4;
+}
+
 void filter_intra_edge_corner(uint8_t* p_above, uint8_t* p_left);
 
 void svt_aom_highbd_dr_predictor(uint16_t* dst, ptrdiff_t stride, TxSize tx_size, const uint16_t* above,
                                  const uint16_t* left, int32_t upsample_above, int32_t upsample_left, int32_t angle,
                                  int32_t bd);
-
-void filter_intra_edge_corner_high(uint16_t* p_above, uint16_t* p_left);
 
 void svt_aom_highbd_filter_intra_predictor_c(uint16_t* dst, ptrdiff_t stride, TxSize tx_size, const uint16_t* above,
                                              const uint16_t* left, int mode, int bd);

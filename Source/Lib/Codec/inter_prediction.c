@@ -1197,7 +1197,6 @@ DECLARE_ALIGNED(256, const InterpKernel, sub_pel_filters_4smooth[SUBPEL_SHIFTS])
                                                                                     {0, 0, 4, 40, 62, 22, 0, 0},
                                                                                     {0, 0, 4, 36, 62, 26, 0, 0},
                                                                                     {0, 0, 2, 34, 62, 30, 0, 0}};
-BlockSize svt_aom_scale_chroma_bsize(BlockSize bsize, int32_t subsampling_x, int32_t subsampling_y);
 
 void convolve_2d_for_intrabc(const uint8_t* src, int src_stride, uint8_t* dst, int dst_stride, int w, int h,
                              int subpel_x_q4, int subpel_y_q4, ConvolveParams* conv_params) {

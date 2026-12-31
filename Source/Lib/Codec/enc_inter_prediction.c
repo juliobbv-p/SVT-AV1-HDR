@@ -3292,12 +3292,10 @@ static uint8_t inter_chroma_4xn_pred(PictureControlSet* pcs, MacroBlockD* xd, Bl
 
     assert(sub8x8_inter);
     // block size
-    const int32_t   b4_w        = block_size_wide[bsize] >> ss_x;
-    const int32_t   b4_h        = block_size_high[bsize] >> ss_y;
-    const BlockSize plane_bsize = svt_aom_scale_chroma_bsize(bsize, ss_x, ss_y);
-    assert(plane_bsize < BLOCK_SIZES_ALL);
-    const int32_t b8_w = block_size_wide[plane_bsize] >> ss_x;
-    const int32_t b8_h = block_size_high[plane_bsize] >> ss_y;
+    const int32_t b4_w = block_size_wide[bsize] >> ss_x;
+    const int32_t b4_h = block_size_high[bsize] >> ss_y;
+    const int32_t b8_w = AOMMAX(4, b4_w);
+    const int32_t b8_h = AOMMAX(4, b4_h);
 
     ScaleFactors scale_factors[REF_FRAMES];
     bool         scale_factors_valid[REF_FRAMES] = {false};

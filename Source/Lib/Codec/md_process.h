@@ -947,25 +947,32 @@ typedef struct TxbCtxCache {
     int16_t     skip_ctx, dc_sign_ctx;
 } TxbCtxCache;
 
-#define DR_EDGE_SLOTS 8
+// Each short or extended edge has one raw, three filtered and one upsampled version.
+// Reserve space before the edge for the corner and upsampling.
+#define INTRA_EDGE_VARIANTS 5
 
-// Filtered/upsampled directional-intra edges, keyed by everything their preparation depends on within a block
-typedef struct DrEdgeSlot {
-    DECLARE_ALIGNED(32, uint8_t, above_data[64 * 2 + 48]);
-    DECLARE_ALIGNED(32, uint8_t, left_data[64 * 2 + 48]);
-    uint16_t key;
-} DrEdgeSlot;
+typedef union IntraEdge {
+    DECLARE_ALIGNED(32, uint8_t, lo[64 * 2 + 48]);
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH
+    DECLARE_ALIGNED(32, uint16_t, hi[64 * 2 + 32]);
+#endif
+} IntraEdge;
 
-// 8-bit luma intra edge of the current block, shared by its MDS0 intra candidates (see svt_av1_intra_prediction)
+typedef struct IntraReferences {
+    TxSize    tx_size;
+    int       depth;
+    int       filt_type;
+    int       available_samples[2]; // top and left, before extension
+    int       corner;
+    IntraEdge raw[2];
+} IntraReferences;
+
 typedef struct IntraEdgeCache {
-    bool       on;
-    bool       valid;
-    TxSize     tx_size;
-    int32_t    n_top_px, n_topright_px, n_left_px, n_bottomleft_px;
-    uint8_t    top[64 * 2 + 1];
-    uint8_t    left[64 * 2 + 1];
-    uint8_t    dr_count;
-    DrEdgeSlot dr[DR_EDGE_SLOTS];
+    bool            on;
+    bool            valid;
+    unsigned        ready_mask[2];
+    IntraReferences ref;
+    IntraEdge       filtered[2][2 * INTRA_EDGE_VARIANTS - 1];
 } IntraEdgeCache;
 
 typedef struct ModeDecisionContext {
@@ -1083,7 +1090,6 @@ typedef struct ModeDecisionContext {
     uint64_t         three_quad_energy;
     uint32_t         txb_1d_offset;
     bool             uv_intra_comp_only;
-    IntraEdgeCache   intra_edge;
     TxbCtxCache      txb_ctx_cache[MAX_PLANES];
     uint32_t         txb_ctx_gen;
     bool             ind_uv_avail; // True if independent chroma search data is available
@@ -1392,6 +1398,7 @@ typedef struct ModeDecisionContext {
     bool      src_var_on;
     DECLARE_ALIGNED(16, int8_t, md_coeff_contexts[MAX_TX_SQUARE]);
     SobelPartitionPlan* sobel_partition;
+    IntraEdgeCache      intra_edge;
 } ModeDecisionContext;
 
 // Returns the VLPD0 full-pel variance/SSE of the current block if VLPD0 evaluated the same reference and MV.
