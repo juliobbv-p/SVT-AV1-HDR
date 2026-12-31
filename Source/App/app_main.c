@@ -63,8 +63,6 @@ void process_output_recon_buffer(EncChannel* c);
 
 void process_output_stream_buffer(EncChannel* c, EncApp* enc_app, int32_t* frame_count);
 
-void init_reader(EbConfig* app_cfg);
-
 volatile int32_t keep_running = 1;
 
 void event_handler(int32_t dummy) {
@@ -93,8 +91,7 @@ static void init_memory_file_map(EbConfig* app_cfg) {
         return;
     }
     // app_cfg->mmap.y4m_seq_hdr   = 0; // already initialized to 0 or some value in read_y4m_header()
-    app_cfg->mmap.y4m_frm_hdr   = 0;
-    app_cfg->mmap.file_frame_it = 0;
+    app_cfg->mmap.y4m_frm_hdr = 0;
     // The cur_offset shows the current offset to be read. Initially set to 0 or y4m hdr
     // After each frame, the offset is updated. The changes were made to support changing the resolution on the fly
     app_cfg->mmap.cur_offset = app_cfg->mmap.y4m_seq_hdr;
@@ -205,7 +202,6 @@ static EbErrorType enc_context_ctor(EncApp* enc_app, EncContext* enc_context, in
         qsort(forced_keyframes->frames, forced_keyframes->count, sizeof(forced_keyframes->frames[0]), compar_uint64);
     }
     init_memory_file_map(app_cfg);
-    init_reader(app_cfg);
 
     app_svt_av1_get_time(&app_cfg->performance_context.lib_start_time[0],
                          &app_cfg->performance_context.lib_start_time[1]);
@@ -349,18 +345,19 @@ static void enc_channel_step(EncChannel* c, EncApp* enc_app, EncContext* enc_con
     EbConfig* app_cfg = c->app_cfg;
 
     if (app_cfg->need_to_skip) {
-        bool skip   = !process_skip(app_cfg, app_cfg->input_buffer_pool);
-        int  next_c = fgetc(app_cfg->input_file);
-        if (!skip && next_c == EOF) {
+        if (!process_skip(app_cfg, app_cfg->input_buffer_pool)) {
             fputs("\n[SVT-Error]: Skipped all available frames!\n", stderr);
-            c->exit_cond_input = APP_ExitConditionFinished;
-            c->active          = false;
+            c->return_error = EB_Corrupt_Frame;
+            c->active       = false;
             return;
         }
-        ungetc(next_c, app_cfg->input_file);
     }
 
     process_input_buffer(c);
+    if (c->exit_cond_input == APP_ExitConditionError) {
+        c->active = false;
+        return;
+    }
     process_output_recon_buffer(c);
     process_output_stream_buffer(c, enc_app, &enc_context->total_frames);
 
@@ -402,8 +399,6 @@ static void enc_channel_start(EncChannel* c) {
 }
 
 static EbErrorType encode(EncApp* enc_app, EncContext* enc_context) {
-    EbErrorType return_error = EB_ErrorNone;
-
     EncPass enc_pass = enc_context->enc_pass;
     // Start the Encoder
     enc_channel_start(&enc_context->channel);
@@ -415,7 +410,7 @@ static EbErrorType encode(EncApp* enc_app, EncContext* enc_context) {
     }
     print_summary(enc_context);
     print_performance(enc_context);
-    return return_error;
+    return enc_context->channel.return_error;
 }
 
 EbErrorType enc_app_ctor(EncApp* enc_app) {

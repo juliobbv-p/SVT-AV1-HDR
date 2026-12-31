@@ -412,7 +412,8 @@ static EbErrorType set_cfg_input_file(EbConfig* cfg, const char* token, const ch
 #endif
     }
 
-    cfg->y4m_input = check_if_y4m(cfg);
+    cfg->y4m_input        = check_if_y4m(cfg);
+    cfg->input_probe_size = cfg->input_file_is_fifo && !cfg->y4m_input ? sizeof(cfg->y4m_buf) : 0;
     return EB_ErrorNone;
 }
 
@@ -765,7 +766,7 @@ ConfigDescription config_entry_options[] = {
     {VERSION_TOKEN, "Shows the version of the library that's linked to the library"},
     {INPUT_FILE_TOKEN, "Input raw video (y4m and yuv) file path, use `stdin` or `-` to read from pipe"},
     {INPUT_FILE_LONG_TOKEN, "Input raw video (y4m and yuv) file path, use `stdin` or `-` to read from pipe"},
-    {ALLOW_MMAP_FILE_TOKEN, "Allow memory mapping for regular input file. Performance is platform dependent"},
+    {ALLOW_MMAP_FILE_TOKEN, "Allow memory mapping for regular input files, default is 0 on macOS and 1 elsewhere"},
 
     {OUTPUT_BITSTREAM_TOKEN,
      "Output compressed file path, use `stdout` or `-` to write to pipe. "
@@ -1434,7 +1435,10 @@ EbConfig* svt_config_ctor(bool color) {
     app_cfg->injector_frame_rate = 60;
     app_cfg->roi_map_file        = NULL;
     app_cfg->fgs_table_path      = NULL;
-    app_cfg->mmap.allow          = true;
+#ifndef __APPLE__
+    // Per-frame mappings contend with the encoder on macOS. Prefer buffered reads by default.
+    app_cfg->mmap.allow = true;
+#endif
 #ifdef LIBDOVI_FOUND
     app_cfg->dovi_rpus = NULL;
 #endif
@@ -1810,7 +1814,7 @@ static EbErrorType app_verify_config(EbConfig* app_cfg) {
         return_error = EB_ErrorBadParameter;
     }
 
-    if (app_cfg->buffered_input < -1) {
+    if (app_cfg->buffered_input < -1 || !app_cfg->buffered_input) {
         fprintf(app_cfg->error_log_file,
                 "Error: Invalid buffered_input. buffered_input must be -1 or greater "
                 "than or equal to 1\n");

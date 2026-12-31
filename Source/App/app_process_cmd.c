@@ -42,7 +42,6 @@
  * Macros
  ***************************************/
 #define CLIP3(min_val, max_val, a) (((a) < (min_val)) ? (min_val) : (((a) > (max_val)) ? (max_val) : (a)))
-#define YUV4MPEG2_IND_SIZE 9
 extern volatile int32_t keep_running;
 
 /***************************************
@@ -119,13 +118,23 @@ void log_error_output(FILE* error_log_file, uint32_t error_code) {
     return;
 }
 
-static void (*read_input)(EbConfig* app_cfg, uint8_t is_16bit, EbBufferHeaderType* header_ptr);
-
-/* returns a RAM address from a memory mapped file  */
-static void* svt_mmap(MemMapFile* h, size_t offset, size_t size) {
-    if (offset + size > h->file_size) {
-        return NULL;
+static uint8_t* map_frame(EbConfig* cfg, size_t size) {
+    MemMapFile* h = &cfg->mmap;
+    if (cfg->y4m_input && !h->y4m_frm_hdr) {
+        h->y4m_frm_hdr = read_y4m_frame_delimiter(cfg->input_file, cfg->error_log_file);
+        if (!h->y4m_frm_hdr) {
+            return NULL;
+        }
     }
+    // Mapped Y4M input assumes a fixed delimiter. Wrap only at a complete frame boundary.
+    size_t offset = h->cur_offset + h->y4m_frm_hdr;
+    if (offset > h->file_size || size > h->file_size - offset) {
+        offset = h->y4m_seq_hdr + h->y4m_frm_hdr;
+        if (offset > h->file_size || size > h->file_size - offset) {
+            return NULL;
+        }
+    }
+    h->cur_offset = offset + size;
 
     // align our mapping to the page size
     const size_t align = offset & h->align_mask;
@@ -148,27 +157,40 @@ static void* svt_mmap(MemMapFile* h, size_t offset, size_t size) {
     return NULL;
 }
 
-/* release  memory mapped file  */
-static void svt_munmap(MemMapFile* h, void* addr, int64_t size) {
-    void* base = (void*)((intptr_t)addr & ~h->align_mask);
+static void release_memory_mapped_file(const EbConfig* cfg, const EbBufferHeaderType* header) {
+    const EbSvtIOFormat* input = (const EbSvtIOFormat*)header->p_buffer;
+    const size_t         align = (uintptr_t)input->luma & cfg->mmap.align_mask;
+    void*                base  = input->luma - align;
 #ifdef _WIN32
-    (void)size;
     UnmapViewOfFile(base);
 #else
-    munmap(base, size + (intptr_t)addr - (intptr_t)base);
+    munmap(base, header->n_filled_len + align);
 #endif
 }
 
-/* release  memory mapped file  */
-static void release_memory_mapped_file(EbConfig* app_cfg, uint8_t is_16bit, EbBufferHeaderType* header_ptr) {
-    const uint32_t input_padded_width  = app_cfg->input_padded_width;
-    const uint32_t input_padded_height = app_cfg->input_padded_height;
-    uint64_t       luma_read_size      = (uint64_t)input_padded_width * input_padded_height << is_16bit;
-    const uint8_t  color_format        = app_cfg->config.encoder_color_format;
-    EbSvtIOFormat* input_ptr           = (EbSvtIOFormat*)header_ptr->p_buffer;
-    svt_munmap(&app_cfg->mmap, input_ptr->luma, luma_read_size);
-    svt_munmap(&app_cfg->mmap, input_ptr->cb, luma_read_size >> (3 - color_format));
-    svt_munmap(&app_cfg->mmap, input_ptr->cr, luma_read_size >> (3 - color_format));
+static bool read_input(EbConfig* cfg, EbBufferHeaderType* header) {
+    EbSvtIOFormat*    input = (EbSvtIOFormat*)header->p_buffer;
+    const FrameLayout f     = frame_layout(cfg);
+    header->n_filled_len    = 0;
+    if (cfg->mmap.enable) {
+        input->luma = map_frame(cfg, f.size);
+        if (!input->luma) {
+            return false;
+        }
+    } else if (f.size > header->n_alloc_len) {
+        return false;
+    } else if (cfg->buffered_input != -1) {
+        input->luma = cfg->sequence_buffer[cfg->processed_frame_count % cfg->buffered_input];
+    } else if (!read_frame(cfg, input->luma, f.size)) {
+        return false;
+    }
+    input->y_stride      = cfg->input_padded_width;
+    input->cb_stride     = f.chroma_width;
+    input->cr_stride     = f.chroma_width;
+    input->cb            = input->luma + f.luma_size;
+    input->cr            = input->cb + f.chroma_size;
+    header->n_filled_len = (uint32_t)f.size;
+    return true;
 }
 
 /**
@@ -264,17 +286,12 @@ static bool is_forced_keyframe(const EbConfig* app_cfg, uint64_t pts) {
 }
 
 bool process_skip(EbConfig* app_cfg, EbBufferHeaderType* header_ptr) {
-    const bool is_16bit = app_cfg->config.encoder_bit_depth > 8;
     for (int64_t i = 0; i < app_cfg->frames_to_be_skipped; i++) {
-        read_input(app_cfg, is_16bit, header_ptr);
-
-        if (header_ptr->n_filled_len) {
-            app_cfg->mmap.file_frame_it++;
-            if (app_cfg->mmap.enable) {
-                release_memory_mapped_file(app_cfg, is_16bit, header_ptr);
-            }
-        } else {
+        if (!read_input(app_cfg, header_ptr)) {
             return false;
+        }
+        if (app_cfg->mmap.enable) {
+            release_memory_mapped_file(app_cfg, header_ptr);
         }
     }
     app_cfg->need_to_skip = false;
@@ -732,7 +749,6 @@ static void free_private_data_list(void* node_head) {
 
 void process_input_buffer(EncChannel* channel) {
     EbConfig*           app_cfg          = channel->app_cfg;
-    uint8_t             is_16bit         = (uint8_t)(app_cfg->config.encoder_bit_depth > 8);
     EbBufferHeaderType* header_ptr       = app_cfg->input_buffer_pool;
     EbComponentType*    component_handle = app_cfg->svt_encoder_handle;
 
@@ -753,12 +769,20 @@ void process_input_buffer(EncChannel* channel) {
 #if FTR_RES_ON_FLY_SAMPLE
         test_update_input_pic_def(app_cfg->processed_frame_count, header_ptr, app_cfg);
 #endif
-        read_input(app_cfg, is_16bit, header_ptr);
-
-        if (header_ptr->n_filled_len) {
+        if (!read_input(app_cfg, header_ptr)) {
+            // A pipe has no frame count until EOF.
+            if (!app_cfg->input_file_is_fifo || !feof(app_cfg->input_file) || !app_cfg->frames_encoded) {
+                fprintf(app_cfg->error_log_file, "Could not read a complete input frame.\n");
+                channel->return_error = EB_Corrupt_Frame;
+                if (!app_cfg->frames_encoded) {
+                    channel->exit_cond_input = APP_ExitConditionError;
+                    return;
+                }
+            }
+            app_cfg->frames_to_be_encoded = app_cfg->frames_encoded;
+        } else {
             // Update the context parameters
             app_cfg->processed_byte_count += header_ptr->n_filled_len;
-            app_cfg->mmap.file_frame_it++;
             app_cfg->frames_encoded = (int32_t)(++app_cfg->processed_frame_count);
 
             // Configuration parameters changed on the fly
@@ -821,7 +845,7 @@ void process_input_buffer(EncChannel* channel) {
             free_private_data_list(header_ptr->p_app_private);
 
             if (app_cfg->mmap.enable) {
-                release_memory_mapped_file(app_cfg, is_16bit, header_ptr);
+                release_memory_mapped_file(app_cfg, header_ptr);
             }
         }
         if ((app_cfg->processed_frame_count == (uint64_t)app_cfg->frames_to_be_encoded) || app_cfg->stop_encoder) {
@@ -849,168 +873,6 @@ double get_psnr(double sse, double max) {
     }
 
     return psnr;
-}
-
-static void mmap_read_input_frames(EbConfig* app_cfg, uint8_t is_16bit, EbBufferHeaderType* header_ptr) {
-    const uint32_t input_padded_width  = app_cfg->input_padded_width;
-    const uint32_t input_padded_height = app_cfg->input_padded_height;
-    EbSvtIOFormat* input_ptr           = (EbSvtIOFormat*)header_ptr->p_buffer;
-
-    const uint8_t  color_format  = app_cfg->config.encoder_color_format;
-    const uint8_t  subsampling_x = (color_format == EB_YUV444 ? 0 : 1);
-    const uint8_t  subsampling_y = ((color_format == EB_YUV444 || color_format == EB_YUV422) ? 0 : 1);
-    const uint32_t chroma_width  = (app_cfg->input_padded_width + subsampling_x) >> subsampling_x;
-    const uint32_t chroma_height = (app_cfg->input_padded_height + subsampling_y) >> subsampling_y;
-
-    input_ptr->y_stride  = input_padded_width;
-    input_ptr->cr_stride = chroma_width;
-    input_ptr->cb_stride = chroma_width;
-
-    header_ptr->n_filled_len = 0;
-
-    /* if input is a y4m file, read next line which contains "FRAME" */
-    if (app_cfg->y4m_input && app_cfg->processed_frame_count == 0 && app_cfg->mmap.file_frame_it == 0) {
-        app_cfg->mmap.y4m_frm_hdr = read_y4m_frame_delimiter(app_cfg->input_file, app_cfg->error_log_file);
-    }
-    size_t luma_read_size   = (size_t)input_padded_width * input_padded_height << is_16bit;
-    size_t chroma_read_size = ((size_t)chroma_width * chroma_height << is_16bit);
-    size_t read_size        = luma_read_size + 2 * chroma_read_size;
-
-    app_cfg->mmap.cur_offset += app_cfg->mmap.y4m_frm_hdr;
-    input_ptr->luma = svt_mmap(&app_cfg->mmap, app_cfg->mmap.cur_offset, luma_read_size);
-    header_ptr->n_filled_len += (input_ptr->luma ? (uint32_t)luma_read_size : 0);
-    app_cfg->mmap.cur_offset += (input_ptr->luma ? (uint32_t)luma_read_size : 0);
-
-    input_ptr->cb = svt_mmap(&app_cfg->mmap, app_cfg->mmap.cur_offset, chroma_read_size);
-    header_ptr->n_filled_len += (input_ptr->cb ? (uint32_t)chroma_read_size : 0);
-    app_cfg->mmap.cur_offset += (input_ptr->cb ? chroma_read_size : 0);
-
-    input_ptr->cr = svt_mmap(&app_cfg->mmap, app_cfg->mmap.cur_offset, chroma_read_size);
-    header_ptr->n_filled_len += (input_ptr->cr ? (uint32_t)chroma_read_size : 0);
-    app_cfg->mmap.cur_offset += (input_ptr->cr ? chroma_read_size : 0);
-
-    if (read_size != header_ptr->n_filled_len) {
-        app_cfg->mmap.file_frame_it = 0;
-        app_cfg->mmap.cur_offset    = app_cfg->mmap.y4m_seq_hdr;
-        ;
-
-        app_cfg->mmap.cur_offset += app_cfg->mmap.y4m_frm_hdr;
-        input_ptr->luma = svt_mmap(&app_cfg->mmap, app_cfg->mmap.cur_offset, luma_read_size);
-        header_ptr->n_filled_len += (input_ptr->luma ? (uint32_t)luma_read_size : 0);
-        app_cfg->mmap.cur_offset += (input_ptr->luma ? (uint32_t)luma_read_size : 0);
-
-        input_ptr->cb = svt_mmap(&app_cfg->mmap, app_cfg->mmap.cur_offset, chroma_read_size);
-        header_ptr->n_filled_len += (input_ptr->cb ? (uint32_t)chroma_read_size : 0);
-        app_cfg->mmap.cur_offset += (input_ptr->cb ? chroma_read_size : 0);
-
-        input_ptr->cr = svt_mmap(&app_cfg->mmap, app_cfg->mmap.cur_offset, chroma_read_size);
-        header_ptr->n_filled_len += (input_ptr->cr ? (uint32_t)chroma_read_size : 0);
-        app_cfg->mmap.cur_offset += (input_ptr->cr ? chroma_read_size : 0);
-    }
-}
-
-static void normal_read_input_frames(EbConfig* app_cfg, uint8_t is_16bit, EbBufferHeaderType* header_ptr) {
-    const uint32_t input_padded_width  = app_cfg->input_padded_width;
-    const uint32_t input_padded_height = app_cfg->input_padded_height;
-    FILE*          input_file          = app_cfg->input_file;
-    EbSvtIOFormat* input_ptr           = (EbSvtIOFormat*)header_ptr->p_buffer;
-
-    const uint8_t  color_format  = app_cfg->config.encoder_color_format;
-    const uint8_t  subsampling_x = (color_format == EB_YUV444 ? 0 : 1);
-    const uint8_t  subsampling_y = ((color_format == EB_YUV444 || color_format == EB_YUV422) ? 0 : 1);
-    const uint32_t chroma_width  = (app_cfg->input_padded_width + subsampling_x) >> subsampling_x;
-    const uint32_t chroma_height = (app_cfg->input_padded_height + subsampling_y) >> subsampling_y;
-
-    input_ptr->y_stride  = input_padded_width;
-    input_ptr->cr_stride = chroma_width;
-    input_ptr->cb_stride = chroma_width;
-
-    header_ptr->n_filled_len = 0;
-
-    if (app_cfg->y4m_input) {
-        /* if input is a y4m file, read next line which contains "FRAME" */
-        read_y4m_frame_delimiter(app_cfg->input_file, app_cfg->error_log_file);
-    }
-    uint64_t luma_read_size   = (uint64_t)input_padded_width * input_padded_height << is_16bit;
-    size_t   chroma_read_size = (size_t)chroma_width * chroma_height << is_16bit;
-    uint64_t read_size        = luma_read_size + 2 * chroma_read_size;
-
-    uint8_t* eb_input_ptr = input_ptr->luma;
-    if (!app_cfg->y4m_input && app_cfg->processed_frame_count == 0 &&
-        (app_cfg->input_file == stdin || app_cfg->input_file_is_fifo)) {
-        /* 9 bytes were already buffered during the the YUV4MPEG2 header probe */
-        memcpy(eb_input_ptr, app_cfg->y4m_buf, YUV4MPEG2_IND_SIZE);
-        header_ptr->n_filled_len += YUV4MPEG2_IND_SIZE;
-        eb_input_ptr += YUV4MPEG2_IND_SIZE;
-        header_ptr->n_filled_len += (uint32_t)fread(eb_input_ptr, 1, luma_read_size - YUV4MPEG2_IND_SIZE, input_file);
-    } else {
-        header_ptr->n_filled_len += (uint32_t)fread(input_ptr->luma, 1, luma_read_size, input_file);
-    }
-
-    header_ptr->n_filled_len += (uint32_t)fread(input_ptr->cb, 1, chroma_read_size, input_file);
-    header_ptr->n_filled_len += (uint32_t)fread(input_ptr->cr, 1, chroma_read_size, input_file);
-
-    if (read_size != header_ptr->n_filled_len && !app_cfg->input_file_is_fifo) {
-        fseek(input_file, 0, SEEK_SET);
-        if (app_cfg->y4m_input == true) {
-            read_and_skip_y4m_header(app_cfg->input_file);
-            read_y4m_frame_delimiter(app_cfg->input_file, app_cfg->error_log_file);
-        }
-        header_ptr->n_filled_len = (uint32_t)fread(input_ptr->luma, 1, luma_read_size, input_file);
-        header_ptr->n_filled_len += (uint32_t)fread(input_ptr->cb, 1, chroma_read_size, input_file);
-        header_ptr->n_filled_len += (uint32_t)fread(input_ptr->cr, 1, chroma_read_size, input_file);
-    }
-
-    if (feof(input_file) != 0) {
-        if ((input_file == stdin) || (app_cfg->input_file_is_fifo)) {
-            //for a fifo, we only know this when we reach eof
-            app_cfg->frames_to_be_encoded = app_cfg->frames_encoded;
-            if (header_ptr->n_filled_len != read_size) {
-                // not a completed frame
-                header_ptr->n_filled_len = 0;
-            }
-        } else {
-            // If we reached the end of file, loop over again
-            fseek(input_file, 0, SEEK_SET);
-        }
-    }
-}
-
-static void buffered_read_input_frames(EbConfig* app_cfg, uint8_t is_16bit, EbBufferHeaderType* header_ptr) {
-    const uint32_t input_padded_width  = app_cfg->input_padded_width;
-    const uint32_t input_padded_height = app_cfg->input_padded_height;
-    EbSvtIOFormat* input_ptr           = (EbSvtIOFormat*)header_ptr->p_buffer;
-
-    const uint8_t  color_format  = app_cfg->config.encoder_color_format;
-    const uint8_t  subsampling_x = (color_format == EB_YUV444 ? 0 : 1);
-    const uint8_t  subsampling_y = ((color_format == EB_YUV444 || color_format == EB_YUV422) ? 0 : 1);
-    const uint32_t chroma_width  = (app_cfg->input_padded_width + subsampling_x) >> subsampling_x;
-    const uint32_t chroma_height = (app_cfg->input_padded_height + subsampling_y) >> subsampling_y;
-
-    input_ptr->y_stride  = input_padded_width;
-    input_ptr->cr_stride = chroma_width;
-    input_ptr->cb_stride = chroma_width;
-
-    //Normal unpacked mode:yuv420p10le yuv422p10le yuv444p10le
-    const size_t luma_size   = (input_padded_width * input_padded_height) << is_16bit;
-    const size_t chroma_size = chroma_width * chroma_height << is_16bit;
-
-    uint8_t* base   = app_cfg->sequence_buffer[app_cfg->processed_frame_count % app_cfg->buffered_input];
-    input_ptr->luma = base;
-    input_ptr->cb   = base + luma_size;
-    input_ptr->cr   = base + luma_size + chroma_size;
-
-    header_ptr->n_filled_len = (uint32_t)(luma_size + 2 * chroma_size);
-}
-
-void init_reader(EbConfig* app_cfg) {
-    if (app_cfg->buffered_input != -1) {
-        read_input = buffered_read_input_frames;
-    } else if (app_cfg->mmap.enable) {
-        read_input = mmap_read_input_frames;
-    } else {
-        read_input = normal_read_input_frames;
-    }
 }
 
 /***************************************
