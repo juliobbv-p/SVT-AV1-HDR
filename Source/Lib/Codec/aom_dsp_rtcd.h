@@ -163,9 +163,14 @@ void svt_av1_fwd_txfm2d_64x16_c(int16_t *input, int32_t *output, uint32_t input_
 RTCD_EXTERN void(*svt_av1_fwd_txfm2d_64x16)(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t  bit_depth);
 void svt_av1_transform_two_d_64x64_c(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t  bit_depth);
 RTCD_EXTERN void(*svt_av1_fwd_txfm2d_64x64)(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t  bit_depth);
-uint64_t svt_av1_fwd_txfm2d_64x64_energy_c(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t bit_depth);
-uint64_t svt_av1_fwd_txfm2d_64x64_energy_avx2(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t bit_depth);
-RTCD_EXTERN uint64_t(*svt_av1_fwd_txfm2d_64x64_energy)(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t bit_depth);
+// Pack the upper-left 32x32 DCT. If need_energy is false, implementations
+// may return SVT_TX_ENERGY_SKIPPED instead of summing the discarded squares.
+uint64_t svt_av1_fdct64x64_packed_c(int16_t* input, int32_t* output, uint32_t input_stride, uint8_t bit_depth,
+                                    bool need_energy);
+uint64_t svt_av1_fdct64x64_packed_avx2(int16_t* input, int32_t* output, uint32_t input_stride, uint8_t bit_depth,
+                                       bool need_energy);
+RTCD_EXTERN uint64_t (*svt_av1_fdct64x64_packed)(int16_t* input, int32_t* output, uint32_t input_stride,
+                                                 uint8_t bit_depth, bool need_energy);
 void svt_av1_transform_two_d_32x32_c(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t  bit_depth);
 RTCD_EXTERN void(*svt_av1_fwd_txfm2d_32x32)(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t  bit_depth);
 void svt_av1_transform_two_d_16x16_c(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t  bit_depth);
@@ -1472,19 +1477,21 @@ void svt_av1_fwd_txfm2d_4x16_neon(int16_t *input, int32_t *coeff, uint32_t strid
 void svt_av1_fwd_txfm2d_8x4_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type, uint8_t bd);
 void svt_av1_fwd_txfm2d_8x8_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type, uint8_t bd);
 void svt_lbd_fwd_txfm2d_4x4_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type);
-void svt_lbd_fwd_txfm2d_8x8_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type);
-void svt_lbd_fwd_txfm2d_16x16_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type);
+uint32_t svt_aom_tpl_dct16_satd_neon(const uint8_t* src, uint32_t src_stride, const uint8_t* pred, uint32_t pred_stride,
+                                     int16_t* rows);
+void svt_aom_tpl_dct16_coeffs_neon(const int16_t* rows, int32_t* coeff);
 int64_t svt_aom_tpl_quantize_error_neon(const TranLow* coeff, intptr_t count, const int16_t* round,
                                         const int16_t* quant, TranLow* qcoeff, TranLow* dqcoeff, const int16_t* dequant,
                                         uint16_t* eob, const int16_t* iscan, bool n4);
 void svt_lbd_fwd_txfm2d_32x32_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type);
 void svt_lbd_fdct64x64_col_neon(const int16_t *input, uint32_t stride, int32_t *output);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
-void svt_fdct64_col_narrow_neon(const int16_t *input, int16_t *output);
-void svt_fdct64_row_narrow_neon(const int16_t *input, int16_t *output);
+#if !CONFIG_ENABLE_FAST_LBD_TXFM
+void svt_fdct64_rect_neon(const int16_t* input, int32_t* output, uint32_t stride, int w, int h);
+bool svt_av1_fdct64_rect_packed_neon(const int16_t* input, int32_t* output, uint32_t stride, TxSize size);
 #endif
-void svt_lbd_fwd_txfm2d_8x16_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type);
-void svt_lbd_fwd_txfm2d_16x8_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type);
+void svt_fdct64_narrow_neon(const int16_t* input, int16_t* output, int bit, bool low_only);
+#endif
 void svt_lbd_fwd_txfm2d_8x32_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type);
 void svt_lbd_fwd_txfm2d_32x8_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type);
 void svt_lbd_fwd_txfm2d_16x32_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type);
@@ -1510,7 +1517,7 @@ void svt_av1_fwd_txfm2d_32x64_neon(int16_t *input, int32_t *coeff, uint32_t stri
 void svt_av1_fwd_txfm2d_64x16_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type, uint8_t bd);
 void svt_av1_fwd_txfm2d_64x32_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type, uint8_t bd);
 void svt_av1_fwd_txfm2d_64x64_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type, uint8_t bd);
-uint64_t svt_av1_fwd_txfm2d_64x64_energy_neon(int16_t *input, int32_t *coeff, uint32_t stride, TxType tx_type, uint8_t bd);
+uint64_t svt_av1_fdct64x64_packed_neon(int16_t* input, int32_t* coeff, uint32_t stride, uint8_t bd, bool need_energy);
 
 void svt_av1_quantize_fp_neon(const TranLow *coeff_ptr, intptr_t count, const int16_t *zbin_ptr, const int16_t *round_ptr, const int16_t *quant_ptr, const int16_t *quant_shift_ptr, TranLow *qcoeff_ptr, TranLow *dqcoeff_ptr, const int16_t *dequant_ptr, uint16_t *eob_ptr, const int16_t *scan, const int16_t *iscan);
 void svt_av1_quantize_fp_32x32_neon(const TranLow *coeff_ptr, intptr_t count, const int16_t *zbin_ptr, const int16_t *round_ptr, const int16_t *quant_ptr, const int16_t *quant_shift_ptr, TranLow *qcoeff_ptr, TranLow *dqcoeff_ptr, const int16_t *dequant_ptr, uint16_t *eob_ptr, const int16_t *scan, const int16_t *iscan);
@@ -1759,7 +1766,8 @@ void svt_av1_fwd_txfm2d_64x16_avx512(int16_t *input, int32_t *output, uint32_t i
 
 void svt_av1_fwd_txfm2d_64x64_avx2(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t  bit_depth);
 void svt_av1_fwd_txfm2d_64x64_avx512(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t  bit_depth);
-uint64_t svt_av1_fwd_txfm2d_64x64_energy_avx512(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t bit_depth);
+uint64_t svt_av1_fdct64x64_packed_avx512(int16_t* input, int32_t* output, uint32_t input_stride, uint8_t bit_depth,
+                                         bool need_energy);
 
 void svt_av1_fwd_txfm2d_32x32_avx2(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t  bit_depth);
 void svt_av1_fwd_txfm2d_32x32_avx512(int16_t *input, int32_t *output, uint32_t input_stride, TxType transform_type, uint8_t  bit_depth);

@@ -594,6 +594,12 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
     DECLARE_ALIGNED(32, TranLow, best_coeff[MAX_TPL_SAMPLES_PER_BLOCK]);
     DECLARE_ALIGNED(16, uint8_t, compensated_blk[(const uint32_t)MAX_TPL_SAMPLES_PER_BLOCK]);
     uint8_t* predictor = predictor8;
+#if defined(ARCH_AARCH64)
+    DECLARE_ALIGNED(16, int16_t, tpl_rows[16 * 16]);
+    const bool tpl_fused16 = tx_size == TX_16X16 && size_array[dispenser_search_level] == 16 &&
+        tpl_ctrls->subsample_tx == 0 && tpl_ctrls->pf_shape == DEFAULT_SHAPE &&
+        svt_av1_fwd_txfm2d_16x16 == svt_av1_fwd_txfm2d_16x16_neon;
+#endif
     // get_quantize_error() writes only the leading N2/N4 coefficients
     const int tx_pix_num = 1 << eb_num_pels_log2_lookup[txsize_to_bsize[tx_size]];
     memset(qcoeff, 0, tx_pix_num * sizeof(*qcoeff));
@@ -767,6 +773,11 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
                         int64_t intra_cost;
                         if (pcs->tpl_ctrls.use_sad_in_src_search) {
                             intra_cost = svt_nxm_sad_kernel(src_mb, input_pic->y_stride, predictor, size, size, size);
+#if defined(ARCH_AARCH64)
+                        } else if (tpl_fused16) {
+                            intra_cost = svt_aom_tpl_dct16_satd_neon(
+                                src_mb, input_pic->y_stride, predictor, size, tpl_rows);
+#endif
                         } else {
                             svt_aom_subtract_block(size >> tpl_ctrls->subsample_tx,
                                                    size,
@@ -897,6 +908,15 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
                         subpel_mv ? size : ref_pic_ptr->y_stride,
                         size,
                         size);
+#if defined(ARCH_AARCH64)
+                } else if (tpl_fused16) {
+                    inter_cost = svt_aom_tpl_dct16_satd_neon(
+                        src_mb,
+                        input_pic->y_stride,
+                        subpel_mv ? compensated_blk : ref_pic_ptr->y_buffer + ref_origin_index,
+                        subpel_mv ? size : ref_pic_ptr->y_stride,
+                        tpl_rows);
+#endif
                 } else {
                     svt_aom_subtract_block(size >> tpl_ctrls->subsample_tx,
                                            size,
@@ -915,7 +935,12 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
 
                 if (inter_cost < best_inter_cost) {
                     if (!pcs->tpl_ctrls.use_sad_in_src_search) {
-                        memcpy(best_coeff, coeff, sizeof(best_coeff));
+#if defined(ARCH_AARCH64)
+                        if (tpl_fused16) {
+                            svt_aom_tpl_dct16_coeffs_neon(tpl_rows, best_coeff);
+                        } else
+#endif
+                            memcpy(best_coeff, coeff, sizeof(best_coeff));
                     }
 
                     best_ref_poc    = pcs->tpl_data.tpl_ref_ds_ptr_array[list_index][ref_pic_index].picture_number;

@@ -1763,12 +1763,9 @@ static INLINE __m512i energy_acc_avx512(__m512i acc, const __m512i v) {
 // Same as svt_av1_fwd_txfm2d_64x64_avx512() followed by svt_handle_transform64x64(): writes the top-left 32x32
 // coefficients packed with stride 32 and returns the energy of the other three quarters. For 8-bit DCT_DCT the energy
 // is summed before the final transpose (it is transpose-invariant) and only the kept quarter is transposed.
-uint64_t svt_av1_fwd_txfm2d_64x64_energy_avx512(int16_t* input, int32_t* output, uint32_t stride, TxType tx_type,
-                                                uint8_t bd) {
-    if (tx_type != DCT_DCT) {
-        svt_av1_fwd_txfm2d_64x64_avx512(input, output, stride, tx_type, bd);
-        return svt_handle_transform64x64(output);
-    }
+uint64_t svt_av1_fdct64x64_packed_avx512(int16_t* input, int32_t* output, uint32_t stride, uint8_t bd,
+                                         bool need_energy) {
+    (void)need_energy;
     const int32_t txw_idx = tx_size_wide_log2[TX_64X64] - tx_size_wide_log2[0];
     const int32_t txh_idx = tx_size_high_log2[TX_64X64] - tx_size_high_log2[0];
     __m512i       in[256], out[256];

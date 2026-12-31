@@ -18,22 +18,6 @@
 #include "transpose_neon.h"
 #include "definitions.h"
 
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
-// The exact 16x16 and 32x32 narrow kernels retain all residual bits. Their
-// stored intermediates and signed pre-adds fit int16_t when |residual| <= 255.
-// OR preserves any high bit, so a single final reduction checks the whole block.
-static AOM_FORCE_INLINE int residual_fits_255(const int16_t* input, uint32_t stride, unsigned size) {
-    uint16x8_t bits[4] = {vdupq_n_u16(0), vdupq_n_u16(0), vdupq_n_u16(0), vdupq_n_u16(0)};
-    for (unsigned y = 0; y < size; ++y) {
-        for (unsigned x = 0; x < size; x += 8) {
-            bits[x / 8] = vorrq_u16(bits[x / 8], vreinterpretq_u16_s16(vabsq_s16(vld1q_s16(input + y * stride + x))));
-        }
-    }
-    const uint16x8_t all = vorrq_u16(vorrq_u16(bits[0], bits[1]), vorrq_u16(bits[2], bits[3]));
-    return vmaxvq_u16(all) <= 255;
-}
-#endif
-
 // Constants are stored in pairs, where symmetrical constants in the
 // cospi array are stored adjacent in memory, i.e.:
 //   f(i,j) = (int)round(cos(PI*j/128) * (1<<(cos_bit_min+i)))
@@ -693,7 +677,6 @@ static AOM_FORCE_INLINE void highbd_fidentity8_xn_neon(const int32x4_t* in, int3
         highbd_fidentity8_x4_neon(in + i * stride, out + i * stride, bit);
     } while (++i < howmany);
 }
-#endif // CONFIG_ENABLE_HIGH_BIT_DEPTH
 
 static AOM_FORCE_INLINE int16x8_t fwd_half_s16_13_neon(int16x8_t a, int16x8_t b, int16_t wa, int16_t wb) {
     const int32x4_t lo = vmlal_n_s16(vmull_n_s16(vget_low_s16(a), wa), vget_low_s16(b), wb);
@@ -701,7 +684,6 @@ static AOM_FORCE_INLINE int16x8_t fwd_half_s16_13_neon(int16x8_t a, int16x8_t b,
     return vcombine_s16(vrshrn_n_s32(lo, 13), vrshrn_n_s32(hi, 13));
 }
 
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
 static AOM_FORCE_INLINE void butterfly_0112_s16_13_neon(const int32_t* cs, int idx, int16x8_t a, int16x8_t b,
                                                         int16x8_t* out0, int16x8_t* out1) {
     *out0 = fwd_half_s16_13_neon(a, b, cs[idx], cs[64 - idx]);
@@ -908,11 +890,50 @@ static void tenbd_fwd_txfm2d_8x8_neon(const int16_t* input, int32_t* output, uin
 }
 #endif
 
+// Cache the rounded, transposed columns. Horizontal transforms and flips can vary independently.
+int svt_av1_fwd_txfm2d_shared_neon(int16_t* input, int32_t* output, uint32_t stride, TxSize size, TxType type,
+                                   uint8_t bd, TxColumnCache* cache, int limit) {
+    bool narrow = bd == 8;
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (bd == 10) {
+        if (size == TX_16X16 && vtx_tab[type] == IDTX_1D) {
+            narrow = true;
+        } else {
+            if (cache->residual_fits < 0) {
+                cache->residual_fits = residual_rect_fits(input, stride, tx_size_wide[size], tx_size_high[size], 255);
+            }
+            narrow = cache->residual_fits;
+        }
+    }
+#endif
+    if (!narrow) {
+        return -1;
+    }
+    switch (size) {
+    case TX_8X8:
+        return svt_lbd_fwd_txfm2d_8x8_neon(input, output, stride, type, cache, limit);
+    case TX_16X16:
+        return svt_lbd_fwd_txfm2d_16x16_neon(input, output, stride, type, cache, limit);
+    case TX_8X16:
+        return svt_lbd_fwd_txfm2d_8x16_neon(input, output, stride, type, cache, limit);
+    case TX_16X8:
+        return svt_lbd_fwd_txfm2d_16x8_neon(input, output, stride, type, cache, limit);
+    default:
+        return -1;
+    }
+}
+
 void svt_av1_fwd_txfm2d_8x8_neon(int16_t* input, int32_t* output, uint32_t stride, TxType tx_type, uint8_t bd) {
     if (bd == 8) {
-        svt_lbd_fwd_txfm2d_8x8_neon(input, output, stride, tx_type);
+        svt_lbd_fwd_txfm2d_8x8_neon(input, output, stride, tx_type, NULL, -1);
         return;
     }
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (bd == 10 && residual_rect_fits(input, stride, 8, 8, 255)) {
+        svt_lbd_fwd_txfm2d_8x8_neon(input, output, stride, tx_type, NULL, -1);
+        return;
+    }
+#endif
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
 
     if (bd == 10 && tx_type != IDTX) {
@@ -1799,13 +1820,13 @@ void svt_av1_fwd_txfm2d_16x16_neon(int16_t* input, int32_t* output, uint32_t str
     // 10-bit range. Other types need the block check before using narrow rows.
     if (bd == 10 &&
         (tx_type == IDTX || tx_type == H_DCT || tx_type == H_ADST || tx_type == H_FLIPADST ||
-         residual_fits_255(input, stride, 16))) {
-        svt_lbd_fwd_txfm2d_16x16_neon(input, output, stride, tx_type);
+         residual_rect_fits(input, stride, 16, 16, 255))) {
+        svt_lbd_fwd_txfm2d_16x16_neon(input, output, stride, tx_type, NULL, -1);
         return;
     }
 #endif
     if (bd == 8) {
-        svt_lbd_fwd_txfm2d_16x16_neon(input, output, stride, tx_type);
+        svt_lbd_fwd_txfm2d_16x16_neon(input, output, stride, tx_type, NULL, -1);
         return;
     }
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
@@ -2217,9 +2238,15 @@ void svt_av1_fwd_txfm2d_8x4_neon(int16_t* input, int32_t* coeff, uint32_t stride
 
 void svt_av1_fwd_txfm2d_8x16_neon(int16_t* input, int32_t* coeff, uint32_t stride, TxType tx_type, uint8_t bd) {
     if (bd == 8) {
-        svt_lbd_fwd_txfm2d_8x16_neon(input, coeff, stride, tx_type);
+        svt_lbd_fwd_txfm2d_8x16_neon(input, coeff, stride, tx_type, NULL, -1);
         return;
     }
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (bd == 10 && residual_rect_fits(input, stride, 8, 16, 255)) {
+        svt_lbd_fwd_txfm2d_8x16_neon(input, coeff, stride, tx_type, NULL, -1);
+        return;
+    }
+#endif
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     (void)bd;
     const fwd_transform_1d_col_many_neon col_txfm = col_highbd_txfm16_xn_arr[tx_type];
@@ -2541,6 +2568,14 @@ void svt_av1_fwd_txfm2d_8x32_neon(int16_t* input, int32_t* coeff, uint32_t strid
         svt_lbd_fwd_txfm2d_8x32_neon(input, coeff, stride, tx_type);
         return;
     }
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    // The DC output fits in 16 bits for abs(residual) <= 255. Its eight-term sum can reach
+    // 181 * abs(residual), so form the sum in 32 bits.
+    if (bd == 10 && residual_rect_fits(input, stride, 8, 32, 255)) {
+        svt_lbd_fwd_txfm2d_8x32_neon(input, coeff, stride, tx_type);
+        return;
+    }
+#endif
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     (void)bd;
     const fwd_transform_1d_col_many_neon col_txfm = col_highbd_txfm32_xn_arr[tx_type];
@@ -2690,9 +2725,15 @@ static const fwd_transform_1d_row_many_neon row_rect_highbd_txfm16_xn_arr[TX_TYP
 
 void svt_av1_fwd_txfm2d_16x8_neon(int16_t* input, int32_t* coeff, uint32_t stride, TxType tx_type, uint8_t bd) {
     if (bd == 8) {
-        svt_lbd_fwd_txfm2d_16x8_neon(input, coeff, stride, tx_type);
+        svt_lbd_fwd_txfm2d_16x8_neon(input, coeff, stride, tx_type, NULL, -1);
         return;
     }
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (bd == 10 && residual_rect_fits(input, stride, 16, 8, 255)) {
+        svt_lbd_fwd_txfm2d_16x8_neon(input, coeff, stride, tx_type, NULL, -1);
+        return;
+    }
+#endif
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     (void)bd;
     const fwd_transform_1d_col_many_neon col_txfm = col_highbd_txfm8_xn_arr[tx_type];
@@ -2739,6 +2780,12 @@ void svt_av1_fwd_txfm2d_16x32_neon(int16_t* input, int32_t* coeff, uint32_t stri
         svt_lbd_fwd_txfm2d_16x32_neon(input, coeff, stride, tx_type);
         return;
     }
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (bd == 10 && residual_rect_fits(input, stride, 16, 32, 255)) {
+        svt_lbd_fwd_txfm2d_16x32_neon(input, coeff, stride, tx_type);
+        return;
+    }
+#endif
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     (void)bd;
     const fwd_transform_1d_col_many_neon col_txfm = col_highbd_txfm32_xn_arr[tx_type];
@@ -3257,7 +3304,8 @@ static AOM_FORCE_INLINE void tenbd_fdct64_prefix_neon(const int16x8_t* input, in
     butterfly_dct_post_s16(x4 + 48, x4 + 48, x5 + 48, 16);
 }
 
-static AOM_FORCE_INLINE void tenbd_fdct64_col_neon(const int16_t* input, int16x8_t* output, uint32_t stride) {
+static AOM_FORCE_INLINE unsigned tenbd_fdct64_col_neon(const int16_t* input, int16x8_t* output, uint32_t stride,
+                                                       bool low_only) {
     int16x8_t  samples[64], prefix[64];
     uint16x8_t maximum0 = vdupq_n_u16(0), maximum1 = vdupq_n_u16(0);
     uint16x8_t maximum2 = vdupq_n_u16(0), maximum3 = vdupq_n_u16(0);
@@ -3277,11 +3325,11 @@ static AOM_FORCE_INLINE void tenbd_fdct64_col_neon(const int16_t* input, int16x8
     const unsigned maximum = vmaxvq_u16(range);
     if (maximum == 0) {
         memset(output, 0, 64 * sizeof(*output));
-        return;
+        return maximum;
     }
     if (maximum <= 724) {
-        svt_fdct64_col_narrow_neon((const int16_t*)samples, (int16_t*)output);
-        return;
+        svt_fdct64_narrow_neon((const int16_t*)samples, (int16_t*)output, 13, low_only);
+        return maximum;
     }
     tenbd_fdct64_prefix_neon(samples, prefix);
     int32x4_t wide[64];
@@ -3299,10 +3347,17 @@ static AOM_FORCE_INLINE void tenbd_fdct64_col_neon(const int16_t* input, int16x8
     for (int i = 0; i < 64; ++i) {
         output[i] = vcombine_s16(low[i], vrshrn_n_s32(wide[i], 2));
     }
+    return maximum;
 }
 #endif // CONFIG_ENABLE_HIGH_BIT_DEPTH
 
 void svt_av1_fwd_txfm2d_16x64_neon(int16_t* input, int32_t* coeff, uint32_t stride, TxType tx_type, uint8_t bd) {
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (tx_type == DCT_DCT && residual_rect_fits(input, stride, 16, 64, 127)) {
+        svt_fdct64_rect_neon(input, coeff, stride, 16, 64);
+        return;
+    }
+#endif
     (void)bd;
     const int bitcol = fwd_cos_bit_col[2][4];
     const int bitrow = fwd_cos_bit_row[2][4];
@@ -3373,6 +3428,12 @@ void svt_av1_fwd_txfm2d_32x8_neon(int16_t* input, int32_t* output, uint32_t stri
         svt_lbd_fwd_txfm2d_32x8_neon(input, output, stride, tx_type);
         return;
     }
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (bd == 10 && residual_rect_fits(input, stride, 32, 8, 255)) {
+        svt_lbd_fwd_txfm2d_32x8_neon(input, output, stride, tx_type);
+        return;
+    }
+#endif
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     (void)bd;
     const fwd_transform_1d_col_many_neon col_txfm = col_highbd_txfm8_xn_arr[tx_type];
@@ -3429,6 +3490,12 @@ void svt_av1_fwd_txfm2d_32x16_neon(int16_t* input, int32_t* output, uint32_t str
         svt_lbd_fwd_txfm2d_32x16_neon(input, output, stride, tx_type);
         return;
     }
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (bd == 10 && residual_rect_fits(input, stride, 32, 16, 255)) {
+        svt_lbd_fwd_txfm2d_32x16_neon(input, output, stride, tx_type);
+        return;
+    }
+#endif
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     (void)bd;
     const fwd_transform_1d_col_many_neon col_txfm = col_highbd_txfm16_xn_arr[tx_type];
@@ -3525,7 +3592,7 @@ void svt_av1_fwd_txfm2d_32x32_neon(int16_t* input, int32_t* output, uint32_t str
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
     if (bd == 10 &&
         (tx_type == IDTX || tx_type == H_DCT ||
-         ((tx_type == DCT_DCT || tx_type == V_DCT) && residual_fits_255(input, stride, 32)))) {
+         ((tx_type == DCT_DCT || tx_type == V_DCT) && residual_rect_fits(input, stride, 32, 32, 255)))) {
         svt_lbd_fwd_txfm2d_32x32_neon(input, output, stride, tx_type);
         return;
     }
@@ -3551,6 +3618,12 @@ static AOM_FORCE_INLINE void round_shift2_rect_array_s32_neon(const int32x4_t* i
 }
 
 void svt_av1_fwd_txfm2d_32x64_neon(int16_t* input, int32_t* output, uint32_t stride, TxType tx_type, uint8_t bd) {
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (tx_type == DCT_DCT && residual_rect_fits(input, stride, 32, 64, 127)) {
+        svt_fdct64_rect_neon(input, output, stride, 32, 64);
+        return;
+    }
+#endif
     (void)bd;
     (void)tx_type;
     int bitcol = fwd_cos_bit_col[3][4];
@@ -3601,6 +3674,12 @@ static inline void transpose_64xh(const int32x4_t* in, int32x4_t* out, int n) {
 }
 
 void svt_av1_fwd_txfm2d_64x16_neon(int16_t* input, int32_t* output, uint32_t stride, TxType tx_type, uint8_t bd) {
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (tx_type == DCT_DCT && residual_rect_fits(input, stride, 64, 16, 127)) {
+        svt_fdct64_rect_neon(input, output, stride, 64, 16);
+        return;
+    }
+#endif
     (void)bd;
     const int bitcol = fwd_cos_bit_col[4][2];
     const int bitrow = fwd_cos_bit_row[4][2];
@@ -3626,6 +3705,12 @@ void svt_av1_fwd_txfm2d_64x16_neon(int16_t* input, int32_t* output, uint32_t str
 }
 
 void svt_av1_fwd_txfm2d_64x32_neon(int16_t* input, int32_t* output, uint32_t stride, TxType tx_type, uint8_t bd) {
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+    if (tx_type == DCT_DCT && residual_rect_fits(input, stride, 64, 32, 127)) {
+        svt_fdct64_rect_neon(input, output, stride, 64, 32);
+        return;
+    }
+#endif
     (void)bd;
     (void)tx_type;
     int bitcol = fwd_cos_bit_col[4][3];
@@ -3697,18 +3782,8 @@ static inline void fidtx64x64_neon(int32x4_t* input, int32x4_t* output, const in
     }
 }
 
-// Column transform, middle rounding, and transpose into groups of four rows.
-static void fdct64x64_columns_neon(int16_t* input, uint32_t stride, uint8_t bd, int32x4_t* out) {
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-    if (bd == 10) {
-        int16x8_t middle[512];
-        for (int x = 0; x < 64; x += 8) {
-            tenbd_fdct64_col_neon(input + x, middle + x / 8 * 64, stride);
-        }
-        transpose_widen_s16_neon(middle, out, 64, 64);
-        return;
-    }
-#endif // CONFIG_ENABLE_HIGH_BIT_DEPTH
+// 64x64 DCT_DCT before the final rounding shift by 2. out[g*64+c] holds rows 4g..4g+3 of column c.
+static void fdct64x64_unshifted_neon(int16_t* input, uint32_t stride, uint8_t bd, int32x4_t* out) {
     // Column-wise transform.
     int32x4_t buf0[1024];
     if (bd == 8) {
@@ -3721,44 +3796,13 @@ static void fdct64x64_columns_neon(int16_t* input, uint32_t stride, uint8_t bd, 
     }
 #endif
 
-    transpose_arrays_s32_64x64(buf0, out);
-}
-
-// 64x64 DCT_DCT before the final rounding shift by 2. out[g * 64 + c] holds rows 4g..4g+3 of column c.
-static void fdct64x64_unshifted_neon(int16_t* input, uint32_t stride, uint8_t bd, int32x4_t* out) {
     int32x4_t rows[1024];
-    fdct64x64_columns_neon(input, stride, bd, rows);
+    transpose_arrays_s32_64x64(buf0, rows);
     highbd_fdct64_row_many_neon(rows, out, 10, 16, 64);
 }
 
-// Keep the middle buffer narrow and use eight exact row transforms when
-// every rounded input fits the independently proven precision-10 bound.
-#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-
-static void tenbd_fdct64x64_columns_s16_neon(int16_t* input, uint32_t stride, int16x8_t* rows) {
-    for (int x = 0; x < 64; x += 8) {
-        int16x8_t slab[64];
-        tenbd_fdct64_col_neon(input + x, slab, stride);
-        // All eight tiles are needed, including discarded-energy rows.
-        for (int g = 0; g < 8; ++g) {
-            transpose_arrays_s16_8x8(slab + 8 * g, rows + g * 64 + x);
-        }
-    }
-}
-
-static AOM_FORCE_INLINE unsigned tenbd_fdct64_rows_max_neon(const int16x8_t* rows) {
-    uint16x8_t maxima[4] = {vdupq_n_u16(0), vdupq_n_u16(0), vdupq_n_u16(0), vdupq_n_u16(0)};
-    for (int c = 0; c < 64; c += 4) {
-        maxima[0] = vmaxq_u16(maxima[0], vreinterpretq_u16_s16(vabsq_s16(rows[c + 0])));
-        maxima[1] = vmaxq_u16(maxima[1], vreinterpretq_u16_s16(vabsq_s16(rows[c + 1])));
-        maxima[2] = vmaxq_u16(maxima[2], vreinterpretq_u16_s16(vabsq_s16(rows[c + 2])));
-        maxima[3] = vmaxq_u16(maxima[3], vreinterpretq_u16_s16(vabsq_s16(rows[c + 3])));
-    }
-    return vmaxvq_u16(vmaxq_u16(vmaxq_u16(maxima[0], maxima[1]), vmaxq_u16(maxima[2], maxima[3])));
-}
-
-static AOM_FORCE_INLINE void tenbd_fdct64_store_wide_rows_neon(const int32x4_t* input, int32_t* output,
-                                                               unsigned first_row, bool fused, int64x2_t* energy) {
+static AOM_FORCE_INLINE void fdct64_store_wide_rows_neon(const int32x4_t* input, int32_t* output, unsigned first_row,
+                                                         bool fused, int64x2_t* energy) {
     const unsigned width = fused ? 32 : 64;
     const unsigned kept  = !fused ? 64 : first_row < 32 ? 32 : 0;
     for (unsigned c = 0; c < kept; c += 4) {
@@ -3776,7 +3820,7 @@ static AOM_FORCE_INLINE void tenbd_fdct64_store_wide_rows_neon(const int32x4_t* 
         vst1q_s32(output + (first_row + 2) * width + c, d);
         vst1q_s32(output + (first_row + 3) * width + c, e);
     }
-    if (fused) {
+    if (fused && energy) {
         for (unsigned c = kept; c < 64; c += 2) {
             const int32x4_t a = vrshrq_n_s32(input[c + 0], 2);
             const int32x4_t b = vrshrq_n_s32(input[c + 1], 2);
@@ -3786,6 +3830,35 @@ static AOM_FORCE_INLINE void tenbd_fdct64_store_wide_rows_neon(const int32x4_t* 
             energy[3]         = vmlal_high_s32(energy[3], b, b);
         }
     }
+}
+
+// Keep the middle buffer narrow and use eight exact row transforms when
+// every rounded input fits the independently proven precision-10 bound.
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+
+static unsigned tenbd_fdct64x64_columns_s16_neon(const int16_t* input, uint32_t stride, int16x8_t* rows,
+                                                 bool low_only) {
+    unsigned peak = 0;
+    for (int x = 0; x < 64; x += 8) {
+        int16x8_t      slab[64];
+        const unsigned m = tenbd_fdct64_col_neon(input + x, slab, stride, low_only);
+        peak             = MAX(peak, m);
+        for (int g = 0; g < (low_only ? 4 : 8); ++g) {
+            transpose_arrays_s16_8x8(slab + 8 * g, rows + g * 64 + x);
+        }
+    }
+    return peak;
+}
+
+static AOM_FORCE_INLINE unsigned tenbd_fdct64_rows_max_neon(const int16x8_t* rows) {
+    uint16x8_t maxima[4] = {vdupq_n_u16(0), vdupq_n_u16(0), vdupq_n_u16(0), vdupq_n_u16(0)};
+    for (int c = 0; c < 64; c += 4) {
+        maxima[0] = vmaxq_u16(maxima[0], vreinterpretq_u16_s16(vabsq_s16(rows[c + 0])));
+        maxima[1] = vmaxq_u16(maxima[1], vreinterpretq_u16_s16(vabsq_s16(rows[c + 1])));
+        maxima[2] = vmaxq_u16(maxima[2], vreinterpretq_u16_s16(vabsq_s16(rows[c + 2])));
+        maxima[3] = vmaxq_u16(maxima[3], vreinterpretq_u16_s16(vabsq_s16(rows[c + 3])));
+    }
+    return vmaxvq_u16(vmaxq_u16(vmaxq_u16(maxima[0], maxima[1]), vmaxq_u16(maxima[2], maxima[3])));
 }
 
 static AOM_FORCE_INLINE void tenbd_fdct64_store_narrow_rows_neon(const int16x8_t* input, int32_t* output,
@@ -3801,7 +3874,7 @@ static AOM_FORCE_INLINE void tenbd_fdct64_store_narrow_rows_neon(const int16x8_t
             vst1q_s32(output + (8 * group + r) * width + c + 4, vmovl_s16(vget_high_s16(tile[r])));
         }
     }
-    if (fused) {
+    if (fused && energy) {
         for (unsigned c = kept; c < 64; c += 2) {
             const int16x8_t a = input[c + 0], b = input[c + 1];
             // Each square is signed32-safe; accumulate pairs directly into64 bits.
@@ -3814,8 +3887,9 @@ static AOM_FORCE_INLINE void tenbd_fdct64_store_narrow_rows_neon(const int16x8_t
 }
 
 static AOM_FORCE_INLINE void tenbd_fdct64_row_group_neon(const int16x8_t* input, int32_t* output, unsigned group,
-                                                         bool fused, int64x2_t* energy) {
-    const unsigned maximum = tenbd_fdct64_rows_max_neon(input);
+                                                         bool fused, int64x2_t* energy, unsigned peak) {
+    // With abs(input) <= 64 the Q13 column pass gives at most 2897, or 724 after rounding.
+    const unsigned maximum = peak <= 64 ? peak : tenbd_fdct64_rows_max_neon(input);
     if (maximum == 0) {
         // A discarded zero group contributes no energy and writes no coefficients.
         // Retained rows are contiguous in both supported output layouts.
@@ -3827,7 +3901,7 @@ static AOM_FORCE_INLINE void tenbd_fdct64_row_group_neon(const int16x8_t* input,
     }
     if (maximum <= 724) {
         int16x8_t transformed[64];
-        svt_fdct64_row_narrow_neon((const int16_t*)input, (int16_t*)transformed);
+        svt_fdct64_narrow_neon((const int16_t*)input, (int16_t*)transformed, 10, !energy);
         tenbd_fdct64_store_narrow_rows_neon(transformed, output, group, fused, energy);
     } else {
         int32x4_t low[64], high[64];
@@ -3836,18 +3910,19 @@ static AOM_FORCE_INLINE void tenbd_fdct64_row_group_neon(const int16x8_t* input,
             high[c] = vmovl_s16(vget_high_s16(input[c]));
         }
         highbd_fdct64_x4_neon(low, low, 10);
-        tenbd_fdct64_store_wide_rows_neon(low, output, 8 * group, fused, energy);
+        fdct64_store_wide_rows_neon(low, output, 8 * group, fused, energy);
         highbd_fdct64_x4_neon(high, high, 10);
-        tenbd_fdct64_store_wide_rows_neon(high, output, 8 * group + 4, fused, energy);
+        fdct64_store_wide_rows_neon(high, output, 8 * group + 4, fused, energy);
     }
 }
 
-static AOM_FORCE_INLINE uint64_t tenbd_fdct64x64_neon(int16_t* input, int32_t* output, uint32_t stride, bool fused) {
-    int16x8_t rows[512];
-    tenbd_fdct64x64_columns_s16_neon(input, stride, rows);
-    int64x2_t energy[4] = {vdupq_n_s64(0), vdupq_n_s64(0), vdupq_n_s64(0), vdupq_n_s64(0)};
-    for (unsigned g = 0; g < 8; ++g) {
-        tenbd_fdct64_row_group_neon(rows + g * 64, output, g, fused, energy);
+static AOM_FORCE_INLINE uint64_t tenbd_fdct64x64_neon(const int16_t* input, int32_t* output, uint32_t stride,
+                                                      bool fused, bool low_only) {
+    int16x8_t      rows[512];
+    const unsigned peak      = tenbd_fdct64x64_columns_s16_neon(input, stride, rows, low_only);
+    int64x2_t      energy[4] = {vdupq_n_s64(0), vdupq_n_s64(0), vdupq_n_s64(0), vdupq_n_s64(0)};
+    for (unsigned g = 0; g < (low_only ? 4 : 8); ++g) {
+        tenbd_fdct64_row_group_neon(rows + g * 64, output, g, fused, low_only ? NULL : energy, peak);
     }
     return (uint64_t)vaddvq_s64(vaddq_s64(vaddq_s64(energy[0], energy[1]), vaddq_s64(energy[2], energy[3])));
 }
@@ -3857,7 +3932,7 @@ static AOM_FORCE_INLINE uint64_t tenbd_fdct64x64_neon(int16_t* input, int32_t* o
 void svt_av1_fwd_txfm2d_64x64_neon(int16_t* input, int32_t* output, uint32_t stride, TxType tx_type, uint8_t bd) {
 #if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
     if (bd == 10 && tx_type == DCT_DCT) {
-        (void)tenbd_fdct64x64_neon(input, output, stride, false);
+        (void)tenbd_fdct64x64_neon(input, output, stride, false, false);
         return;
     }
 #endif
@@ -3890,66 +3965,25 @@ void svt_av1_fwd_txfm2d_64x64_neon(int16_t* input, int32_t* output, uint32_t str
     }
 }
 
-// Same as svt_av1_fwd_txfm2d_64x64_neon() followed by svt_handle_transform64x64_neon(): writes the top-left 32x32
-// coefficients packed with stride 32 and returns the energy of the other three quarters. For DCT_DCT the shift,
-// transpose and energy are done in one pass over the row transform output, and only the kept quarter is transposed.
-uint64_t svt_av1_fwd_txfm2d_64x64_energy_neon(int16_t* input, int32_t* output, uint32_t stride, TxType tx_type,
-                                              uint8_t bd) {
+// Accumulate any discarded energy before transposing the coded 32x32 region.
+uint64_t svt_av1_fdct64x64_packed_neon(int16_t* input, int32_t* output, uint32_t stride, uint8_t bd, bool need_energy) {
 #if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-    if (bd == 10 && tx_type == DCT_DCT) {
-        return tenbd_fdct64x64_neon(input, output, stride, true);
+    if (bd <= 10) {
+        if (!need_energy) {
+            tenbd_fdct64x64_neon(input, output, stride, true, true);
+            return SVT_TX_ENERGY_SKIPPED;
+        }
+        return tenbd_fdct64x64_neon(input, output, stride, true, false);
     }
+#else
+    (void)need_energy;
 #endif
 
-    if (tx_type != DCT_DCT) {
-        svt_av1_fwd_txfm2d_64x64_neon(input, output, stride, tx_type, bd);
-        return svt_handle_transform64x64_neon(output);
-    }
     int32x4_t buf[1024];
-    if (bd == 10) {
-        fdct64x64_columns_neon(input, stride, bd, buf);
-    } else {
-        fdct64x64_unshifted_neon(input, stride, bd, buf);
-    }
-
-    // Four accumulators break the multiply-accumulate dependency chain.
+    fdct64x64_unshifted_neon(input, stride, bd, buf);
     int64x2_t energy[4] = {vdupq_n_s64(0), vdupq_n_s64(0), vdupq_n_s64(0), vdupq_n_s64(0)};
     for (int g = 0; g < 16; g++) {
-        int32x4_t        group[64];
-        const int32x4_t* in = buf + g * 64;
-        if (bd == 10) {
-            // Consume four transformed rows immediately, keeping the final
-            // rounding, retained coefficients and energy in the same group.
-            highbd_fdct64_x4_neon(in, group, 10);
-            in = group;
-        }
-        int c_start = 0;
-        if (g < 8) {
-            for (int c = 0; c < 32; c += 4) {
-                int32x4_t r0, r1, r2, r3;
-                transpose_elems_s32_4x4(vrshrq_n_s32(in[c + 0], 2),
-                                        vrshrq_n_s32(in[c + 1], 2),
-                                        vrshrq_n_s32(in[c + 2], 2),
-                                        vrshrq_n_s32(in[c + 3], 2),
-                                        &r0,
-                                        &r1,
-                                        &r2,
-                                        &r3);
-                vst1q_s32(output + (4 * g + 0) * 32 + c, r0);
-                vst1q_s32(output + (4 * g + 1) * 32 + c, r1);
-                vst1q_s32(output + (4 * g + 2) * 32 + c, r2);
-                vst1q_s32(output + (4 * g + 3) * 32 + c, r3);
-            }
-            c_start = 32;
-        }
-        for (int c = c_start; c < 64; c += 2) {
-            const int32x4_t v0 = vrshrq_n_s32(in[c + 0], 2);
-            const int32x4_t v1 = vrshrq_n_s32(in[c + 1], 2);
-            energy[0]          = vmlal_s32(energy[0], vget_low_s32(v0), vget_low_s32(v0));
-            energy[1]          = vmlal_high_s32(energy[1], v0, v0);
-            energy[2]          = vmlal_s32(energy[2], vget_low_s32(v1), vget_low_s32(v1));
-            energy[3]          = vmlal_high_s32(energy[3], v1, v1);
-        }
+        fdct64_store_wide_rows_neon(buf + g * 64, output, 4 * g, true, energy);
     }
     return (uint64_t)vaddvq_s64(vaddq_s64(vaddq_s64(energy[0], energy[1]), vaddq_s64(energy[2], energy[3])));
 }
@@ -4695,89 +4729,6 @@ static inline void load_buffer_16x4_in_16x16_flip(const int16_t* input, int32x4_
     load_buffer_4x4(input + 1 * 4, buf + 2 * 16, stride, 1);
     load_buffer_4x4(input + 2 * 4, buf + 1 * 16, stride, 1);
     load_buffer_4x4(input + 3 * 4, buf + 0 * 16, stride, 1);
-}
-
-// TPL uses 8-bit proxy pictures even for 10-bit input. The shifted residual
-// is at most 1020, and this column pass fits int16. Keep the row pass int32:
-// its pre-rotation sums need more range. Unequal weights round only once.
-static AOM_FORCE_INLINE void fdct16_n4_col8_neon(const int16x8_t* in, int32x4_t* out) {
-    const int32_t* cs  = cospi_arr(13);
-    const int16_t  c32 = (int16_t)(cs[32] << 2);
-    int16x8_t      u[16], v[16], result[4];
-    for (int i = 0; i < 8; ++i) {
-        u[i]      = vaddq_s16(in[i], in[15 - i]);
-        u[15 - i] = vsubq_s16(in[i], in[15 - i]);
-    }
-    for (int i = 0; i < 4; ++i) {
-        v[i]     = vaddq_s16(u[i], u[7 - i]);
-        v[7 - i] = vsubq_s16(u[i], u[7 - i]);
-    }
-    v[8]  = u[8];
-    v[9]  = u[9];
-    v[14] = u[14];
-    v[15] = u[15];
-    v[13] = vqrdmulhq_n_s16(vaddq_s16(u[13], u[10]), c32);
-    v[10] = vqrdmulhq_n_s16(vsubq_s16(u[13], u[10]), c32);
-    v[12] = vqrdmulhq_n_s16(vaddq_s16(u[12], u[11]), c32);
-    v[11] = vqrdmulhq_n_s16(vsubq_s16(u[12], u[11]), c32);
-
-    u[0]  = vaddq_s16(v[0], v[3]);
-    u[1]  = vaddq_s16(v[1], v[2]);
-    u[4]  = v[4];
-    u[6]  = vqrdmulhq_n_s16(vaddq_s16(v[6], v[5]), c32);
-    u[5]  = vqrdmulhq_n_s16(vsubq_s16(v[6], v[5]), c32);
-    u[7]  = v[7];
-    u[8]  = vaddq_s16(v[8], v[11]);
-    u[11] = vsubq_s16(v[8], v[11]);
-    u[9]  = vaddq_s16(v[9], v[10]);
-    u[10] = vsubq_s16(v[9], v[10]);
-    u[12] = vsubq_s16(v[15], v[12]);
-    u[15] = vaddq_s16(v[15], v[12]);
-    u[13] = vsubq_s16(v[14], v[13]);
-    u[14] = vaddq_s16(v[14], v[13]);
-
-    v[0]  = vqrdmulhq_n_s16(vaddq_s16(u[0], u[1]), c32);
-    v[4]  = vaddq_s16(u[4], u[5]);
-    v[7]  = vaddq_s16(u[7], u[6]);
-    v[9]  = fwd_half_s16_13_neon(u[9], u[14], -cs[16], cs[48]);
-    v[14] = fwd_half_s16_13_neon(u[9], u[14], cs[48], cs[16]);
-    v[10] = fwd_half_s16_13_neon(u[10], u[13], -cs[48], -cs[16]);
-    v[13] = fwd_half_s16_13_neon(u[10], u[13], -cs[16], cs[48]);
-
-    result[0] = v[0];
-    result[2] = fwd_half_s16_13_neon(v[4], v[7], cs[56], cs[8]);
-    result[1] = fwd_half_s16_13_neon(vaddq_s16(u[8], v[9]), vaddq_s16(u[15], v[14]), cs[60], cs[4]);
-    result[3] = fwd_half_s16_13_neon(vaddq_s16(u[12], v[13]), vaddq_s16(u[11], v[10]), cs[12], -cs[52]);
-    for (int k = 0; k < 4; ++k) {
-        const int16x8_t x = vrshrq_n_s16(result[k], 2);
-        out[k]            = vmovl_s16(vget_low_s16(x));
-        out[k + 16]       = vmovl_s16(vget_high_s16(x));
-    }
-}
-
-void svt_av1_fwd_txfm2d_16x16_N4_sub_dct_neon(const uint8_t* src, uint32_t src_stride, const uint8_t* pred,
-                                              uint32_t pred_stride, int32_t* coeff) {
-    int32x4_t col[64], row[16];
-    for (int x = 0; x < 16; x += 8) {
-        int16x8_t in[16];
-        for (int y = 0; y < 16; ++y) {
-            const uint8x8_t s = vld1_u8(src + y * src_stride + x);
-            const uint8x8_t p = vld1_u8(pred + y * pred_stride + x);
-            in[y]             = vshlq_n_s16(vreinterpretq_s16_u16(vsubl_u8(s, p)), 2);
-        }
-        fdct16_n4_col8_neon(in, col + 4 * x);
-    }
-    transpose_16x4_in_16x16(col, row);
-    highbd_fdct16_N4_x4_neon(row, row, fwd_cos_bit_row[2][2]);
-    transpose_arrays_s32_4x4(row, col);
-    // The fused interface writes only the four coefficient rows read by TPL.
-    const int32x4_t zero = vdupq_n_s32(0);
-    for (int y = 0; y < 4; ++y) {
-        vst1q_s32(coeff + y * 16, col[y]);
-        vst1q_s32(coeff + y * 16 + 4, zero);
-        vst1q_s32(coeff + y * 16 + 8, zero);
-        vst1q_s32(coeff + y * 16 + 12, zero);
-    }
 }
 
 void svt_av1_fwd_txfm2d_16x16_N4_neon(int16_t* input, int32_t* output, uint32_t stride, TxType tx_type, uint8_t bd) {

@@ -18,6 +18,23 @@
 
 typedef int32_t tran_low_t;
 
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH && !CONFIG_ENABLE_FAST_LBD_TXFM
+// Check the residual range independently of the input bit depth.
+static AOM_FORCE_INLINE int residual_rect_fits(const int16_t* input, uint32_t stride, unsigned w, unsigned h,
+                                               unsigned limit) {
+    uint16x8_t bits[4] = {vdupq_n_u16(0), vdupq_n_u16(0), vdupq_n_u16(0), vdupq_n_u16(0)};
+    for (unsigned y = 0; y < h; ++y) {
+        for (unsigned x = 0; x < w; x += 8) {
+            const unsigned k = (x >> 3) & 3;
+
+            bits[k] = vorrq_u16(bits[k], vreinterpretq_u16_s16(vabsq_s16(vld1q_s16(input + y * stride + x))));
+        }
+    }
+    const uint16x8_t all = vorrq_u16(vorrq_u16(bits[0], bits[1]), vorrq_u16(bits[2], bits[3]));
+    return vmaxvq_u16(all) <= limit;
+}
+#endif
+
 static inline int get_filter_tap(const InterpFilterParams* const filter_params, int subpel_qn) {
     const int16_t* const filter = av1_get_interp_filter_subpel_kernel(*filter_params, subpel_qn & SUBPEL_MASK);
     if (filter_params->taps == 12) {

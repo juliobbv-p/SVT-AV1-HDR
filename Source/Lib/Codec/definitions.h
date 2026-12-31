@@ -414,6 +414,7 @@ one more than the minimum. */
 #define MIN_TX_SIZE_LOG2 2
 #define MIN_TX_SIZE (1 << MIN_TX_SIZE_LOG2)
 #define MAX_TX_SQUARE (MAX_TX_SIZE * MAX_TX_SIZE)
+#define MAX_CODED_TX_SQUARE (32 * 32) // At most 32 coefficients per axis are coded.
 
 // Pad 4 extra columns to remove horizontal availability check.
 #define TX_PAD_HOR_LOG2 2

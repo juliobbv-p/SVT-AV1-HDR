@@ -1008,7 +1008,7 @@ typedef struct ModeDecisionContext {
     SvtPicBufDescPool cand_pred_pool;
     SvtPicBufDescPool cand_rec_coeff_pool;
     SvtPicBufDescPool cand_quant_pool;
-    int32_t*          cand_dct_dct_coeff; // MAX_TX_SQUARE per luma candidate, backs cand_bf->dct_dct_coeff
+    int32_t*          cand_dct_dct_coeff; // MAX_CODED_TX_SQUARE per luma candidate, backs cand_bf->dct_dct_coeff
     // Coefficient rate (eob + levels + signs) of the last RDOQ result; svt_av1_cost_coeffs_txb reuses it for the
     // same coefficients instead of recounting them. Valid for rdoq_rate_qcoeff/rdoq_rate_eob/rdoq_rate_key.
     const TranLow*    rdoq_rate_qcoeff;
@@ -1088,7 +1088,6 @@ typedef struct ModeDecisionContext {
     uint8_t          encoder_bit_depth;
     uint8_t          qp_index;
     uint8_t          me_q_index;
-    uint64_t         three_quad_energy;
     uint32_t         txb_1d_offset;
     bool             uv_intra_comp_only;
     TxbCtxCache      txb_ctx_cache[MAX_PLANES];
@@ -1245,9 +1244,6 @@ typedef struct ModeDecisionContext {
     uint8_t              params_status; // specifies the status of MD parameters; 0: default, 1: modified
     NsqPsqTxsCtrls       nsq_psq_txs_ctrls;
     uint8_t              sb_size;
-    EbPictureBufferDesc* recon_coeff_ptr[TX_TYPES];
-    EbPictureBufferDesc* recon_ptr[TX_TYPES];
-    EbPictureBufferDesc* quant_coeff_ptr[TX_TYPES];
     // buffer used to store transformed coeffs during TX/Q/IQ. TX'd coeffs are only needed
     // temporarily, so no need to save for each TX type.
     EbPictureBufferDesc* tx_coeffs;

@@ -372,7 +372,6 @@ static void av1_encode_loop(PictureControlSet* pcs, EncDecContext* ed_ctx, uint3
         scratch_cr_offset = ROUND_UV_TO(tx_org_x, chroma_ss) / (1 << chroma_ss) +
             ROUND_UV_TO(tx_org_y, chroma_ss) / (1 << chroma_ss) * residual16bit->v_stride;
     }
-    ed_ctx->three_quad_energy = 0;
 
     if (pcs->ppcs->blk_lambda_tuning) {
         md_ctx->blk_geom  = ed_ctx->blk_geom;
@@ -418,13 +417,11 @@ static void av1_encode_loop(PictureControlSet* pcs, EncDecContext* ed_ctx, uint3
                                        ((int16_t*)residual16bit->y_buffer) + scratch_luma_offset,
                                        residual16bit->y_stride,
                                        ((TranLow*)transform16bit->y_buffer) + ed_ctx->coded_area_sb,
-                                       NOT_USED_VALUE,
                                        tx_size,
-                                       &ed_ctx->three_quad_energy,
                                        bit_depth,
                                        blk_ptr->tx_type[ed_ctx->txb_itr],
-                                       PLANE_TYPE_Y,
-                                       DEFAULT_SHAPE);
+                                       DEFAULT_SHAPE,
+                                       false);
 
             blk_ptr->quant_dc.y[ed_ctx->txb_itr] = svt_aom_quantize_inv_quantize(
                 pcs,
@@ -499,13 +496,11 @@ static void av1_encode_loop(PictureControlSet* pcs, EncDecContext* ed_ctx, uint3
                                        ((int16_t*)residual16bit->u_buffer) + scratch_cb_offset,
                                        residual16bit->u_stride,
                                        ((TranLow*)transform16bit->u_buffer) + ed_ctx->coded_area_sb_uv,
-                                       NOT_USED_VALUE,
                                        tx_size_uv,
-                                       &ed_ctx->three_quad_energy,
                                        bit_depth,
                                        blk_ptr->tx_type_uv,
-                                       PLANE_TYPE_UV,
-                                       DEFAULT_SHAPE);
+                                       DEFAULT_SHAPE,
+                                       false);
 
             blk_ptr->quant_dc.u[ed_ctx->txb_itr] = svt_aom_quantize_inv_quantize(
                 pcs,
@@ -546,13 +541,11 @@ static void av1_encode_loop(PictureControlSet* pcs, EncDecContext* ed_ctx, uint3
                                        ((int16_t*)residual16bit->v_buffer) + scratch_cb_offset,
                                        residual16bit->v_stride,
                                        ((TranLow*)transform16bit->v_buffer) + ed_ctx->coded_area_sb_uv,
-                                       NOT_USED_VALUE,
                                        tx_size_uv,
-                                       &ed_ctx->three_quad_energy,
                                        bit_depth,
                                        blk_ptr->tx_type_uv,
-                                       PLANE_TYPE_UV,
-                                       DEFAULT_SHAPE);
+                                       DEFAULT_SHAPE,
+                                       false);
 
             blk_ptr->quant_dc.v[ed_ctx->txb_itr] = svt_aom_quantize_inv_quantize(
                 pcs,
