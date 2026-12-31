@@ -458,7 +458,6 @@ static EbErrorType reset_pcs_av1(PictureParentControlSet* pcs) {
     pcs->ds_pics.picture_ptr           = NULL;
     pcs->ds_pics.quarter_picture_ptr   = NULL;
     pcs->ds_pics.sixteenth_picture_ptr = NULL;
-    pcs->max_number_of_pus_per_sb      = SQUARE_PU_COUNT;
 
     svt_aom_atomic_set_u32(&pcs->pa_me_done, 0);
 

@@ -100,8 +100,8 @@ typedef struct EbPictureBufferDesc {
     EbColorFormat color_format; // Chroma Subsumpling
 
     uint32_t buffer_enable_mask;
-    // Luma box sums of the sixteenth-resolution ME pictures for successive elimination (NULL otherwise), same
-    // origin and stride as y_buffer: 8 columns x rows 0,2,4,6 (sub-sampled SAD) and 8 columns x 8 rows.
+    // HME box sums have the luma origin and stride. x86 stores alternate and all rows of an 8x8 box.
+    // On Arm both pointers use the sum of rows 0 and 2 of an 8x4 box.
     uint16_t* sea_sub;
     uint16_t* sea_full;
     uint16_t* sea_alloc;

@@ -77,52 +77,6 @@ EbErrorType segmentation_map_ctor(SegmentationNeighborMap* seg_neighbor_map, uin
     return EB_ErrorNone;
 }
 
-static void me_sb_results_dctor(EbPtr p) {
-    // me_mv_array / me_candidate_array / total_me_candidate_index are borrowed from per-parent-PCS
-    // pools (freed in the parent-PCS dctor).
-    (void)p;
-}
-
-/*
-  controls how many references are needed for ME results allocation
-*/
-void svt_aom_get_max_allocated_me_refs(uint8_t ref_count_used_list0, uint8_t ref_count_used_list1,
-                                       uint8_t* max_ref_to_alloc, uint8_t* max_cand_to_alloc) {
-    *max_ref_to_alloc  = ref_count_used_list0 + ref_count_used_list1;
-    *max_cand_to_alloc = ref_count_used_list0 + ref_count_used_list1 + (ref_count_used_list0 * ref_count_used_list1) +
-        (ref_count_used_list0 - 1) + (ref_count_used_list1 == 3 ? 1 : 0);
-}
-
-EbErrorType svt_aom_me_sb_results_ctor(MeSbResults* obj_ptr, PictureControlSetInitData* init_data_ptr,
-                                       MotionEstimationData* me_data, uint16_t sb_index, uint16_t all_sb) {
-    obj_ptr->dctor = me_sb_results_dctor;
-
-    uint8_t max_ref_to_alloc, max_cand_to_alloc;
-    svt_aom_get_max_allocated_me_refs(init_data_ptr->ref_count_used_list0,
-                                      init_data_ptr->ref_count_used_list1,
-                                      &max_ref_to_alloc,
-                                      &max_cand_to_alloc);
-    ResolutionRange resolution;
-    svt_aom_derive_input_resolution(&resolution, init_data_ptr->picture_width * init_data_ptr->picture_height);
-    uint8_t number_of_pus = svt_aom_get_enable_me_16x16(init_data_ptr->enc_mode)
-        ? svt_aom_get_enable_me_8x8(init_data_ptr->enc_mode, resolution, init_data_ptr->static_config.rtc)
-            ? SQUARE_PU_COUNT
-            : MAX_SB64_PU_COUNT_NO_8X8
-        : MAX_SB64_PU_COUNT_WO_16X16;
-
-    // All SBs resolve to identical number_of_pus, so back the whole me_results array with one
-    // allocation each (created on the first SB) and hand each SB a slice.
-    if (sb_index == 0) {
-        EB_MALLOC_ARRAY(me_data->me_sb_mv_pool, (size_t)all_sb * number_of_pus * max_ref_to_alloc);
-        EB_MALLOC_ARRAY(me_data->me_sb_cand_pool, (size_t)all_sb * number_of_pus * max_cand_to_alloc);
-        EB_MALLOC_ARRAY(me_data->me_sb_totidx_pool, (size_t)all_sb * number_of_pus);
-    }
-    obj_ptr->me_mv_array              = me_data->me_sb_mv_pool + (size_t)sb_index * number_of_pus * max_ref_to_alloc;
-    obj_ptr->me_candidate_array       = me_data->me_sb_cand_pool + (size_t)sb_index * number_of_pus * max_cand_to_alloc;
-    obj_ptr->total_me_candidate_index = me_data->me_sb_totidx_pool + (size_t)sb_index * number_of_pus;
-    return EB_ErrorNone;
-}
-
 void recon_coef_dctor(EbPtr p) {
     EncDecSet* obj = (EncDecSet*)p;
     EB_DELETE(obj->recon_pic_16bit);
@@ -1382,11 +1336,8 @@ static EbErrorType picture_parent_control_set_ctor(PictureParentControlSet* obje
 
 static void me_dctor(EbPtr p) {
     MotionEstimationData* obj = (MotionEstimationData*)p;
-    EB_DELETE_PTR_ARRAY(obj->me_results, obj->init_b64_total_count);
-    // Per-SB ME pools backing the MeSbResults arrays (borrowed by each SB).
     EB_FREE_ARRAY(obj->me_sb_mv_pool);
-    EB_FREE_ARRAY(obj->me_sb_cand_pool);
-    EB_FREE_ARRAY(obj->me_sb_totidx_pool);
+    EB_FREE_ARRAY(obj->me_list_indices);
     if (obj->tpl_stats) {
         EB_FREE_2D(obj->tpl_stats);
     }
@@ -1405,16 +1356,6 @@ static void me_dctor(EbPtr p) {
     if (obj->ssim_rdmult_scaling_factors) {
         EB_FREE_ARRAY(obj->ssim_rdmult_scaling_factors);
     }
-}
-
-/*
-me_update_param: update the parameters in MotionEstimationData for changing the resolution on the fly
-*/
-EbErrorType me_update_param(MotionEstimationData* me_data, SequenceControlSet* scs) {
-    EbErrorType return_error = EB_ErrorNone;
-    me_data->b64_total_count = scs->b64_total_count;
-
-    return return_error;
 }
 
 /*
@@ -1437,20 +1378,17 @@ static EbErrorType me_ctor(MotionEstimationData* object_ptr, EbPtr object_init_d
     const uint16_t picture_b64_height = (uint16_t)DIVIDE_AND_CEIL(init_data_ptr->picture_height,
                                                                   init_data_ptr->b64_size);
     uint32_t       sb_total_count     = picture_b64_width * picture_b64_height;
-    object_ptr->b64_total_count       = sb_total_count;
-    object_ptr->init_b64_total_count  = sb_total_count;
 
     if (!init_data_ptr->allintra) {
-        EB_ALLOC_PTR_ARRAY(object_ptr->me_results, sb_total_count);
-
-        for (uint16_t sb_index = 0; sb_index < sb_total_count; ++sb_index) {
-            EB_NEW(object_ptr->me_results[sb_index],
-                   svt_aom_me_sb_results_ctor,
-                   init_data_ptr,
-                   object_ptr,
-                   sb_index,
-                   sb_total_count);
-        }
+        ResolutionRange resolution;
+        svt_aom_derive_input_resolution(&resolution, init_data_ptr->picture_width * init_data_ptr->picture_height);
+        const EncMode mode       = init_data_ptr->enc_mode;
+        const bool    enable_8x8 = svt_aom_get_enable_me_8x8(mode, resolution, init_data_ptr->static_config.rtc);
+        const int     pus        = svt_aom_me_pu_count(enable_8x8, svt_aom_get_enable_me_16x16(mode));
+        const uint8_t refs       = init_data_ptr->ref_count_used_list0 + init_data_ptr->ref_count_used_list1;
+        object_ptr->pus_per_sb   = pus;
+        EB_MALLOC_ARRAY(object_ptr->me_sb_mv_pool, (size_t)sb_total_count * pus * refs);
+        EB_CALLOC_ARRAY(object_ptr->me_list_indices, (size_t)sb_total_count * pus);
     }
     uint16_t adaptive_picture_width_in_mb  = (uint16_t)((init_data_ptr->picture_width + 15) / 16);
     uint16_t adaptive_picture_height_in_mb = (uint16_t)((init_data_ptr->picture_height + 15) / 16);

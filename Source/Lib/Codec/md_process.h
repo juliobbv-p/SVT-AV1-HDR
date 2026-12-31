@@ -1105,7 +1105,6 @@ typedef struct ModeDecisionContext {
     MvReferenceFrame* injected_ref_types;
     uint16_t          injected_mv_count;
     uint32_t          me_block_offset;
-    uint32_t          me_cand_offset;
     // Pointer to a scratch buffer used by CFL & IFS
     EbPictureBufferDesc* scratch_prediction_ptr;
     uint8_t              tx_depth;

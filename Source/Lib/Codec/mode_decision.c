@@ -124,89 +124,12 @@ static MD_COMP_TYPE get_tot_comp_types_bsize(MD_COMP_TYPE tot_comp_types, BlockS
 }
 #endif
 
-/*
-Get the ME offset for a given block (the offset used to locate the PA MVs from the parent PCS).
-*/
+// Non-square blocks inherit the MV of the enclosing square.
 uint32_t svt_aom_get_me_block_offset(const uint32_t org_x, const uint32_t org_y, const BlockSize bsize,
                                      const uint8_t enable_me_8x8, const uint8_t enable_me_16x16) {
-    const int      bwidth     = block_size_wide[bsize];
-    const int      bheight    = block_size_high[bsize];
-    const uint32_t max_length = MAX(bwidth, bheight);
-
-    uint32_t me_idx = 0;
-    switch (max_length) {
-    case 4:
-    case 8:
-        me_idx++;
-        if (org_x & 8) { // (org_x % 16) / 8
-            me_idx += 1;
-        }
-        if (org_y & 8) { // (org_y % 16) / 8
-            me_idx += 2;
-        }
-        AOM_FALLTHROUGH_INTENDED;
-    case 16:
-        me_idx++;
-        if (org_x & 16) { // (org_x % 32) / 16
-            me_idx += 5;
-        }
-        if (org_y & 16) { // (org_y % 32) / 16
-            me_idx += 10;
-        }
-        AOM_FALLTHROUGH_INTENDED;
-    case 32:
-        me_idx++;
-        if (org_x & 32) { // (org_x % 64) / 32
-            me_idx += 21;
-        }
-        if (org_y & 32) { // (org_y % 64) / 32
-            me_idx += 42;
-        }
-        break;
-    default:
-        // me_idx = 0;
-        break;
-    }
-
-    uint32_t me_block_offset = me_idx_85[me_idx]; // convert idx to me_idx
-
-    if (!enable_me_8x8) {
-        if (me_block_offset >= MAX_SB64_PU_COUNT_NO_8X8) {
-            me_block_offset = me_idx_85_8x8_to_16x16_conversion[me_block_offset - MAX_SB64_PU_COUNT_NO_8X8];
-        }
-        assert(me_block_offset < 21);
-        if (!enable_me_16x16) {
-            if (me_block_offset >= MAX_SB64_PU_COUNT_WO_16X16) {
-                assert(me_block_offset < 21);
-                me_block_offset = me_idx_16x16_to_parent_32x32_conversion[me_block_offset - MAX_SB64_PU_COUNT_WO_16X16];
-            }
-        }
-    }
-
-    return me_block_offset;
-}
-
-//Given one reference frame identified by the pair (list_index,ref_index)
-//indicate if ME data is valid
-uint8_t svt_aom_is_me_data_present(uint32_t me_block_offset, uint32_t me_cand_offset, const MeSbResults* me_results,
-                                   uint8_t list_idx, uint8_t ref_idx) {
-    uint8_t            total_me_cnt     = me_results->total_me_candidate_index[me_block_offset];
-    const MeCandidate* me_block_results = &me_results->me_candidate_array[me_cand_offset];
-    for (uint32_t me_cand_i = 0; me_cand_i < total_me_cnt; ++me_cand_i) {
-        const MeCandidate* me_cand = &me_block_results[me_cand_i];
-        assert(me_cand->direction <= 2);
-        if (me_cand->direction == 0 || me_cand->direction == 2) {
-            if (list_idx == me_cand->ref0_list && ref_idx == me_cand->ref_idx_l0) {
-                return 1;
-            }
-        }
-        if (me_cand->direction == 1 || me_cand->direction == 2) {
-            if (list_idx == me_cand->ref1_list && ref_idx == me_cand->ref_idx_l1) {
-                return 1;
-            }
-        }
-    }
-    return 0;
+    const int size     = AOMMAX(block_size_wide[bsize], block_size_high[bsize]);
+    const int min_log2 = svt_aom_me_min_log2_size(enable_me_8x8, enable_me_16x16);
+    return svt_aom_me_pu_index(org_x, org_y, clamp(svt_log2f(size), min_log2, 6));
 }
 
 /********************************************
@@ -1135,9 +1058,10 @@ static void unipred_3x3_candidates_injection(PictureControlSet* pcs, ModeDecisio
                                              uint32_t* candidate_total_cnt) {
     uint32_t               cand_total_cnt          = (*candidate_total_cnt);
     const uint8_t          allow_high_precision_mv = pcs->ppcs->frm_hdr.allow_high_precision_mv;
-    MeSbResults*           me_results              = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-    const uint8_t          total_me_cnt            = me_results->total_me_candidate_index[ctx->me_block_offset];
-    const MeCandidate*     me_block_results        = &me_results->me_candidate_array[ctx->me_cand_offset];
+    const MeSbResults      me_results              = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+    const MeCandidateList* me_list                 = svt_aom_me_list(me_results, ctx->me_block_offset);
+    const uint8_t          total_me_cnt            = me_list->single_count;
+    const MeCandidate*     me_block_results        = me_list->candidates;
     ModeDecisionCandidate* cand_array              = ctx->fast_cand_array;
 
     // (8 Best_L0 neighbors)
@@ -1146,9 +1070,6 @@ static void unipred_3x3_candidates_injection(PictureControlSet* pcs, ModeDecisio
         const uint8_t      inter_direction      = me_block_results_ptr->direction;
         const uint8_t      list0_ref_index      = me_block_results_ptr->ref_idx_l0;
         const uint8_t      list1_ref_index      = me_block_results_ptr->ref_idx_l1;
-        if (inter_direction == BI_PRED) {
-            continue;
-        }
         assert(inter_direction == 0 || inter_direction == 1);
         const uint8_t list_idx = inter_direction;
         const uint8_t ref_idx  = list_idx == REF_LIST_0 ? list0_ref_index : list1_ref_index;
@@ -1216,24 +1137,21 @@ static void bipred_3x3_candidates_injection(PictureControlSet* pcs, ModeDecision
                                             uint32_t* candidate_total_cnt) {
     uint32_t               cand_total_cnt          = (*candidate_total_cnt);
     const uint8_t          allow_high_precision_mv = pcs->ppcs->frm_hdr.allow_high_precision_mv;
-    const MeSbResults*     me_results              = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-    const uint8_t          total_me_cnt            = me_results->total_me_candidate_index[ctx->me_block_offset];
-    const MeCandidate*     me_block_results        = &me_results->me_candidate_array[ctx->me_cand_offset];
+    const MeSbResults      me_results              = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+    const MeCandidateList* me_list                 = svt_aom_me_list(me_results, ctx->me_block_offset);
+    const uint8_t          total_me_cnt            = me_list->count;
+    const MeCandidate*     me_block_results        = me_list->candidates;
     ModeDecisionCandidate* cand_array              = ctx->fast_cand_array;
     Mv                     best_pred_mv[2]         = {{{0}}, {{0}}};
 
     /**************
     NEW_NEWMV
     ************* */
-    for (uint8_t me_candidate_index = 0; me_candidate_index < total_me_cnt; ++me_candidate_index) {
+    for (uint8_t me_candidate_index = me_list->single_count; me_candidate_index < total_me_cnt; ++me_candidate_index) {
         const MeCandidate* me_block_results_ptr = &me_block_results[me_candidate_index];
-        const uint8_t      inter_direction      = me_block_results_ptr->direction;
         const uint8_t      list0_ref_index      = me_block_results_ptr->ref_idx_l0;
         const uint8_t      list1_ref_index      = me_block_results_ptr->ref_idx_l1;
-        if (inter_direction < BI_PRED) {
-            continue;
-        }
-        assert(inter_direction == BI_PRED);
+        assert(me_block_results_ptr->direction == BI_PRED);
 
         const uint8_t ref0_list = me_block_results_ptr->ref0_list;
         const uint8_t ref1_list = me_block_results_ptr->ref1_list;
@@ -1394,11 +1312,12 @@ static void inject_mvp_candidates_ii_light_pd1(PictureControlSet* pcs, ModeDecis
             MvReferenceFrame frame_type = rf[0];
             uint8_t          list_idx   = get_list_idx(rf[0]);
             if (ctx->cand_reduction_ctrls.lpd1_mvp_best_me_list) {
-                const MeSbResults* me_results           = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-                const uint8_t      total_me_cnt         = me_results->total_me_candidate_index[ctx->me_block_offset];
-                const MeCandidate* me_block_results     = &me_results->me_candidate_array[ctx->me_cand_offset];
-                const MeCandidate* me_block_results_ptr = &me_block_results[0];
-                const uint8_t      inter_direction      = me_block_results_ptr->direction;
+                const MeSbResults      me_results           = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+                const MeCandidateList* me_list              = svt_aom_me_list(me_results, ctx->me_block_offset);
+                const uint8_t          total_me_cnt         = me_list->count;
+                const MeCandidate*     me_block_results     = me_list->candidates;
+                const MeCandidate*     me_block_results_ptr = &me_block_results[0];
+                const uint8_t          inter_direction      = me_block_results_ptr->direction;
                 if (total_me_cnt && list_idx != inter_direction) {
                     continue;
                 }
@@ -1731,13 +1650,12 @@ static void inject_new_nearest_new_comb_candidates(PictureControlSet* pcs, ModeD
 
             {
                 //NEAREST_NEWMV
-                const MeSbResults* me_results = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-                Mv                 to_inj_mv0 = {.as_int = ctx->ref_mv_stack[ref_pair][0].this_mv.as_int};
-                Mv                 to_inj_mv1 = ctx->sb_me_mv[list_idx_1][ref_idx_1];
-                bool               inj_mv =
-                    (ctx->injected_mv_count == 0 || !mv_is_already_injected(ctx, to_inj_mv0, to_inj_mv1, ref_pair)) &&
-                    svt_aom_is_me_data_present(
-                        ctx->me_block_offset, ctx->me_cand_offset, me_results, get_list_idx(rf[1]), ref_idx_1);
+                const MeSbResults me_results = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+                Mv                to_inj_mv0 = {.as_int = ctx->ref_mv_stack[ref_pair][0].this_mv.as_int};
+                Mv                to_inj_mv1 = ctx->sb_me_mv[list_idx_1][ref_idx_1];
+                bool              inj_mv     = (ctx->injected_mv_count == 0 ||
+                               !mv_is_already_injected(ctx, to_inj_mv0, to_inj_mv1, ref_pair)) &&
+                    svt_aom_me_has_ref(me_results, ctx->me_block_offset, get_list_idx(rf[1]), ref_idx_1);
                 if (inj_mv) {
                     svt_aom_get_av1_mv_pred_drl(ctx,
                                                 ctx->blk_ptr,
@@ -1778,12 +1696,12 @@ static void inject_new_nearest_new_comb_candidates(PictureControlSet* pcs, ModeD
 
             {
                 //NEW_NEARESTMV
-                const MeSbResults* me_results = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-                Mv                 to_inj_mv0 = ctx->sb_me_mv[list_idx_0][ref_idx_0];
-                Mv                 to_inj_mv1 = {.as_int = ctx->ref_mv_stack[ref_pair][0].comp_mv.as_int};
-                bool               inj_mv     = (ctx->injected_mv_count == 0 ||
-                                                 !mv_is_already_injected(ctx, to_inj_mv0, to_inj_mv1, ref_pair)) &&
-                    svt_aom_is_me_data_present(ctx->me_block_offset, ctx->me_cand_offset, me_results, 0, ref_idx_0);
+                const MeSbResults me_results = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+                Mv                to_inj_mv0 = ctx->sb_me_mv[list_idx_0][ref_idx_0];
+                Mv                to_inj_mv1 = {.as_int = ctx->ref_mv_stack[ref_pair][0].comp_mv.as_int};
+                bool              inj_mv     = (ctx->injected_mv_count == 0 ||
+                               !mv_is_already_injected(ctx, to_inj_mv0, to_inj_mv1, ref_pair)) &&
+                    svt_aom_me_has_ref(me_results, ctx->me_block_offset, 0, ref_idx_0);
                 if (inj_mv) {
                     svt_aom_get_av1_mv_pred_drl(ctx,
                                                 ctx->blk_ptr,
@@ -1835,12 +1753,12 @@ static void inject_new_nearest_new_comb_candidates(PictureControlSet* pcs, ModeD
                         ctx, ctx->blk_ptr, ref_pair, 1, NEW_NEARMV, drli, nearestmv, nearmv, ref_mv);
 
                     //NEW_NEARMV
-                    const MeSbResults* me_results = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-                    Mv                 to_inj_mv0 = ctx->sb_me_mv[list_idx_0][ref_idx_0];
-                    Mv                 to_inj_mv1 = {.as_int = nearmv[1].as_int};
-                    bool               inj_mv     = (ctx->injected_mv_count == 0 ||
-                                                     !mv_is_already_injected(ctx, to_inj_mv0, to_inj_mv1, ref_pair)) &&
-                        svt_aom_is_me_data_present(ctx->me_block_offset, ctx->me_cand_offset, me_results, 0, ref_idx_0);
+                    const MeSbResults me_results = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+                    Mv                to_inj_mv0 = ctx->sb_me_mv[list_idx_0][ref_idx_0];
+                    Mv                to_inj_mv1 = {.as_int = nearmv[1].as_int};
+                    bool              inj_mv     = (ctx->injected_mv_count == 0 ||
+                                   !mv_is_already_injected(ctx, to_inj_mv0, to_inj_mv1, ref_pair)) &&
+                        svt_aom_me_has_ref(me_results, ctx->me_block_offset, 0, ref_idx_0);
                     if (inj_mv) {
                         ModeDecisionCandidate* cand       = &cand_array[cand_idx];
                         cand->block_mi.mode               = NEW_NEARMV;
@@ -1878,13 +1796,12 @@ static void inject_new_nearest_new_comb_candidates(PictureControlSet* pcs, ModeD
                         ctx, ctx->blk_ptr, ref_pair, 1, NEAR_NEWMV, drli, nearestmv, nearmv, ref_mv);
 
                     //NEAR_NEWMV
-                    const MeSbResults* me_results = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-                    Mv                 to_inj_mv0 = {.as_int = nearmv[0].as_int};
-                    Mv                 to_inj_mv1 = ctx->sb_me_mv[list_idx_1][ref_idx_1];
-                    bool               inj_mv     = (ctx->injected_mv_count == 0 ||
-                                                     !mv_is_already_injected(ctx, to_inj_mv0, to_inj_mv1, ref_pair)) &&
-                        svt_aom_is_me_data_present(
-                                      ctx->me_block_offset, ctx->me_cand_offset, me_results, list_idx_1, ref_idx_1);
+                    const MeSbResults me_results = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+                    Mv                to_inj_mv0 = {.as_int = nearmv[0].as_int};
+                    Mv                to_inj_mv1 = ctx->sb_me_mv[list_idx_1][ref_idx_1];
+                    bool              inj_mv     = (ctx->injected_mv_count == 0 ||
+                                   !mv_is_already_injected(ctx, to_inj_mv0, to_inj_mv1, ref_pair)) &&
+                        svt_aom_me_has_ref(me_results, ctx->me_block_offset, list_idx_1, ref_idx_1);
 
                     if (inj_mv) {
                         ModeDecisionCandidate* cand       = &cand_array[cand_idx];
@@ -2111,7 +2028,55 @@ static void init_me_luts_bd(int* bit16lut, int range, EbBitDepth bit_depth) {
     }
 }
 
+MeCandidateList svt_aom_me_lists[ME_LIST_COUNT];
+
+// Preserve the search order for ties. Try single references, then cross-list and same-list pairs.
+static void init_me_candidate_lists(void) {
+    for (int key = 0; key < ME_LIST_COUNT; ++key) {
+        MeCandidateList* list            = &svt_aom_me_lists[key];
+        const unsigned   ref_mask        = key >= ME_LAST_AND_PAIR ? 0x11 : key & (ME_ALL_PAIRS - 1);
+        const unsigned   single_ref_mask = key == ME_LAST_AND_PAIR ? 1 : key == ME_BWD_AND_PAIR ? 0x10 : ref_mask;
+        list->ref_mask                   = ref_mask;
+        list->single_ref_mask            = single_ref_mask;
+        uint8_t n                        = 0;
+        for (int i = 0; i < MAX_PA_ME_MV; ++i) {
+            if (single_ref_mask & (1u << i)) {
+                const int l           = i >> 2;
+                list->candidates[n++] = (MeCandidate){l, i & 3, i & 3, 0, l};
+            }
+        }
+        list->single_count = n;
+        if (key & ME_ALL_PAIRS) {
+            for (int i = 0; i < 4; ++i) {
+                for (int j = 0; j < 3; ++j) {
+                    if ((ref_mask & (1u << i)) && (ref_mask & (0x10u << j))) {
+                        list->candidates[n++] = (MeCandidate){BI_PRED, i, j, 0, 1};
+                    }
+                }
+            }
+            for (int i = 1; i < 4; ++i) {
+                if ((ref_mask & 1) && (ref_mask & (1u << i))) {
+                    list->candidates[n++] = (MeCandidate){BI_PRED, 0, i, 0, 0};
+                }
+            }
+            if ((ref_mask & 0x50) == 0x50) {
+                list->candidates[n++] = (MeCandidate){BI_PRED, 0, 2, 1, 1};
+            }
+        } else if ((ref_mask & 0x11) == 0x11) {
+            list->candidates[n++] = (MeCandidate){BI_PRED, 0, 0, 0, 1};
+        }
+        list->count = n;
+        for (int i = 0; i < n; ++i) {
+            const MeCandidate*     cand  = &list->candidates[i];
+            const MvReferenceFrame rf[2] = {svt_get_ref_frame_type(cand->ref0_list, cand->ref_idx_l0),
+                                            svt_get_ref_frame_type(cand->ref1_list, cand->ref_idx_l1)};
+            list->types[i]               = cand->direction == BI_PRED ? av1_ref_frame_type(rf) : rf[cand->direction];
+        }
+    }
+}
+
 void svt_av1_init_me_luts(void) {
+    init_me_candidate_lists();
     init_me_luts_bd(sad_per_bit_lut_8, QINDEX_RANGE, EB_EIGHT_BIT);
     init_me_luts_bd(sad_per_bit_lut_10, QINDEX_RANGE, EB_TEN_BIT);
 }
@@ -2347,9 +2312,10 @@ static void inject_new_candidates_pd0(PictureControlSet* pcs, ModeDecisionContex
     const uint32_t         me_block_offset  = ctx->me_block_offset;
     ModeDecisionCandidate* cand_array       = ctx->fast_cand_array;
     uint32_t               cand_total_cnt   = (*candidate_total_cnt);
-    const MeSbResults*     me_results       = pcs->ppcs->pa_me_data->me_results[me_sb_addr];
-    const uint8_t          total_me_cnt     = me_results->total_me_candidate_index[me_block_offset];
-    const MeCandidate*     me_block_results = &me_results->me_candidate_array[ctx->me_cand_offset];
+    const MeSbResults      me_results       = svt_aom_me_sb(pcs->ppcs->pa_me_data, me_sb_addr);
+    const MeCandidateList* me_list          = svt_aom_me_list(me_results, me_block_offset);
+    const uint8_t          total_me_cnt     = me_list->count;
+    const MeCandidate*     me_block_results = me_list->candidates;
 
     const uint8_t max_refs = pcs->ppcs->pa_me_data->max_refs;
     const uint8_t max_l0   = pcs->ppcs->pa_me_data->max_l0;
@@ -2371,9 +2337,9 @@ static void inject_new_candidates_pd0(PictureControlSet* pcs, ModeDecisionContex
             const uint8_t list_idx = inter_direction;
             const uint8_t ref_idx  = inter_direction ? list1_ref_index : list0_ref_index;
             const int16_t to_inject_mv_x =
-                (me_results->me_mv_array[me_block_offset * max_refs + (inter_direction ? max_l0 : 0) + ref_idx].x) * 8;
+                (me_results.me_mv_array[me_block_offset * max_refs + (inter_direction ? max_l0 : 0) + ref_idx].x) * 8;
             const int16_t to_inject_mv_y =
-                (me_results->me_mv_array[me_block_offset * max_refs + (inter_direction ? max_l0 : 0) + ref_idx].y) * 8;
+                (me_results.me_mv_array[me_block_offset * max_refs + (inter_direction ? max_l0 : 0) + ref_idx].y) * 8;
             const uint8_t to_inject_ref_type = svt_get_ref_frame_type(list_idx, ref_idx);
 
             ModeDecisionCandidate* cand       = &cand_array[cand_total_cnt];
@@ -2395,10 +2361,10 @@ static void inject_new_candidates_pd0(PictureControlSet* pcs, ModeDecisionContex
                 (me_block_results_ptr->ref0_list > 0 ? max_l0 : 0) + list0_ref_index;
             const uint32_t ref1_offset = me_block_offset * max_refs +
                 (me_block_results_ptr->ref1_list > 0 ? max_l0 : 0) + list1_ref_index;
-            const int16_t to_inject_mv_x_l0 = (me_results->me_mv_array[ref0_offset].x) * 8;
-            const int16_t to_inject_mv_y_l0 = (me_results->me_mv_array[ref0_offset].y) * 8;
-            const int16_t to_inject_mv_x_l1 = (me_results->me_mv_array[ref1_offset].x) * 8;
-            const int16_t to_inject_mv_y_l1 = (me_results->me_mv_array[ref1_offset].y) * 8;
+            const int16_t to_inject_mv_x_l0 = (me_results.me_mv_array[ref0_offset].x) * 8;
+            const int16_t to_inject_mv_y_l0 = (me_results.me_mv_array[ref0_offset].y) * 8;
+            const int16_t to_inject_mv_x_l1 = (me_results.me_mv_array[ref1_offset].x) * 8;
+            const int16_t to_inject_mv_y_l1 = (me_results.me_mv_array[ref1_offset].y) * 8;
 
             MvReferenceFrame rf[2] = {svt_get_ref_frame_type(me_block_results_ptr->ref0_list, list0_ref_index),
                                       svt_get_ref_frame_type(me_block_results_ptr->ref1_list, list1_ref_index)};
@@ -2429,9 +2395,10 @@ static void inject_new_candidates_light_pd1(PictureControlSet* pcs, ModeDecision
     ModeDecisionCandidate* cand_array       = ctx->fast_cand_array;
     Mv                     best_pred_mv[2]  = {{{0}}, {{0}}};
     uint32_t               cand_total_cnt   = (*candidate_total_cnt);
-    const MeSbResults*     me_results       = pcs->ppcs->pa_me_data->me_results[me_sb_addr];
-    const uint8_t          total_me_cnt     = me_results->total_me_candidate_index[me_block_offset];
-    const MeCandidate*     me_block_results = &me_results->me_candidate_array[ctx->me_cand_offset];
+    const MeSbResults      me_results       = svt_aom_me_sb(pcs->ppcs->pa_me_data, me_sb_addr);
+    const MeCandidateList* me_list          = svt_aom_me_list(me_results, me_block_offset);
+    const uint8_t          total_me_cnt     = me_list->count;
+    const MeCandidate*     me_block_results = me_list->candidates;
 
     for (uint8_t me_candidate_index = 0; me_candidate_index < total_me_cnt; ++me_candidate_index) {
         const MeCandidate* me_block_results_ptr = &me_block_results[me_candidate_index];
@@ -2536,9 +2503,10 @@ static void inject_new_candidates(PictureControlSet* pcs, ModeDecisionContext* c
     ModeDecisionCandidate* cand_array       = ctx->fast_cand_array;
     Mv                     best_pred_mv[2]  = {{{0}}, {{0}}};
     uint32_t               cand_total_cnt   = (*candidate_total_cnt);
-    const MeSbResults*     me_results       = pcs->ppcs->pa_me_data->me_results[me_sb_addr];
-    const uint8_t          total_me_cnt     = me_results->total_me_candidate_index[me_block_offset];
-    const MeCandidate*     me_block_results = &me_results->me_candidate_array[ctx->me_cand_offset];
+    const MeSbResults      me_results       = svt_aom_me_sb(pcs->ppcs->pa_me_data, me_sb_addr);
+    const MeCandidateList* me_list          = svt_aom_me_list(me_results, me_block_offset);
+    const uint8_t          total_me_cnt     = me_list->count;
+    const MeCandidate*     me_block_results = me_list->candidates;
 
     for (uint8_t me_candidate_index = 0; me_candidate_index < total_me_cnt; ++me_candidate_index) {
         const MeCandidate* me_block_results_ptr = &me_block_results[me_candidate_index];

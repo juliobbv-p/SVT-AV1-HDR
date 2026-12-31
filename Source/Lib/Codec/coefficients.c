@@ -288,27 +288,6 @@ const int8_t *eb_av1_nz_map_ctx_offset[19] = {
     eb_av1_nz_map_ctx_offset_64x32, // TX_64x16
 };
 
-const uint8_t me_idx_85_8x8_to_16x16_conversion[64] = {
-    5,5,      6,6,      7,7,      8,8,
-    5,5,      6,6,      7,7,      8,8,
-
-    9,9,      10,10,    11,11,    12,12,
-    9,9,      10,10,    11,11,    12,12,
-
-    13,13,    14,14,    15,15,    16,16,
-    13,13,    14,14,    15,15,    16,16,
-
-    17,17,    18,18,    19,19,    20,20,
-    17,17,    18,18,    19,19,    20,20
-};
-const uint8_t me_idx_16x16_to_parent_32x32_conversion[16] = {
-    1,1,      2,2,
-    1,1,      2,2,
-
-    3,3,      4,4,
-    3,3,      4,4
-};
-
 /* clang-format on */
 
 ScanOrder eb_av1_scan_orders[TX_SIZES_ALL][3]; // filled at init by svt_aom_init_iscan()

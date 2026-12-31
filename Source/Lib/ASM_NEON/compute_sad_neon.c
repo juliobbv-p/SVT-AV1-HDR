@@ -1172,59 +1172,145 @@ static inline uint16x8_t sad16xhx8_prepared_neon(const uint8x16_t* src, const ui
                          vdupq_n_u16(0),
                          vdupq_n_u16(0)};
     for (uint32_t y = 0; y < height; ++y) {
-        const uint8x16_t a = vld1q_u8(ref);
-        const uint8x16_t b = vcombine_u8(vld1_u8(ref + 16), vdup_n_u8(0));
+        // Eight overlapping loads cover the same 23 bytes as two loads and a shuffle.
         const uint8x16_t s = src[y];
-        sum[0]             = vpadalq_u8(sum[0], vabdq_u8(s, a));
-        sum[1]             = vpadalq_u8(sum[1], vabdq_u8(s, vextq_u8(a, b, 1)));
-        sum[2]             = vpadalq_u8(sum[2], vabdq_u8(s, vextq_u8(a, b, 2)));
-        sum[3]             = vpadalq_u8(sum[3], vabdq_u8(s, vextq_u8(a, b, 3)));
-        sum[4]             = vpadalq_u8(sum[4], vabdq_u8(s, vextq_u8(a, b, 4)));
-        sum[5]             = vpadalq_u8(sum[5], vabdq_u8(s, vextq_u8(a, b, 5)));
-        sum[6]             = vpadalq_u8(sum[6], vabdq_u8(s, vextq_u8(a, b, 6)));
-        sum[7]             = vpadalq_u8(sum[7], vabdq_u8(s, vextq_u8(a, b, 7)));
+        sum[0]             = vpadalq_u8(sum[0], vabdq_u8(s, vld1q_u8(ref + 0)));
+        sum[1]             = vpadalq_u8(sum[1], vabdq_u8(s, vld1q_u8(ref + 1)));
+        sum[2]             = vpadalq_u8(sum[2], vabdq_u8(s, vld1q_u8(ref + 2)));
+        sum[3]             = vpadalq_u8(sum[3], vabdq_u8(s, vld1q_u8(ref + 3)));
+        sum[4]             = vpadalq_u8(sum[4], vabdq_u8(s, vld1q_u8(ref + 4)));
+        sum[5]             = vpadalq_u8(sum[5], vabdq_u8(s, vld1q_u8(ref + 5)));
+        sum[6]             = vpadalq_u8(sum[6], vabdq_u8(s, vld1q_u8(ref + 6)));
+        sum[7]             = vpadalq_u8(sum[7], vabdq_u8(s, vld1q_u8(ref + 7)));
         ref += ref_stride;
     }
     return vpaddq_u16(vpaddq_u16(vpaddq_u16(sum[0], sum[1]), vpaddq_u16(sum[2], sum[3])),
                       vpaddq_u16(vpaddq_u16(sum[4], sum[5]), vpaddq_u16(sum[6], sum[7])));
 }
 
-void svt_sad_loop_16xh_sea_neon(const uint8_t* src, uint32_t src_stride, const uint8_t* ref, uint32_t ref_stride,
-                                uint32_t height, const uint16_t* sea, uint32_t sea_bl, uint64_t* best_sad,
-                                int16_t* x_search_center, int16_t* y_search_center, uint32_t src_stride_raw,
-                                uint8_t skip_search_line, int16_t search_area_width, int16_t search_area_height) {
-    assert(height == 8 || height == 16);
-    uint8x16_t     prepared[16];
-    uint16x8_t     top_sum = vdupq_n_u16(0), bottom_sum = vdupq_n_u16(0);
-    const uint32_t half_height = height / 2;
-    // Accumulate pixel pairs in the top and bottom halves independently.
-    // Pair sums are at most 4080; each final 8x8 quadrant fits in uint16_t.
-    for (uint32_t y = 0; y < half_height; ++y) {
-        prepared[y]               = vld1q_u8(src + y * src_stride);
-        prepared[y + half_height] = vld1q_u8(src + (y + half_height) * src_stride);
-        top_sum                   = vpadalq_u8(top_sum, prepared[y]);
-        bottom_sum                = vpadalq_u8(bottom_sum, prepared[y + half_height]);
+// The stored sum covers rows 0 and 2. Add the sum one row below for a full search.
+static inline uint16x8_t sea16_box(const uint16_t* row, uint32_t stride, uint32_t height) {
+    const uint16x8_t even = vld1q_u16(row);
+    return height == 8 ? even : vaddq_u16(even, vld1q_u16(row + stride));
+}
+
+// The box differences bound the SAD from below. Each box contributes at most 32 * 255.
+static inline uint16x8_t sea16_bounds_neon(const uint16x8_t* sums, const uint16_t* sea, uint32_t stride,
+                                           uint32_t height) {
+    uint16x8_t band[4];
+    for (int i = 0; i < 4; ++i) {
+        const uint16_t*  row = sea + 4 * i * stride;
+        const uint16x8_t lo  = vabdq_u16(sums[2 * i], sea16_box(row, stride, height));
+        band[i]              = vabaq_u16(lo, sums[2 * i + 1], sea16_box(row + 8, stride, height));
     }
-    const uint16x8_t pairs     = vpaddq_u16(top_sum, bottom_sum);
-    const uint16x4_t quadrants = vpadd_u16(vget_low_u16(pairs), vget_high_u16(pairs));
-    const uint16x8_t sums[4]   = {vdupq_lane_u16(quadrants, 0),
-                                  vdupq_lane_u16(quadrants, 1),
-                                  vdupq_lane_u16(quadrants, 2),
-                                  vdupq_lane_u16(quadrants, 3)};
-    *best_sad                  = 0xffffff;
+    return vaddq_u16(vaddq_u16(band[0], band[1]), vaddq_u16(band[2], band[3]));
+}
+
+static inline uint32_t sea16_seed_key(const uint16x8_t* sums, const uint16_t* sea, uint32_t stride, uint32_t height,
+                                      uint16_t* bound, int group) {
+    const uint16_t b = vminvq_u16(sea16_bounds_neon(sums, sea, stride, height));
+    bound[group]     = b;
+    return ((uint32_t)b << 16) | (uint32_t)group;
+}
+
+// The low 14 bits hold the raster index, so a minimum also resolves ties.
+static inline uint32_t sea16_group_key_neon(uint16x8_t sad, int group) {
+    const uint32x4_t lane_lo = vcombine_u32(vcreate_u32(0x0000000100000000ull), vcreate_u32(0x0000000300000002ull));
+    const uint32x4_t lane_hi = vcombine_u32(vcreate_u32(0x0000000500000004ull), vcreate_u32(0x0000000700000006ull));
+
+    return ((uint32_t)group << 3) |
+        vminvq_u32(vminq_u32(vorrq_u32(vshll_n_u16(vget_low_u16(sad), 14), lane_lo),
+                             vorrq_u32(vshll_n_u16(vget_high_u16(sad), 14), lane_hi)));
+}
+
+#define SEA_MAX_BATCH_GROUPS 2048
+
+// Keep ties since an earlier position can still beat the seed.
+static inline uint64_t sea16_group_mask(const uint16_t* bound, uint16_t best) {
+    const uint16x8_t limit   = vdupq_n_u16(best);
+    const uint8x16_t pass    = vcombine_u8(vmovn_u16(vcleq_u16(vld1q_u16(bound), limit)),
+                                        vmovn_u16(vcleq_u16(vld1q_u16(bound + 8), limit)));
+    const uint8x8_t  nibbles = vshrn_n_u16(vreinterpretq_u16_u8(pass), 4);
+    return vget_lane_u64(vreinterpret_u64_u8(nibbles), 0) & 0x1111111111111111ULL;
+}
+
+// Start with the smallest lower bound and reject groups that cannot match the best SAD.
+static void sad_loop_16xh_sea_batched_neon(const uint8x16_t* prepared, const uint16x8_t* sums, const uint8_t* ref,
+                                           uint32_t ref_stride, uint32_t height, const uint16_t* sea,
+                                           uint64_t* best_sad, int16_t* x_search_center, int16_t* y_search_center,
+                                           uint32_t src_stride_raw, uint8_t skip_search_line, int groups_per_row,
+                                           int rows) {
+    uint16_t  bound[SEA_MAX_BATCH_GROUPS + 16];
+    const int num_groups = groups_per_row * rows;
+
+    const uint32_t row_step  = skip_search_line ? 2 * src_stride_raw : src_stride_raw;
+    const uint32_t first_row = skip_search_line ? src_stride_raw : 0;
+
+    // Unroll across rows for a search one group wide.
+    uint32_t seed_key = UINT32_MAX;
+    if (groups_per_row == 1) {
+#if defined(__clang__)
+#pragma clang loop unroll_count(2)
+#endif
+        for (int g = 0; g < rows; ++g) {
+            const uint32_t key = sea16_seed_key(sums, sea + first_row + g * row_step, src_stride_raw, height, bound, g);
+            seed_key           = AOMMIN(seed_key, key);
+        }
+    } else {
+        int g = 0;
+        for (int r = 0; r < rows; ++r) {
+            const uint16_t* row = sea + first_row + r * row_step;
+#if defined(__clang__)
+#pragma clang loop unroll_count(2)
+#endif
+            for (int c = 0; c < groups_per_row; ++c, ++g) {
+                const uint32_t key = sea16_seed_key(sums, row + 8 * c, src_stride_raw, height, bound, g);
+                seed_key           = AOMMIN(seed_key, key);
+            }
+        }
+    }
+#define SEA_GROUP_REF(g) (ref + first_row + (uint32_t)((g) / groups_per_row) * row_step + 8 * ((g) % groups_per_row))
+
+    const int seed_g   = (int)(seed_key & 0xffff);
+    uint32_t  best_key = sea16_group_key_neon(
+        sad16xhx8_prepared_neon(prepared, SEA_GROUP_REF(seed_g), ref_stride, height), seed_g);
+    // On equality the seed wins. All earlier groups had a larger lower bound.
+    if ((best_key >> 14) != (seed_key >> 16)) {
+        bound[seed_g] = UINT16_MAX;
+        vst1q_u16(bound + num_groups, vdupq_n_u16(UINT16_MAX));
+        vst1q_u16(bound + num_groups + 8, vdupq_n_u16(UINT16_MAX));
+        for (int i = 0; i < num_groups; i += 16) {
+            uint64_t mask = sea16_group_mask(bound + i, (uint16_t)(best_key >> 14));
+            while (mask) {
+                const int g = i + (svt_ctzll(mask) >> 2);
+                mask &= mask - 1;
+                const uint16x8_t sad = sad16xhx8_prepared_neon(prepared, SEA_GROUP_REF(g), ref_stride, height);
+                const uint32_t   key = sea16_group_key_neon(sad, g);
+                best_key             = key < best_key ? key : best_key;
+            }
+        }
+    }
+#undef SEA_GROUP_REF
+    const int g      = (int)((best_key & 0x3fff) >> 3);
+    const int row    = g / groups_per_row;
+    *best_sad        = best_key >> 14;
+    *x_search_center = (int16_t)(8 * (g - row * groups_per_row) + (int)(best_key & 7));
+    *y_search_center = (int16_t)(skip_search_line ? 2 * row + 1 : row);
+}
+
+static void sad_loop_16xh_sea_raster_neon(const uint8x16_t* prepared, const uint16x8_t* sums, const uint8_t* ref,
+                                          uint32_t ref_stride, uint32_t height, const uint16_t* sea, uint64_t* best_sad,
+                                          int16_t* x_search_center, int16_t* y_search_center, uint32_t src_stride_raw,
+                                          uint8_t skip_search_line, int16_t search_area_width,
+                                          int16_t search_area_height) {
+    *best_sad = 0xffffff;
     for (int y = 0; y < search_area_height; ++y, ref += src_stride_raw, sea += src_stride_raw) {
         if (skip_search_line && !(y & 1)) {
             continue;
         }
         int x = 0;
         for (; x + 8 <= search_area_width; x += 8) {
-            // Triangle inequality on four quadrants gives a lower bound for
-            // each SAD. Unsigned lanes also handle bounds above 32767 exactly.
-            const uint16x8_t top = vaddq_u16(vabdq_u16(sums[0], vld1q_u16(sea + x)),
-                                             vabdq_u16(sums[1], vld1q_u16(sea + x + 8)));
-            const uint16x8_t bot = vaddq_u16(vabdq_u16(sums[2], vld1q_u16(sea + x + sea_bl)),
-                                             vabdq_u16(sums[3], vld1q_u16(sea + x + sea_bl + 8)));
-            if (vminvq_u16(vaddq_u16(top, bot)) >= *best_sad) {
+            if (vminvq_u16(sea16_bounds_neon(sums, sea + x, src_stride_raw, height)) >= *best_sad) {
                 continue;
             }
             const uint32_t half = height / 2;
@@ -1253,5 +1339,63 @@ void svt_sad_loop_16xh_sea_neon(const uint8_t* src, uint32_t src_stride, const u
                 return;
             }
         }
+    }
+}
+
+void svt_sad_loop_16xh_sea_neon(const uint8_t* src, uint32_t src_stride, const uint8_t* ref, uint32_t ref_stride,
+                                uint32_t height, const uint16_t* sea, uint64_t* best_sad, int16_t* x_search_center,
+                                int16_t* y_search_center, uint32_t src_stride_raw, uint8_t skip_search_line,
+                                int16_t search_area_width, int16_t search_area_height) {
+    assert(height == 8 || height == 16);
+    uint8x16_t     prepared[16];
+    uint16x8_t     sums[8];
+    uint16x8_t     acc[4]      = {vdupq_n_u16(0), vdupq_n_u16(0), vdupq_n_u16(0), vdupq_n_u16(0)};
+    const uint32_t band_height = height / 4;
+    for (uint32_t i = 0; i < band_height; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            const uint32_t y = i + j * band_height;
+            prepared[y]      = vld1q_u8(src + y * src_stride);
+            acc[j]           = vpadalq_u8(acc[j], prepared[y]);
+        }
+    }
+    for (int j = 0; j < 4; j += 2) {
+        const uint16x8_t pairs = vpaddq_u16(acc[j], acc[j + 1]);
+        const uint16x4_t boxes = vpadd_u16(vget_low_u16(pairs), vget_high_u16(pairs));
+        sums[2 * j]            = vdupq_lane_u16(boxes, 0);
+        sums[2 * j + 1]        = vdupq_lane_u16(boxes, 1);
+        sums[2 * j + 2]        = vdupq_lane_u16(boxes, 2);
+        sums[2 * j + 3]        = vdupq_lane_u16(boxes, 3);
+    }
+
+    const int groups_per_row = search_area_width >> 3;
+    const int rows           = skip_search_line ? search_area_height >> 1 : search_area_height;
+    if (!(search_area_width & 7) && groups_per_row > 0 && rows > 0 && groups_per_row * rows <= SEA_MAX_BATCH_GROUPS) {
+        sad_loop_16xh_sea_batched_neon(prepared,
+                                       sums,
+                                       ref,
+                                       ref_stride,
+                                       height,
+                                       sea,
+                                       best_sad,
+                                       x_search_center,
+                                       y_search_center,
+                                       src_stride_raw,
+                                       skip_search_line,
+                                       groups_per_row,
+                                       rows);
+    } else {
+        sad_loop_16xh_sea_raster_neon(prepared,
+                                      sums,
+                                      ref,
+                                      ref_stride,
+                                      height,
+                                      sea,
+                                      best_sad,
+                                      x_search_center,
+                                      y_search_center,
+                                      src_stride_raw,
+                                      skip_search_line,
+                                      search_area_width,
+                                      search_area_height);
     }
 }

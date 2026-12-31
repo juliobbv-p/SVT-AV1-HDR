@@ -799,22 +799,14 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
             if (!pcs->enable_me_16x16) {
                 me_mb_offset = (me_mb_offset - 1) / 4;
             }
-            const MeSbResults* me_results = pcs->pa_me_data->me_results[sb_index];
-            const MeCandidate* me_block_results =
-                &me_results->me_candidate_array[me_mb_offset * pcs->pa_me_data->max_cand];
-            const uint8_t total_me_cnt = pcs->slice_type == I_SLICE
-                ? 0
-                : me_results->total_me_candidate_index[me_mb_offset];
-
-            for (uint32_t me_cand_i = 0; me_cand_i < total_me_cnt; ++me_cand_i) {
-                const MeCandidate* me_cand = &me_block_results[me_cand_i];
-                //consider only single refs
-                if (me_cand->direction > 1) {
-                    continue;
-                }
-
-                const uint32_t list_index    = me_cand->direction;
-                const uint32_t ref_pic_index = list_index == 0 ? me_cand->ref_idx_l0 : me_cand->ref_idx_l1;
+            const MeSbResults      me_results = pcs->slice_type == I_SLICE ? (MeSbResults){0}
+                                                                           : svt_aom_me_sb(pcs->pa_me_data, sb_index);
+            const MeCandidateList* me_list    = pcs->slice_type == I_SLICE ? &svt_aom_me_lists[0]
+                                                                           : svt_aom_me_list(me_results, me_mb_offset);
+            for (uint32_t me_cand_i = 0; me_cand_i < me_list->single_count; ++me_cand_i) {
+                const MeCandidate* me_cand       = &me_list->candidates[me_cand_i];
+                const uint32_t     list_index    = me_cand->direction;
+                const uint32_t     ref_pic_index = list_index == 0 ? me_cand->ref_idx_l0 : me_cand->ref_idx_l1;
                 //exclude this cand if the reference is within the sliding window and does not have valid TPL recon data
                 const int32_t ref_grp_idx = pcs->tpl_data.ref_tpl_group_idx[list_index][ref_pic_index];
                 if (ref_grp_idx > 0 && pcs->tpl_data.base_pcs->tpl_valid_pic[ref_grp_idx] == 0) {
@@ -823,8 +815,8 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
                 const uint32_t rf_idx    = svt_get_ref_frame_type(list_index, ref_pic_index) - 1;
                 const uint32_t me_offset = me_mb_offset * pcs->pa_me_data->max_refs +
                     (list_index ? pcs->pa_me_data->max_l0 : 0) + ref_pic_index;
-                x_curr_mv = (me_results->me_mv_array[me_offset].x) * 8;
-                y_curr_mv = (me_results->me_mv_array[me_offset].y) * 8;
+                x_curr_mv = (me_results.me_mv_array[me_offset].x) * 8;
+                y_curr_mv = (me_results.me_mv_array[me_offset].y) * 8;
 
                 ref_pic_ptr =
                     (EbPictureBufferDesc*)pcs->tpl_data.tpl_ref_ds_ptr_array[list_index][ref_pic_index].picture_ptr;

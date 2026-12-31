@@ -389,19 +389,14 @@ typedef struct TileGroupInfo {
 } TileGroupInfo;
 
 typedef struct MotionEstimationData {
-    EbDctor       dctor;
-    MeSbResults** me_results;
-    // Per-SB ME arrays backed by one allocation each across all SBs (borrowed by each
-    // MeSbResults), instead of 3 allocations per SB. Freed in the parent-PCS dctor.
-    Mv*          me_sb_mv_pool;
-    MeCandidate* me_sb_cand_pool;
-    uint8_t*     me_sb_totidx_pool;
-    uint16_t     b64_total_count;
-    uint16_t     init_b64_total_count;
-    uint8_t      max_cand; // total max me candidates given the active references
-    uint8_t      max_refs; // total max active references
-    uint8_t      max_l0; // max active refs in L0
-    TplStats**   tpl_stats;
+    EbDctor   dctor;
+    uint8_t   pus_per_sb;
+    Mv*       me_sb_mv_pool;
+    uint16_t* me_list_indices;
+    uint8_t   max_refs; // MV stride per PU in the current picture
+    uint8_t   max_l0; // offset of L1 within that stride
+
+    TplStats** tpl_stats;
     // False until tpl_mc_flow() fills tpl_stats for this picture; a pooled object still holds the
     // previous tenant's stale values, lazy rewrite
     bool tpl_stats_valid;
@@ -414,6 +409,13 @@ typedef struct MotionEstimationData {
     double* tpl_sb_rdmult_scaling_factors;
     double* ssim_rdmult_scaling_factors;
 } MotionEstimationData;
+
+// Each picture uses only the prefix for its active references.
+static INLINE MeSbResults svt_aom_me_sb(const MotionEstimationData* me, uint32_t sb) {
+    const size_t      pu     = (size_t)sb * me->pus_per_sb;
+    const MeSbResults result = {me->me_list_indices + pu, me->me_sb_mv_pool + pu * me->max_refs};
+    return result;
+}
 
 typedef struct TplControls {
     uint8_t        enable; // 0: TPL OFF; 1: TPL ON
@@ -839,7 +841,6 @@ typedef struct PictureParentControlSet {
 
     EbPictureBufferDesc* non_tf_input;
     // Motion Estimation Results
-    uint8_t   max_number_of_pus_per_sb;
     uint32_t* rc_me_distortion;
     uint8_t*  rc_me_allow_gm;
 
@@ -1244,12 +1245,9 @@ EbErrorType svt_aom_picture_control_set_creator(EbPtr* object_dbl_ptr, EbPtr obj
 EbErrorType svt_aom_recon_coef_creator(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr);
 EbErrorType svt_aom_picture_parent_control_set_creator(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr);
 EbErrorType svt_aom_me_creator(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr);
-EbErrorType svt_aom_me_sb_results_ctor(MeSbResults* obj_ptr, PictureControlSetInitData* init_data_ptr,
-                                       MotionEstimationData* me_data, uint16_t sb_index, uint16_t all_sb);
 EbErrorType ppcs_update_param(PictureParentControlSet* ppcs);
 EbErrorType svt_aom_setup_mi_grid(PictureControlSet* pcs, uint32_t sb_size);
 EbErrorType pcs_update_param(PictureControlSet* pcs, int8_t enc_mode);
-EbErrorType me_update_param(MotionEstimationData* me_data, struct SequenceControlSet* scs);
 void        me_reset_carryover(MotionEstimationData* me_data);
 EbErrorType recon_coef_update_param(EncDecSet* recon_coef, struct SequenceControlSet* scs);
 bool        svt_aom_is_pic_skipped(PictureParentControlSet* pcs);

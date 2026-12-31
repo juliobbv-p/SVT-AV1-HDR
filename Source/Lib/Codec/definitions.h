@@ -2189,9 +2189,6 @@ typedef struct StatStruct {
     uint8_t    temporal_layer_index;
 } StatStruct;
 
-extern const uint8_t me_idx_85_8x8_to_16x16_conversion[64];
-extern const uint8_t me_idx_16x16_to_parent_32x32_conversion[16];
-
 typedef enum IntrabcMotionDirection
 {
     IBC_MOTION_ABOVE,

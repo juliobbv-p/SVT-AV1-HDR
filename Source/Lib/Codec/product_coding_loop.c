@@ -65,51 +65,18 @@ static const EbFastCostFunc   av1_product_fast_cost_func_table[2]       = {
 
 static void determine_best_references(PictureControlSet* pcs, ModeDecisionContext* ctx, MvReferenceFrame* ref_arr,
                                       uint8_t* tot_ref) {
-    const MeSbResults* sb_results   = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-    const uint8_t      total_me_cnt = sb_results->total_me_candidate_index[ctx->me_block_offset];
-    const MeCandidate* me_results   = &sb_results->me_candidate_array[ctx->me_cand_offset];
-
-    uint8_t is_last_added     = 0;
-    uint8_t is_bwd_added      = 0;
-    uint8_t is_last_bwd_added = 0;
-
-    uint8_t ri = 0;
-    for (uint8_t me_index = 0; me_index < total_me_cnt; ++me_index) {
-        const MeCandidate* cand = &me_results[me_index];
-        if (cand->direction == 0) {
-            ref_arr[ri++] = svt_get_ref_frame_type(REF_LIST_0, cand->ref_idx_l0);
-
-            is_last_added = (cand->ref_idx_l0 == 0) ? 1 : is_last_added;
-        }
-
-        else if (cand->direction == 1) {
-            ref_arr[ri++] = svt_get_ref_frame_type(REF_LIST_1, cand->ref_idx_l1);
-
-            is_bwd_added = (cand->ref_idx_l1 == 0) ? 1 : is_bwd_added;
-        }
-
-        else if (cand->direction == 2) {
-            MvReferenceFrame rf[2];
-            rf[0] = svt_get_ref_frame_type(cand->ref0_list, cand->ref_idx_l0);
-            rf[1] = svt_get_ref_frame_type(cand->ref1_list, cand->ref_idx_l1);
-
-            {
-                ref_arr[ri++]     = av1_ref_frame_type(rf);
-                is_last_bwd_added = (rf[0] == LAST_FRAME && rf[1] == BWDREF_FRAME) ? 1 : is_last_bwd_added;
-            }
-        } else {
-            svt_aom_assert_err(0, "corrupted me resutls");
-        }
-    }
-
+    const MeSbResults      sb   = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+    const MeCandidateList* list = svt_aom_me_list(sb, ctx->me_block_offset);
+    uint8_t                ri   = list->count;
+    memcpy(ref_arr, list->types, ri * sizeof(*ref_arr));
     if (pcs->slice_type == B_SLICE) {
-        if (!is_last_added && pcs->ppcs->ref_list0_count_try) {
+        if (!(list->single_ref_mask & 1) && pcs->ppcs->ref_list0_count_try) {
             ref_arr[ri++] = LAST_FRAME;
         }
-        if (!is_bwd_added && pcs->ppcs->ref_list1_count_try) {
+        if (!(list->single_ref_mask & 0x10) && pcs->ppcs->ref_list1_count_try) {
             ref_arr[ri++] = BWDREF_FRAME;
         }
-        if (!is_last_bwd_added && pcs->ppcs->ref_list0_count_try && pcs->ppcs->ref_list1_count_try) {
+        if ((list->ref_mask & 0x11) != 0x11 && pcs->ppcs->ref_list0_count_try && pcs->ppcs->ref_list1_count_try) {
             ref_arr[ri++] = LAST_BWD_FRAME;
         }
     }
@@ -2285,83 +2252,63 @@ static void derive_me_offsets(const SequenceControlSet* scs, PictureControlSet* 
     }
 
     assert(ctx->me_block_offset != (uint32_t)(-1));
-    ctx->me_cand_offset = ctx->me_block_offset * pcs->ppcs->pa_me_data->max_cand;
 }
 
-#define MAX_MD_NSQ_SARCH_MVC_CNT 6
+// One square predictor, up to four subblocks and the zero MV.
+#define MAX_NSQ_MVS 6
+
+static INLINE int add_nsq_mv(Mv* candidates, int count, Mv mv) {
+    for (int i = 0; i < count; i++) {
+        if (candidates[i].as_int == mv.as_int) {
+            return count;
+        }
+    }
+    assert(count < MAX_NSQ_MVS);
+    candidates[count] = mv;
+    return count + 1;
+}
 
 static void md_nsq_motion_search(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic,
-                                 uint32_t input_origin_index, MvReferenceFrame rf, const MeSbResults* me_results,
+                                 uint32_t input_origin_index, MvReferenceFrame rf, const MeSbResults me_results,
                                  int16_t* me_mv_x, int16_t* me_mv_y) {
     assert(rf < REF_FRAMES); // Must be unipred
-    const uint8_t list_idx = get_list_idx(rf);
-    const uint8_t ref_idx  = get_ref_frame_idx(rf);
-    // Step 0: derive the MVC list for the NSQ search; 1 SQ MV (default MV for NSQ) and up to 4 sub-block MV(s) (e.g. if 16x8 then 2 8x8, if 32x8 then 4 8x8)
-    int16_t       mvc_x_array[MAX_MD_NSQ_SARCH_MVC_CNT];
-    int16_t       mvc_y_array[MAX_MD_NSQ_SARCH_MVC_CNT];
-    int8_t        mvc_count = 0;
-    const uint8_t max_refs  = pcs->ppcs->pa_me_data->max_refs;
-    const uint8_t max_l0    = pcs->ppcs->pa_me_data->max_l0;
-    bool          is_present;
+    const uint8_t list_idx   = get_list_idx(rf);
+    const uint8_t ref_idx    = get_ref_frame_idx(rf);
+    const int     ref_offset = (list_idx ? pcs->ppcs->pa_me_data->max_l0 : 0) + ref_idx;
+    const int     max_refs   = pcs->ppcs->pa_me_data->max_refs;
+    Mv            candidates[MAX_NSQ_MVS];
+    candidates[0]    = (Mv){{*me_mv_x, *me_mv_y}};
+    int count        = 1;
     ctx->enable_psad = ctx->md_nsq_me_ctrls.enable_psad;
-    // SQ MV (default MVC for NSQ)
-    mvc_x_array[mvc_count] = *me_mv_x;
-    mvc_y_array[mvc_count] = *me_mv_y;
-    mvc_count++;
-    if ((ctx->blk_geom->bwidth != 4 && ctx->blk_geom->bheight != 4) && ctx->blk_geom->sq_size >= 16) {
-        uint8_t       min_size      = MIN(ctx->blk_geom->bwidth, ctx->blk_geom->bheight);
-        const uint8_t number_of_pus = pcs->ppcs->enable_me_16x16
-            ? pcs->ppcs->enable_me_8x8 ? pcs->ppcs->max_number_of_pus_per_sb : MAX_SB64_PU_COUNT_NO_8X8
-            : MAX_SB64_PU_COUNT_WO_16X16;
-        // Origin of the current block relative to its parent 64x64 block
-        const Position blk_geom_offset = {.x = ctx->blk_org_x - ctx->sb_origin_x - ctx->geom_offset_x,
-                                          .y = ctx->blk_org_y - ctx->sb_origin_y - ctx->geom_offset_y};
-        // Derive the sub-block(s) MVs (additional MVC for NSQ)
-        for (uint32_t block_index = 0; block_index < number_of_pus; block_index++) {
-            if ((min_size == partition_width[block_index] || min_size == partition_height[block_index]) &&
-                ((pu_search_index_map[block_index][0] >= (unsigned)blk_geom_offset.x) &&
-                 (pu_search_index_map[block_index][0] < (unsigned)blk_geom_offset.x + ctx->blk_geom->bwidth)) &&
-                ((pu_search_index_map[block_index][1] >= (unsigned)blk_geom_offset.y) &&
-                 (pu_search_index_map[block_index][1] < (unsigned)blk_geom_offset.y + ctx->blk_geom->bheight)) &&
-                svt_aom_is_me_data_present(
-                    block_index, block_index * pcs->ppcs->pa_me_data->max_cand, me_results, list_idx, ref_idx)) {
-                if (list_idx == 0) {
-                    mvc_x_array[mvc_count] = (me_results->me_mv_array[block_index * max_refs + ref_idx].x) * 8;
-                    mvc_y_array[mvc_count] = (me_results->me_mv_array[block_index * max_refs + ref_idx].y) * 8;
-                } else {
-                    mvc_x_array[mvc_count] = (me_results->me_mv_array[block_index * max_refs + max_l0 + ref_idx].x) * 8;
-                    mvc_y_array[mvc_count] = (me_results->me_mv_array[block_index * max_refs + max_l0 + ref_idx].y) * 8;
-                }
-                is_present = 0;
-                for (int16_t mvc_index = 0; mvc_index < mvc_count; mvc_index++) {
-                    if (mvc_x_array[mvc_count] == mvc_x_array[mvc_index] &&
-                        mvc_y_array[mvc_count] == mvc_y_array[mvc_index]) {
-                        is_present = 1;
-                        break;
-                    }
-                }
-                if (!is_present) {
-                    mvc_count++;
+
+    const BlockGeom* geom     = ctx->blk_geom;
+    const int        min_size = AOMMIN(geom->bwidth, geom->bheight);
+    if (min_size >= 8 && geom->sq_size >= 16) {
+        const int num_pus = svt_aom_me_pu_count(pcs->ppcs->enable_me_8x8, pcs->ppcs->enable_me_16x16);
+
+        // Visit only square PUs whose origin lies in this partition.
+        const int log2_size = svt_log2f(AOMMIN(64, min_size));
+        const int size      = 1 << log2_size;
+        const int x0        = ctx->blk_org_x - ctx->sb_origin_x - ctx->geom_offset_x;
+        const int y0        = ctx->blk_org_y - ctx->sb_origin_y - ctx->geom_offset_y;
+        const int x_start   = x0 < 0 ? 64 : ALIGN_POWER_OF_TWO(x0, log2_size);
+        const int y_start   = y0 < 0 ? 64 : ALIGN_POWER_OF_TWO(y0, log2_size);
+        const int x_end     = AOMMIN(x0 + geom->bwidth, 64);
+        const int y_end     = AOMMIN(y0 + geom->bheight, 64);
+        for (int y = y_start; y < y_end; y += size) {
+            for (int x = x_start; x < x_end; x += size) {
+                const int pu = svt_aom_me_pu_index(x, y, log2_size);
+                if (pu < num_pus && svt_aom_me_has_ref(me_results, pu, list_idx, ref_idx)) {
+                    const Mv mv = me_results.me_mv_array[pu * max_refs + ref_offset];
+                    count       = add_nsq_mv(candidates, count, (Mv){{mv.x * 8, mv.y * 8}});
                 }
             }
         }
     }
-    mvc_x_array[mvc_count] = 0;
-    mvc_y_array[mvc_count] = 0;
+    count = add_nsq_mv(candidates, count, (Mv){{0, 0}});
 
-    is_present = 0;
-    for (int16_t mvc_index = 0; mvc_index < mvc_count; mvc_index++) {
-        if (mvc_x_array[mvc_count] == mvc_x_array[mvc_index] && mvc_y_array[mvc_count] == mvc_y_array[mvc_index]) {
-            is_present = 1;
-            break;
-        }
-    }
-    if (!is_present) {
-        mvc_count++;
-    }
-    // Search Center
-    int16_t              search_center_mvx  = mvc_x_array[0];
-    int16_t              search_center_mvy  = mvc_y_array[0];
+    int16_t              search_center_mvx  = *me_mv_x;
+    int16_t              search_center_mvy  = *me_mv_y;
     uint32_t             search_center_cost = (uint32_t)~0;
     uint8_t              hbd_md             = EB_8_BIT_MD;
     EbReferenceObject*   ref_obj            = pcs->ref_pic_ptr_array[list_idx][ref_idx]->object_ptr;
@@ -2371,18 +2318,17 @@ static void md_nsq_motion_search(PictureControlSet* pcs, ModeDecisionContext* ct
     // -------
     svt_aom_use_scaled_rec_refs_if_needed(pcs, input_pic, ref_obj, &ref_pic, hbd_md);
 
-    for (int16_t mvc_index = 0; mvc_index < mvc_count; mvc_index++) {
-        // Round-up the search center to the closest integer
-        mvc_x_array[mvc_index] = (mvc_x_array[mvc_index] + 4) & ~0x07;
-        mvc_y_array[mvc_index] = (mvc_y_array[mvc_index] + 4) & ~0x07;
+    for (int i = 0; i < count; ++i) {
+        const int16_t mv_x = (candidates[i].x + 4) & ~7;
+        const int16_t mv_y = (candidates[i].y + 4) & ~7;
         md_full_pel_search(pcs,
                            ctx,
                            input_pic,
                            ref_pic,
                            input_origin_index,
                            ctx->md_nsq_me_ctrls.dist_type,
-                           mvc_x_array[mvc_index],
-                           mvc_y_array[mvc_index],
+                           mv_x,
+                           mv_y,
                            0,
                            0,
                            0,
@@ -2956,9 +2902,9 @@ static void read_refine_me_mvs_light_pd1(PictureControlSet* pcs, EbPictureBuffer
     // init best ME cost to MAX
     ctx->md_me_dist = (uint32_t)~0;
     // Get the ME MV
-    const MeSbResults* me_results = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-    const BlockGeom*   blk_geom   = ctx->blk_geom;
-    const uint8_t      max_l0     = pcs->ppcs->pa_me_data->max_l0;
+    const MeSbResults me_results = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+    const BlockGeom*  blk_geom   = ctx->blk_geom;
+    const uint8_t     max_l0     = pcs->ppcs->pa_me_data->max_l0;
 
     const bool subpel_enabled = ctx->md_subpel_me_ctrls.enabled;
 
@@ -2973,7 +2919,7 @@ static void read_refine_me_mvs_light_pd1(PictureControlSet* pcs, EbPictureBuffer
             const uint8_t list = get_list_idx(rf[0]);
             const uint8_t ref  = get_ref_frame_idx(rf[0]);
 
-            if (svt_aom_is_me_data_present(ctx->me_block_offset, ctx->me_cand_offset, me_results, list, ref)) {
+            if (svt_aom_me_has_ref(me_results, ctx->me_block_offset, list, ref)) {
                 EbPictureBufferDesc* ref_pic = svt_aom_get_ref_pic_buffer(pcs, rf[0]);
                 EbReferenceObject*   ref_obj = pcs->ref_pic_ptr_array[list][ref]->object_ptr;
                 // -------
@@ -2982,7 +2928,7 @@ static void read_refine_me_mvs_light_pd1(PictureControlSet* pcs, EbPictureBuffer
                 svt_aom_use_scaled_rec_refs_if_needed(
                     pcs, input_pic, ref_obj, &ref_pic, SVT_EFFECTIVE_HBD_MD(ctx->hbd_md));
 
-                const Mv* me_mv_array_base = me_results->me_mv_array +
+                const Mv* me_mv_array_base = me_results.me_mv_array +
                     (ctx->me_block_offset * pcs->ppcs->pa_me_data->max_refs + ref);
                 const Mv mv_cand = me_mv_array_base[list ? max_l0 : 0];
                 Mv       me_mv   = {{mv_cand.x * 8, mv_cand.y * 8}};
@@ -3038,9 +2984,9 @@ static void read_refine_me_mvs(PictureControlSet* pcs, ModeDecisionContext* ctx,
     const BlockGeom*     blk_geom  = ctx->blk_geom;
 
     // Update input origin
-    const uint32_t     input_origin_index = (ctx->blk_org_y) * input_pic->y_stride + (ctx->blk_org_x);
-    const MeSbResults* me_results         = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-    const uint8_t      max_l0             = pcs->ppcs->pa_me_data->max_l0;
+    const uint32_t    input_origin_index = (ctx->blk_org_y) * input_pic->y_stride + (ctx->blk_org_x);
+    const MeSbResults me_results         = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+    const uint8_t     max_l0             = pcs->ppcs->pa_me_data->max_l0;
 
     const bool blk_avail_sqi     = pc_tree->tested_blk[PART_N][0];
     const bool b_w_ne_h          = blk_geom->bwidth != blk_geom->bheight;
@@ -3068,7 +3014,7 @@ static void read_refine_me_mvs(PictureControlSet* pcs, ModeDecisionContext* ctx,
             svt_aom_use_scaled_rec_refs_if_needed(pcs, input_pic, ref_obj, &ref_pic, hbd_md);
 
             // Get the ME MV
-            if (svt_aom_is_me_data_present(ctx->me_block_offset, ctx->me_cand_offset, me_results, list, ref)) {
+            if (svt_aom_me_has_ref(me_results, ctx->me_block_offset, list, ref)) {
                 Mv me_mv;
                 if (blk_avail_sqi &&
                     // If NSQ then use the MV of SQ as default MV center
@@ -3081,7 +3027,7 @@ static void read_refine_me_mvs(PictureControlSet* pcs, ModeDecisionContext* ctx,
                     me_mv.x = (ctx->sq_sb_me_mv[list][ref].x + 4) & ~0x07;
                     me_mv.y = (ctx->sq_sb_me_mv[list][ref].y + 4) & ~0x07;
                 } else {
-                    const Mv* me_mv_array_base = me_results->me_mv_array +
+                    const Mv* me_mv_array_base = me_results.me_mv_array +
                         (ctx->me_block_offset * pcs->ppcs->pa_me_data->max_refs + ref);
                     const Mv mv_cand = me_mv_array_base[list ? max_l0 : 0];
                     me_mv.x          = mv_cand.x * 8;
@@ -3262,9 +3208,9 @@ static void perform_md_reference_pruning(PictureControlSet* pcs, ModeDecisionCon
             best_mvp_distortion = ctx->best_fp_mvp_dist[list_idx][ref_idx];
 
             // Evaluate the PA_ME MVs (if available)
-            uint32_t           pa_me_distortion = (uint32_t)~0; //any non zero value
-            const MeSbResults* me_results       = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-            if (svt_aom_is_me_data_present(ctx->me_block_offset, ctx->me_cand_offset, me_results, list_idx, ref_idx)) {
+            uint32_t          pa_me_distortion = (uint32_t)~0; //any non zero value
+            const MeSbResults me_results       = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+            if (svt_aom_me_has_ref(me_results, ctx->me_block_offset, list_idx, ref_idx)) {
                 //uint32_t pa_me_distortion = ctx->post_subpel_me_mv_cost[][];
                 pa_me_distortion = ctx->fp_me_dist[list_idx][ref_idx];
             }
@@ -3479,10 +3425,9 @@ static void pme_search(PictureControlSet* pcs, ModeDecisionContext* ctx, EbPictu
                 continue;
             }
             // Get the ME MV
-            const MeSbResults* me_results = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
+            const MeSbResults me_results = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
 
-            uint8_t me_data_present = svt_aom_is_me_data_present(
-                ctx->me_block_offset, ctx->me_cand_offset, me_results, list_idx, ref_idx);
+            uint8_t me_data_present = svt_aom_me_has_ref(me_results, ctx->me_block_offset, list_idx, ref_idx);
 
             if (me_data_present) {
                 // Early MVP vs. ME_MV check; do not perform PME search for blocks that have a valid ME_MV unless the ME_MV has a different direction than all MVP(s) and the ME_MV mag is higher than MV_TH (not around(0,0))
@@ -8721,14 +8666,14 @@ static void compute_lpd0_cost_inter(PictureControlSet* pcs, ModeDecisionContext*
     ctx->me_sb_addr      = ctx->sb_ptr->index;
     ctx->me_block_offset = svt_aom_get_me_block_offset(
         ctx->blk_org_x, ctx->blk_org_y, ctx->blk_geom->bsize, pcs->ppcs->enable_me_8x8, pcs->ppcs->enable_me_16x16);
-    ctx->me_cand_offset = ctx->me_block_offset * pcs->ppcs->pa_me_data->max_cand;
 
     const uint32_t input_origin_index = (ctx->blk_org_y) * input_pic->y_stride + (ctx->blk_org_x);
     uint8_t* const src_y              = input_pic->y_buffer + input_origin_index;
 
-    const MeSbResults*      me_results       = pcs->ppcs->pa_me_data->me_results[ctx->me_sb_addr];
-    const uint8_t           total_me_cnt     = me_results->total_me_candidate_index[ctx->me_block_offset];
-    const MeCandidate*      me_block_results = &me_results->me_candidate_array[ctx->me_cand_offset];
+    const MeSbResults       me_results       = svt_aom_me_sb(pcs->ppcs->pa_me_data, ctx->me_sb_addr);
+    const MeCandidateList*  me_list          = svt_aom_me_list(me_results, ctx->me_block_offset);
+    const uint8_t           total_me_cnt     = me_list->single_count;
+    const MeCandidate*      me_block_results = me_list->candidates;
     const uint8_t           max_refs         = pcs->ppcs->pa_me_data->max_refs;
     const uint8_t           max_l0           = pcs->ppcs->pa_me_data->max_l0;
     const AomVarianceFnPtr* fn_ptr           = &svt_aom_mefn_ptr[ctx->blk_geom->bsize];
@@ -8740,16 +8685,12 @@ static void compute_lpd0_cost_inter(PictureControlSet* pcs, ModeDecisionContext*
         const MeCandidate* me_cand   = &me_block_results[me_idx];
         const uint8_t      direction = me_cand->direction;
 
-        if (direction == BI_PRED) {
-            continue;
-        }
-
         const uint8_t list_idx = direction;
         const uint8_t ref_idx  = direction ? me_cand->ref_idx_l1 : me_cand->ref_idx_l0;
 
         const uint32_t mv_arr_idx = ctx->me_block_offset * max_refs + (direction ? max_l0 : 0) + ref_idx;
-        int16_t        mv_x       = me_results->me_mv_array[mv_arr_idx].x * 8;
-        int16_t        mv_y       = me_results->me_mv_array[mv_arr_idx].y * 8;
+        int16_t        mv_x       = me_results.me_mv_array[mv_arr_idx].x * 8;
+        int16_t        mv_y       = me_results.me_mv_array[mv_arr_idx].y * 8;
 
         const MvReferenceFrame ref_frame = svt_get_ref_frame_type(list_idx, ref_idx);
         EbReferenceObject*     ref_obj   = (EbReferenceObject*)pcs->ref_pic_ptr_array[list_idx][ref_idx]->object_ptr;
@@ -9480,9 +9421,8 @@ static void md_encode_block_light_pd1(PictureControlSet* pcs, ModeDecisionContex
         ctx->blk_org_x, ctx->blk_org_y, ctx->blk_geom->bsize, pcs->ppcs->enable_me_8x8, pcs->ppcs->enable_me_16x16);
 
     // derive me offsets
-    ctx->geom_offset_x  = 0;
-    ctx->geom_offset_y  = 0;
-    ctx->me_cand_offset = ctx->me_block_offset * pcs->ppcs->pa_me_data->max_cand;
+    ctx->geom_offset_x = 0;
+    ctx->geom_offset_y = 0;
 
     ctx->tot_ref_frame_types = pcs->ppcs->tot_ref_frame_types;
     memcpy(ctx->ref_frame_type_arr, pcs->ppcs->ref_frame_type_arr, sizeof(MvReferenceFrame) * MODE_CTX_REF_FRAMES);
