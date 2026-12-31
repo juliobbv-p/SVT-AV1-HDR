@@ -75,9 +75,24 @@ typedef struct EntropyCodingContext {
     uint8_t cached_sign[MAX_TX_SQUARE];
 } EntropyCodingContext;
 
+static INLINE bool can_pipeline_ec(const SequenceControlSet* scs) {
+    return scs->lp > 1 && scs->enc_ctx->recode_loop == DISALLOW_RECODE && scs->static_config.resize_mode == RESIZE_NONE;
+}
+
 static INLINE bool svt_aom_use_avif_row_fifos(const SequenceControlSet* scs) {
-    return scs->static_config.avif && scs->lp > 1 && scs->enc_ctx->recode_loop == DISALLOW_RECODE &&
-        scs->static_config.resize_mode == RESIZE_NONE;
+    return scs->static_config.avif && can_pipeline_ec(scs);
+}
+
+// Tile syntax can be ready before the reconstructed reference. The writer waits for both.
+static INLINE bool svt_aom_pipeline_ref_ec(const PictureControlSet* pcs) {
+#if CONFIG_ENABLE_RESTORATION
+    const PictureParentControlSet* ppcs = pcs->ppcs;
+    return can_pipeline_ec(pcs->scs) && !pcs->scs->static_config.avif && ppcs->is_ref && ppcs->enable_restoration &&
+        !ppcs->frm_hdr.allow_intrabc && !ppcs->frame_superres_enabled && !ppcs->superres_total_recode_loop;
+#else
+    (void)pcs;
+    return false;
+#endif
 }
 
 static INLINE bool svt_aom_avif_ec_can_overlap(const PictureParentControlSet* ppcs) {
@@ -88,7 +103,7 @@ static INLINE bool svt_aom_avif_ec_can_overlap(const PictureParentControlSet* pp
 static INLINE void svt_aom_post_ec_result(EbFifo* fifo, EbObjectWrapper* pcs_wrapper, uint16_t tile_index,
                                           uint16_t row_end, bool cdef_syntax_ready) {
     PictureControlSet* pcs = (PictureControlSet*)pcs_wrapper->object_ptr;
-    if (svt_aom_use_avif_row_fifos(pcs->scs)) {
+    if (svt_aom_use_avif_row_fifos(pcs->scs) || svt_aom_pipeline_ref_ec(pcs)) {
         EntropyTileInfo* tile = pcs->ec_info[tile_index];
         svt_block_on_mutex(pcs->entropy_coding_pic_mutex);
         const bool busy = tile->coded_rows < tile->ready_rows;

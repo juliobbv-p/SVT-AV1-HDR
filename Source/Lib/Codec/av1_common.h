@@ -79,7 +79,6 @@ typedef struct Av1Common {
     //    SeqHeader                       *seq_header_ptr;
     WnFilterCtrls wn_filter_ctrls;
     SgFilterCtrls sg_filter_ctrls;
-    uint8_t       use_boundaries_in_rest_search; // Use boundary pixels in restoration filtering search
 
     FrameSize frm_size;
     TilesInfo tiles_info;

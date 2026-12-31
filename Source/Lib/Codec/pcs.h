@@ -175,21 +175,17 @@ typedef struct PictureControlSet {
     // per-sb mse pointer arrays (into mse_seg). Allocated once with the pcs instead of per frame.
     int32_t*   cdef_sb_index;
     uint64_t** cdef_mse_ptr[2];
-    // Persistent apply scratch (svt_av1_cdef_frame): line/col border buffers + row-filtered flags,
-    // lazily (re)allocated on grow instead of malloc/free every frame. Sizes track the current alloc.
-    uint16_t* cdef_linebuf[3];
-    uint16_t* cdef_colbuf[3];
-    uint8_t*  cdef_row_cdef;
-    uint32_t  cdef_linebuf_sz[3];
-    uint32_t  cdef_colbuf_sz[3];
-    uint32_t  cdef_row_cdef_sz;
-    EbByte    cdef_input_recon[3]; // DLF'd recon
-    EbByte    cdef_input_source[3]; // Input video
-    uint32_t  tot_seg_searched_rest;
-    EbHandle  rest_search_mutex;
-    uint16_t  rest_segments_total_count;
-    uint8_t   rest_segments_column_count;
-    uint8_t   rest_segments_row_count;
+    uint16_t*  cdef_lines;
+    uint32_t   cdef_line_count;
+#define MAX_CDEF_BANDS 6
+    EbObjectWrapper* cdef_tasks[MAX_CDEF_BANDS - 1];
+    EbByte           cdef_input_recon[3]; // DLF'd recon
+    EbByte           cdef_input_source[3]; // Input video
+    uint32_t         tot_seg_searched_rest;
+    EbHandle         rest_search_mutex;
+    uint16_t         rest_segments_total_count;
+    uint8_t          rest_segments_column_count;
+    uint8_t          rest_segments_row_count;
     // flag to indicate whether the frame is extended for restoration search
     bool rest_extend_flag[3];
 

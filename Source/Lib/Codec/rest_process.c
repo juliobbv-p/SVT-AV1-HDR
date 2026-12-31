@@ -222,6 +222,11 @@ EbErrorType svt_aom_rest_kernel_iter(void* context) {
         if (ppcs->enable_restoration && frm_hdr->allow_intrabc == 0) {
             rest_finish_search(pcs);
 
+            // Entropy coding can start once the filter choices are final.
+            if (svt_aom_pipeline_ref_ec(pcs)) {
+                svt_aom_post_ec_tiles(context_ptr->rest_output_fifo_ptr, cdef_results->pcs_wrapper, true);
+            }
+
             // Only need recon if REF pic or recon is output
             if (ppcs->is_ref || scs->static_config.recon_enabled || scs->static_config.stat_report) {
                 if (pcs->rst_info[0].frame_restoration_type != RESTORE_NONE ||
