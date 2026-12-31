@@ -347,7 +347,8 @@ static inline void highbd_hadamard_8x8_neon(const uint16_t* src, ptrdiff_t src_s
         vmaxq_u16(vreinterpretq_u16_s16(a6), vreinterpretq_u16_s16(a7)),
     };
 
-    *satd = horizontal_add_4d_u16x8(max);
+    // Each lane is at most 32 * 1023. Widen the pairwise sums before adding four lanes.
+    *satd = vpaddq_u32(vpaddlq_u16(vpaddq_u16(max[0], max[1])), vpaddlq_u16(vpaddq_u16(max[2], max[3])));
 }
 
 static inline uint32x4_t highbd_hadamard_8x8_h_pass_satd_neon(int16x8_t s[8]) {
@@ -403,7 +404,7 @@ static inline uint32x4_t highbd_hadamard_8x8_h_pass_satd_neon(int16x8_t s[8]) {
         vmaxq_u16(vreinterpretq_u16_s16(a6), vreinterpretq_u16_s16(a7)),
     };
 
-    return horizontal_add_4d_u16x8(max);
+    return vpaddq_u32(vpaddlq_u16(vpaddq_u16(max[0], max[1])), vpaddlq_u16(vpaddq_u16(max[2], max[3])));
 }
 
 #endif // SVT_AV1_HADAMARD_PATH_NEON_H_
