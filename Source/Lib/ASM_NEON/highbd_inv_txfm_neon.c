@@ -3150,30 +3150,28 @@ static void highbd_sparse_idct_add_neon(const int32_t* input, uint16_t* dst_r, i
 
 void svt_av1_highbd_inv_txfm_add_neon(const TranLow* input, uint8_t* dest_r, int32_t stride_r, uint8_t* dest_w,
                                       int32_t stride_w, const TxfmParam* txfm_param) {
-    if (txfm_param->tx_type == DCT_DCT && !txfm_param->lossless) {
-        const TxSize tx_size = txfm_param->tx_size;
-        const int    eob     = txfm_param->eob;
-        uint16_t*    dst_r   = CONVERT_TO_SHORTPTR(dest_r);
-        uint16_t*    dst_w   = CONVERT_TO_SHORTPTR(dest_w);
-        if (eob <= 1) {
-            highbd_dct_dc_add_neon(eob ? input[0] : 0, dst_r, stride_r, dst_w, stride_w, tx_size, txfm_param->bd);
-            return;
-        }
-        // A square default scan fills anti-diagonals: counts 10, 36 and
-        // 136 bound nonzero coefficients to 4x4, 8x8 and 16x16 respectively.
-        const int band = eob <= 10 ? 4 : eob <= 36 ? 8 : 16;
+    const TxSize tx_size = txfm_param->tx_size;
+    const int    eob     = txfm_param->eob;
+    uint16_t*    dst_r   = CONVERT_TO_SHORTPTR(dest_r);
+    uint16_t*    dst_w   = CONVERT_TO_SHORTPTR(dest_w);
+    const bool   dct     = txfm_param->tx_type == DCT_DCT && !txfm_param->lossless;
+    if (dct && eob <= 1) {
+        highbd_dct_dc_add_neon(eob ? input[0] : 0, dst_r, stride_r, dst_w, stride_w, tx_size, txfm_param->bd);
+        return;
+    }
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
-        if (txfm_param->bd == 10 && tx_size >= TX_16X16 && tx_size <= TX_64X64 && eob <= 136 &&
-            svt_av1_highbd_inv_txfm_try_narrow_neon(input, dst_r, stride_r, dst_w, stride_w, tx_size, band)) {
-            return;
-        }
+    if (txfm_param->bd == 10 && !txfm_param->lossless && eob > 0 && txfm_param->tx_type < IDTX &&
+        svt_av1_highbd_inv_txfm_try_narrow_neon(
+            input, dst_r, stride_r, dst_w, stride_w, txfm_param->tx_type, tx_size, eob)) {
+        return;
+    }
 #endif
-        if (tx_size >= TX_16X16 && tx_size <= TX_64X64 && eob <= 136 && band < tx_size_wide[tx_size]) {
+    if (dct && tx_size >= TX_16X16 && tx_size <= TX_64X64 && eob <= 136) {
+        const int band = eob <= 10 ? 4 : eob <= 36 ? 8 : 16;
+        if (band < tx_size_wide[tx_size]) {
             highbd_sparse_idct_add_neon(input, dst_r, stride_r, dst_w, stride_w, tx_size, band, txfm_param->bd);
             return;
         }
     }
-    // The existing dispatcher retains optimized non-DCT and dense transforms,
-    // and the distinct lossless WHT semantics.
     svt_av1_highbd_inv_txfm_add_c(input, dest_r, stride_r, dest_w, stride_w, txfm_param);
 }

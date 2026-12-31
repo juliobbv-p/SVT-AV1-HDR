@@ -15,11 +15,9 @@
 #include "definitions.h"
 
 #if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-// A 10-bit DCT_DCT square of size 16/32/64 with nonzero coefficients confined
-// to a band x band square (band 4/8/16). Returns zero without modifying pixels
-// if any coefficient exceeds the proven range for eight-lane arithmetic.
+// Return 0 without modifying the destination if the 10-bit transform needs more than 16 bits.
 int svt_av1_highbd_inv_txfm_try_narrow_neon(const int32_t* input, const uint16_t* pred, int sp, uint16_t* dest, int dp,
-                                            TxSize tx_size, unsigned band);
+                                            TxType tx_type, TxSize tx_size, int eob);
 #endif
 
 #endif // SVT_AV1_HIGHBD_INV_TXFM_NEON_H

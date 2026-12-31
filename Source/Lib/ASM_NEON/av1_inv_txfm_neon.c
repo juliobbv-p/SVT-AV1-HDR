@@ -91,164 +91,28 @@ static inline void store_buffer_s16_16x4(const int16x4_t* in, int16_t* out) {
     }
 }
 
-typedef void (*transform_neon)(int16x8_t* input, int16x8_t* output, int8_t cos_bit);
-
-DECLARE_ALIGNED(16, static const int16_t, av1_eob_to_eobxy_8x8_default[8]) = {
-    0x0707,
-    0x0707,
-    0x0707,
-    0x0707,
-    0x0707,
-    0x0707,
-    0x0707,
-    0x0707,
-};
-
-DECLARE_ALIGNED(16, static const int16_t, av1_eob_to_eobxy_16x16_default[16]) = {
-    0x0707,
-    0x0707,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-};
-
-DECLARE_ALIGNED(16, static const int16_t, av1_eob_to_eobxy_32x32_default[32]) = {
-    0x0707, 0x0f0f, 0x0f0f, 0x0f0f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f,
-    0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f,
-    0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f,
-};
-
-DECLARE_ALIGNED(16, static const int16_t, av1_eob_to_eobxy_8x16_default[16]) = {
-    0x0707,
-    0x0707,
-    0x0707,
-    0x0707,
-    0x0707,
-    0x0f07,
-    0x0f07,
-    0x0f07,
-    0x0f07,
-    0x0f07,
-    0x0f07,
-    0x0f07,
-    0x0f07,
-    0x0f07,
-    0x0f07,
-    0x0f07,
-};
-
-DECLARE_ALIGNED(16, static const int16_t, av1_eob_to_eobxy_16x8_default[8]) = {
-    0x0707,
-    0x0707,
-    0x070f,
-    0x070f,
-    0x070f,
-    0x070f,
-    0x070f,
-    0x070f,
-};
-
-DECLARE_ALIGNED(16, static const int16_t, av1_eob_to_eobxy_16x32_default[32]) = {
-    0x0707, 0x0707, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x1f0f, 0x1f0f,
-    0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f,
-    0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f,
-};
-
-DECLARE_ALIGNED(16, static const int16_t, av1_eob_to_eobxy_32x16_default[16]) = {
-    0x0707,
-    0x0f0f,
-    0x0f0f,
-    0x0f0f,
-    0x0f1f,
-    0x0f1f,
-    0x0f1f,
-    0x0f1f,
-    0x0f1f,
-    0x0f1f,
-    0x0f1f,
-    0x0f1f,
-    0x0f1f,
-    0x0f1f,
-    0x0f1f,
-    0x0f1f,
-};
-
-DECLARE_ALIGNED(16, static const int16_t, av1_eob_to_eobxy_8x32_default[32]) = {
-    0x0707, 0x0707, 0x0707, 0x0707, 0x0707, 0x0f07, 0x0f07, 0x0f07, 0x0f07, 0x0f07, 0x0f07,
-    0x0f07, 0x0f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07,
-    0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07,
-};
-
-DECLARE_ALIGNED(16, static const int16_t, av1_eob_to_eobxy_32x8_default[8]) = {
-    0x0707,
-    0x070f,
-    0x070f,
-    0x071f,
-    0x071f,
-    0x071f,
-    0x071f,
-    0x071f,
-};
-
-DECLARE_ALIGNED(16, static const int16_t*, av1_eob_to_eobxy_default[TX_SIZES_ALL]) = {
-    NULL,
-    av1_eob_to_eobxy_8x8_default,
-    av1_eob_to_eobxy_16x16_default,
-    av1_eob_to_eobxy_32x32_default,
-    av1_eob_to_eobxy_32x32_default,
-    NULL,
-    NULL,
-    av1_eob_to_eobxy_8x16_default,
-    av1_eob_to_eobxy_16x8_default,
-    av1_eob_to_eobxy_16x32_default,
-    av1_eob_to_eobxy_32x16_default,
-    av1_eob_to_eobxy_32x32_default,
-    av1_eob_to_eobxy_32x32_default,
-    NULL,
-    NULL,
-    av1_eob_to_eobxy_8x32_default,
-    av1_eob_to_eobxy_32x8_default,
-    av1_eob_to_eobxy_16x32_default,
-    av1_eob_to_eobxy_32x16_default,
-};
+typedef void (*InvTransformNeon)(const int16x8_t* input, int16x8_t* output);
 
 static const int lowbd_txfm_all_1d_zeros_idx[32] = {
     0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
 };
 
-// Transform block width in log2 for eob (size of 64 map to 32)
-static const int tx_size_wide_log2_eob[TX_SIZES_ALL] = {
-    2, 3, 4, 5, 5, 2, 3, 3, 4, 4, 5, 5, 5, 2, 4, 3, 5, 4, 5,
-};
-
-static int eob_fill[32] = {
+// Last index of the 1, 8, 16 or 32 coefficients needed for each scan extent.
+static const int eob_fill[32] = {
     0,  7,  7,  7,  7,  7,  7,  7,  15, 15, 15, 15, 15, 15, 15, 15,
     31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31,
 };
 
+// The first 8 scan diagonals cover 36 coefficients. The first 16 cover 136,
+// or 100 if the shorter side has only 8 samples.
 static inline void get_eobx_eoby_scan_default(int* eobx, int* eoby, TxSize tx_size, int eob) {
-    if (eob == 1) {
-        *eobx = 0;
-        *eoby = 0;
-        return;
-    }
-
-    const int tx_w_log2 = tx_size_wide_log2_eob[tx_size];
-    const int eob_row   = (eob - 1) >> tx_w_log2;
-    const int eobxy     = av1_eob_to_eobxy_default[tx_size][eob_row];
-    *eobx               = eobxy & 0xFF;
-    *eoby               = eobxy >> 8;
+    const int w = tx_size_wide[tx_size];
+    const int h = tx_size_high[tx_size];
+    assert(w >= 8 && h >= 8);
+    const int end16 = AOMMIN(w, h) == 8 ? 100 : 136;
+    const int band  = eob <= 1 ? 1 : eob <= 36 ? 8 : eob <= end16 ? 16 : 32;
+    *eobx           = AOMMIN(w, band) - 1;
+    *eoby           = AOMMIN(h, band) - 1;
 }
 
 static inline void get_eobx_eoby_scan_v_identity(int* eobx, int* eoby, TxSize tx_size, int eob) {
@@ -889,211 +753,233 @@ static inline void lowbd_inv_txfm2d_memset_neon(int16x8_t* a, int32_t size, int3
     }
 }
 
-static inline void btf_16_lane_0_1_neon(const int16x8_t in0, const int16x8_t in1, const int16x4_t c, int16x8_t* t0,
-                                        int16x8_t* t1) {
-    int32x4_t s0[2], s1[2];
-    int16x4_t v0[2], v1[2];
-
-    s0[0] = vmull_lane_s16(vget_low_s16(in0), c, 0);
-    s0[1] = vmull_lane_s16(vget_high_s16(in0), c, 0);
-    s1[0] = vmull_lane_s16(vget_low_s16(in0), c, 1);
-    s1[1] = vmull_lane_s16(vget_high_s16(in0), c, 1);
-
-    s0[0] = vmlal_lane_s16(s0[0], vget_low_s16(in1), c, 1);
-    s0[1] = vmlal_lane_s16(s0[1], vget_high_s16(in1), c, 1);
-    s1[0] = vmlsl_lane_s16(s1[0], vget_low_s16(in1), c, 0);
-    s1[1] = vmlsl_lane_s16(s1[1], vget_high_s16(in1), c, 0);
-
-    v0[0] = vrshrn_n_s32(s0[0], INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(s0[1], INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(s1[0], INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(s1[1], INV_COS_BIT);
-
-    *t0 = vcombine_s16(v0[0], v0[1]);
-    *t1 = vcombine_s16(v1[0], v1[1]);
+// Widen before adding, even for a 45 degree rotation. The sum of two inputs can exceed INT16_MAX.
+static AOM_FORCE_INLINE void itx_rotate(int16x8_t a, int16x8_t b, int16_t c, int16_t d, int16x8_t* x, int16x8_t* y) {
+    int32x4_t x0 = vmull_n_s16(vget_low_s16(a), c);
+    int32x4_t x1 = vmull_high_n_s16(a, c);
+    int32x4_t y0 = vmull_n_s16(vget_low_s16(a), d);
+    int32x4_t y1 = vmull_high_n_s16(a, d);
+    x0           = vmlal_n_s16(x0, vget_low_s16(b), d);
+    x1           = vmlal_high_n_s16(x1, b, d);
+    y0           = vmlsl_n_s16(y0, vget_low_s16(b), c);
+    y1           = vmlsl_high_n_s16(y1, b, c);
+    *x           = vrshrn_high_n_s32(vrshrn_n_s32(x0, INV_COS_BIT), x1, INV_COS_BIT);
+    *y           = vrshrn_high_n_s32(vrshrn_n_s32(y0, INV_COS_BIT), y1, INV_COS_BIT);
 }
 
-static inline void btf_16_lane_1_0_neon(const int16x8_t in0, const int16x8_t in1, const int16x4_t c, int16x8_t* t0,
-                                        int16x8_t* t1) {
-    int32x4_t s0[2], s1[2];
-    int16x4_t v0[2], v1[2];
-
-    s0[0] = vmull_lane_s16(vget_low_s16(in0), c, 1);
-    s0[1] = vmull_lane_s16(vget_high_s16(in0), c, 1);
-    s1[0] = vmull_lane_s16(vget_low_s16(in0), c, 0);
-    s1[1] = vmull_lane_s16(vget_high_s16(in0), c, 0);
-
-    s0[0] = vmlal_lane_s16(s0[0], vget_low_s16(in1), c, 0);
-    s0[1] = vmlal_lane_s16(s0[1], vget_high_s16(in1), c, 0);
-    s1[0] = vmlsl_lane_s16(s1[0], vget_low_s16(in1), c, 1);
-    s1[1] = vmlsl_lane_s16(s1[1], vget_high_s16(in1), c, 1);
-
-    v0[0] = vrshrn_n_s32(s0[0], INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(s0[1], INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(s1[0], INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(s1[1], INV_COS_BIT);
-
-    *t0 = vcombine_s16(v0[0], v0[1]);
-    *t1 = vcombine_s16(v1[0], v1[1]);
+static AOM_FORCE_INLINE void itx_rotate_pair(int16x8_t* x, int i, int j, int16_t c, int16_t d) {
+    itx_rotate(x[i], x[j], c, d, x + i, x + j);
 }
 
-static inline void btf_16_lane_2_3_neon(const int16x8_t in0, const int16x8_t in1, const int16x4_t c, int16x8_t* t0,
-                                        int16x8_t* t1) {
-    int32x4_t s0[2], s1[2];
-    int16x4_t v0[2], v1[2];
-
-    s0[0] = vmull_lane_s16(vget_low_s16(in0), c, 2);
-    s0[1] = vmull_lane_s16(vget_high_s16(in0), c, 2);
-    s1[0] = vmull_lane_s16(vget_low_s16(in0), c, 3);
-    s1[1] = vmull_lane_s16(vget_high_s16(in0), c, 3);
-
-    s0[0] = vmlal_lane_s16(s0[0], vget_low_s16(in1), c, 3);
-    s0[1] = vmlal_lane_s16(s0[1], vget_high_s16(in1), c, 3);
-    s1[0] = vmlsl_lane_s16(s1[0], vget_low_s16(in1), c, 2);
-    s1[1] = vmlsl_lane_s16(s1[1], vget_high_s16(in1), c, 2);
-
-    v0[0] = vrshrn_n_s32(s0[0], INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(s0[1], INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(s1[0], INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(s1[1], INV_COS_BIT);
-
-    *t0 = vcombine_s16(v0[0], v0[1]);
-    *t1 = vcombine_s16(v1[0], v1[1]);
+// For a single input the Q12 cosine fits in Q15, so one rounded multiply suffices.
+static AOM_FORCE_INLINE int16x8_t itx_scale(int16x8_t a, int16_t c) {
+    return vqrdmulhq_n_s16(a, c * (1 << (15 - INV_COS_BIT)));
 }
 
-static inline void btf_16_neon(const int16x8_t in0, int16_t coef1, int16_t coef2, int16x8_t* t0, int16x8_t* t1) {
-    int32x4_t s0_l, s0_h, s1_l, s1_h;
-    int16x4_t v0[2], v1[2];
-
-    s0_l = vmull_n_s16(vget_low_s16(in0), coef1);
-    s0_h = vmull_n_s16(vget_high_s16(in0), coef1);
-    s1_l = vmull_n_s16(vget_low_s16(in0), coef2);
-    s1_h = vmull_n_s16(vget_high_s16(in0), coef2);
-
-    v0[0] = vrshrn_n_s32(s0_l, INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(s0_h, INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(s1_l, INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(s1_h, INV_COS_BIT);
-
-    *t0 = vcombine_s16(v0[0], v0[1]);
-    *t1 = vcombine_s16(v1[0], v1[1]);
+static AOM_FORCE_INLINE void itx_start(const int16x8_t* input, int count, int stride, int i, int j, int angle,
+                                       int16x8_t* x, int16x8_t* y) {
+    const int32_t* cospi = cospi_arr(INV_COS_BIT);
+    const int16_t  c = cospi[angle], d = cospi[64 - angle];
+    if (i < count && j < count) {
+        itx_rotate(input[i * stride], input[j * stride], c, d, x, y);
+    } else if (i < count) {
+        *x = itx_scale(input[i * stride], c);
+        *y = itx_scale(input[i * stride], d);
+    } else if (j < count) {
+        *x = itx_scale(input[j * stride], d);
+        *y = itx_scale(input[j * stride], -c);
+    } else {
+        *x = *y = vdupq_n_s16(0);
+    }
 }
 
-static inline void btf_16_lane_3_2_neon(const int16x8_t in0, const int16x8_t in1, const int16x4_t c, int16x8_t* t0,
-                                        int16x8_t* t1) {
-    int32x4_t s0[2], s1[2];
-    int16x4_t v0[2], v1[2];
-
-    s0[0] = vmull_lane_s16(vget_low_s16(in0), c, 3);
-    s0[1] = vmull_lane_s16(vget_high_s16(in0), c, 3);
-    s1[0] = vmull_lane_s16(vget_low_s16(in0), c, 2);
-    s1[1] = vmull_lane_s16(vget_high_s16(in0), c, 2);
-
-    s0[0] = vmlal_lane_s16(s0[0], vget_low_s16(in1), c, 2);
-    s0[1] = vmlal_lane_s16(s0[1], vget_high_s16(in1), c, 2);
-    s1[0] = vmlsl_lane_s16(s1[0], vget_low_s16(in1), c, 3);
-    s1[1] = vmlsl_lane_s16(s1[1], vget_high_s16(in1), c, 3);
-
-    v0[0] = vrshrn_n_s32(s0[0], INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(s0[1], INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(s1[0], INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(s1[1], INV_COS_BIT);
-
-    *t0 = vcombine_s16(v0[0], v0[1]);
-    *t1 = vcombine_s16(v1[0], v1[1]);
+static AOM_FORCE_INLINE void itx_sum_diff(int16x8_t* a, int16x8_t* b) {
+    const int16x8_t x = *a, y = *b;
+    *a = vqaddq_s16(x, y);
+    *b = vqsubq_s16(x, y);
 }
 
-static inline void btf_16_half_neon(int16x8_t* const x, const int16x4_t c) {
-    int32x4_t t0[2], t1[2];
-    int16x4_t v0[2], v1[2];
-
-    // Don't add/sub before multiply, which will overflow in iadst8.
-    const int32x4_t x0_lo = vmull_lane_s16(vget_low_s16(x[0]), c, 0);
-    const int32x4_t x0_hi = vmull_lane_s16(vget_high_s16(x[0]), c, 0);
-    const int32x4_t x1_lo = vmull_lane_s16(vget_low_s16(x[1]), c, 0);
-    const int32x4_t x1_hi = vmull_lane_s16(vget_high_s16(x[1]), c, 0);
-
-    t0[0] = vaddq_s32(x0_lo, x1_lo);
-    t0[1] = vaddq_s32(x0_hi, x1_hi);
-    t1[0] = vsubq_s32(x0_lo, x1_lo);
-    t1[1] = vsubq_s32(x0_hi, x1_hi);
-
-    v0[0] = vrshrn_n_s32(t0[0], INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(t0[1], INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(t1[0], INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(t1[1], INV_COS_BIT);
-
-    x[0] = vcombine_s16(v0[0], v0[1]);
-    x[1] = vcombine_s16(v1[0], v1[1]);
+// The butterfly direction alternates between groups of the same size.
+static AOM_FORCE_INLINE void idct_butterflies(int16x8_t* v, int n, int group) {
+    for (int base = 0; base < n; base += group) {
+        for (int i = 0; i < group / 2; i++) {
+            const int a = base + i, b = base + group - 1 - i;
+            if (base & group) {
+                itx_sum_diff(v + b, v + a);
+            } else {
+                itx_sum_diff(v + a, v + b);
+            }
+        }
+    }
 }
 
-static inline int16x4_t set_s16x4_neon(const int16_t c0, const int16_t c1, const int16_t c2, const int16_t c3) {
-    int16x4_t val = vdup_n_s16(c0);
-    val           = vset_lane_s16(c1, val, 1);
-    val           = vset_lane_s16(c2, val, 2);
-    val           = vset_lane_s16(c3, val, 3);
-    return val;
+static AOM_FORCE_INLINE void idct_finish(const int16x8_t* even, const int16x8_t* odd, int16x8_t* out, int n) {
+    for (int i = 0; i < n; i++) {
+        out[i]             = vqaddq_s16(even[i], odd[n - 1 - i]);
+        out[2 * n - 1 - i] = vqsubq_s16(even[i], odd[n - 1 - i]);
+    }
 }
 
-static inline void iadst8_neon(int16x8_t* const in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
+// Apply the half-size IDCT to the even inputs. The odd inputs are in bit-reversed order.
+// Read all inputs before storing the result as the 8-bit path can transform in place.
+static AOM_FORCE_INLINE void idct4_core(const int16x8_t* in, int16x8_t* out, int count, int stride) {
+    int16x8_t even[2], odd[2];
+    itx_start(in, count, stride, 0, 2, 32, &even[0], &even[1]);
+    itx_start(in, count, stride, 1, 3, 16, &odd[1], &odd[0]);
+    idct_finish(even, odd, out, 2);
+}
 
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[4], (int16_t)cospi[60], (int16_t)cospi[20], (int16_t)cospi[44]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[36], (int16_t)cospi[28], (int16_t)cospi[52], (int16_t)cospi[12]);
-    const int16x4_t c2 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
+static AOM_FORCE_INLINE void idct8_core(const int16x8_t* in, int16x8_t* out, int count, int stride) {
+    const int32_t* cospi = cospi_arr(INV_COS_BIT);
+    int16x8_t      even[4], odd[4];
+    idct4_core(in, even, (count + 1) / 2, 2 * stride);
+    itx_start(in, count, stride, 1, 7, 8, &odd[3], &odd[0]);
+    itx_start(in, count, stride, 5, 3, 40, &odd[2], &odd[1]);
 
-    int16x8_t x[8];
-    int16x8_t s0, s1, s2, s3, s4, s5, s6, s7;
+    idct_butterflies(odd, 4, 2);
+    itx_rotate_pair(odd, 1, 2, -cospi[32], cospi[32]);
+    idct_finish(even, odd, out, 4);
+}
 
-    // Stage 1
-    x[0] = in[7];
-    x[1] = in[0];
-    x[2] = in[5];
-    x[3] = in[2];
-    x[4] = in[3];
-    x[5] = in[4];
-    x[6] = in[1];
-    x[7] = in[6];
+static AOM_FORCE_INLINE void idct16_core(const int16x8_t* in, int16x8_t* out, int count, int stride) {
+    const int32_t* cospi = cospi_arr(INV_COS_BIT);
+    int16x8_t      even[8], odd[8];
+    idct8_core(in, even, (count + 1) / 2, 2 * stride);
+    itx_start(in, count, stride, 1, 15, 4, &odd[7], &odd[0]);
+    itx_start(in, count, stride, 9, 7, 36, &odd[6], &odd[1]);
+    itx_start(in, count, stride, 5, 11, 20, &odd[5], &odd[2]);
+    itx_start(in, count, stride, 13, 3, 52, &odd[4], &odd[3]);
 
-    // Stage 2
-    btf_16_lane_0_1_neon(x[0], x[1], c0, &s0, &s1);
-    btf_16_lane_2_3_neon(x[2], x[3], c0, &s2, &s3);
-    btf_16_lane_0_1_neon(x[4], x[5], c1, &s4, &s5);
-    btf_16_lane_2_3_neon(x[6], x[7], c1, &s6, &s7);
+    idct_butterflies(odd, 8, 2);
+    itx_rotate_pair(odd, 1, 6, -cospi[16], cospi[48]);
+    itx_rotate_pair(odd, 2, 5, -cospi[48], -cospi[16]);
 
-    // Stage 3
-    x[0] = vqaddq_s16(s0, s4);
-    x[1] = vqaddq_s16(s1, s5);
-    x[2] = vqaddq_s16(s2, s6);
-    x[3] = vqaddq_s16(s3, s7);
-    x[4] = vqsubq_s16(s0, s4);
-    x[5] = vqsubq_s16(s1, s5);
-    x[6] = vqsubq_s16(s2, s6);
-    x[7] = vqsubq_s16(s3, s7);
+    idct_butterflies(odd, 8, 4);
+    itx_rotate_pair(odd, 2, 5, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 3, 4, -cospi[32], cospi[32]);
+    idct_finish(even, odd, out, 8);
+}
 
-    // Stage 4
-    s0 = x[0];
-    s1 = x[1];
-    s2 = x[2];
-    s3 = x[3];
-    btf_16_lane_2_3_neon(x[4], x[5], c2, &s4, &s5);
-    btf_16_lane_3_2_neon(x[7], x[6], c2, &s7, &s6);
+static AOM_FORCE_INLINE void idct32_core(const int16x8_t* in, int16x8_t* out, int count, int stride) {
+    const int32_t* cospi = cospi_arr(INV_COS_BIT);
+    int16x8_t      even[16], odd[16];
+    idct16_core(in, even, (count + 1) / 2, 2 * stride);
+    itx_start(in, count, stride, 1, 31, 2, &odd[15], &odd[0]);
+    itx_start(in, count, stride, 17, 15, 34, &odd[14], &odd[1]);
+    itx_start(in, count, stride, 9, 23, 18, &odd[13], &odd[2]);
+    itx_start(in, count, stride, 25, 7, 50, &odd[12], &odd[3]);
+    itx_start(in, count, stride, 5, 27, 10, &odd[11], &odd[4]);
+    itx_start(in, count, stride, 21, 11, 42, &odd[10], &odd[5]);
+    itx_start(in, count, stride, 13, 19, 26, &odd[9], &odd[6]);
+    itx_start(in, count, stride, 29, 3, 58, &odd[8], &odd[7]);
 
-    // Stage 5
-    x[0] = vqaddq_s16(s0, s2);
-    x[1] = vqaddq_s16(s1, s3);
-    x[2] = vqsubq_s16(s0, s2);
-    x[3] = vqsubq_s16(s1, s3);
-    x[4] = vqaddq_s16(s4, s6);
-    x[5] = vqaddq_s16(s5, s7);
-    x[6] = vqsubq_s16(s4, s6);
-    x[7] = vqsubq_s16(s5, s7);
+    idct_butterflies(odd, 16, 2);
+    itx_rotate_pair(odd, 1, 14, -cospi[8], cospi[56]);
+    itx_rotate_pair(odd, 2, 13, -cospi[56], -cospi[8]);
+    itx_rotate_pair(odd, 5, 10, -cospi[40], cospi[24]);
+    itx_rotate_pair(odd, 6, 9, -cospi[24], -cospi[40]);
 
-    // stage 6
-    btf_16_half_neon(x + 2, c2);
-    btf_16_half_neon(x + 6, c2);
+    idct_butterflies(odd, 16, 4);
+    itx_rotate_pair(odd, 2, 13, -cospi[16], cospi[48]);
+    itx_rotate_pair(odd, 3, 12, -cospi[16], cospi[48]);
+    itx_rotate_pair(odd, 4, 11, -cospi[48], -cospi[16]);
+    itx_rotate_pair(odd, 5, 10, -cospi[48], -cospi[16]);
 
-    // Stage 7
+    idct_butterflies(odd, 16, 8);
+    itx_rotate_pair(odd, 4, 11, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 5, 10, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 6, 9, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 7, 8, -cospi[32], cospi[32]);
+    idct_finish(even, odd, out, 16);
+}
+
+static AOM_FORCE_INLINE void idct64_core(const int16x8_t* in, int16x8_t* out, int count, int stride) {
+    const int32_t* cospi = cospi_arr(INV_COS_BIT);
+    int16x8_t      even[32], odd[32];
+    idct32_core(in, even, (count + 1) / 2, 2 * stride);
+    itx_start(in, count, stride, 1, 63, 1, &odd[31], &odd[0]);
+    itx_start(in, count, stride, 33, 31, 33, &odd[30], &odd[1]);
+    itx_start(in, count, stride, 17, 47, 17, &odd[29], &odd[2]);
+    itx_start(in, count, stride, 49, 15, 49, &odd[28], &odd[3]);
+    itx_start(in, count, stride, 9, 55, 9, &odd[27], &odd[4]);
+    itx_start(in, count, stride, 41, 23, 41, &odd[26], &odd[5]);
+    itx_start(in, count, stride, 25, 39, 25, &odd[25], &odd[6]);
+    itx_start(in, count, stride, 57, 7, 57, &odd[24], &odd[7]);
+    itx_start(in, count, stride, 5, 59, 5, &odd[23], &odd[8]);
+    itx_start(in, count, stride, 37, 27, 37, &odd[22], &odd[9]);
+    itx_start(in, count, stride, 21, 43, 21, &odd[21], &odd[10]);
+    itx_start(in, count, stride, 53, 11, 53, &odd[20], &odd[11]);
+    itx_start(in, count, stride, 13, 51, 13, &odd[19], &odd[12]);
+    itx_start(in, count, stride, 45, 19, 45, &odd[18], &odd[13]);
+    itx_start(in, count, stride, 29, 35, 29, &odd[17], &odd[14]);
+    itx_start(in, count, stride, 61, 3, 61, &odd[16], &odd[15]);
+
+    idct_butterflies(odd, 32, 2);
+    itx_rotate_pair(odd, 1, 30, -cospi[4], cospi[60]);
+    itx_rotate_pair(odd, 2, 29, -cospi[60], -cospi[4]);
+    itx_rotate_pair(odd, 5, 26, -cospi[36], cospi[28]);
+    itx_rotate_pair(odd, 6, 25, -cospi[28], -cospi[36]);
+    itx_rotate_pair(odd, 9, 22, -cospi[20], cospi[44]);
+    itx_rotate_pair(odd, 10, 21, -cospi[44], -cospi[20]);
+    itx_rotate_pair(odd, 13, 18, -cospi[52], cospi[12]);
+    itx_rotate_pair(odd, 14, 17, -cospi[12], -cospi[52]);
+
+    idct_butterflies(odd, 32, 4);
+    itx_rotate_pair(odd, 2, 29, -cospi[8], cospi[56]);
+    itx_rotate_pair(odd, 3, 28, -cospi[8], cospi[56]);
+    itx_rotate_pair(odd, 4, 27, -cospi[56], -cospi[8]);
+    itx_rotate_pair(odd, 5, 26, -cospi[56], -cospi[8]);
+    itx_rotate_pair(odd, 10, 21, -cospi[40], cospi[24]);
+    itx_rotate_pair(odd, 11, 20, -cospi[40], cospi[24]);
+    itx_rotate_pair(odd, 12, 19, -cospi[24], -cospi[40]);
+    itx_rotate_pair(odd, 13, 18, -cospi[24], -cospi[40]);
+
+    idct_butterflies(odd, 32, 8);
+    itx_rotate_pair(odd, 4, 27, -cospi[16], cospi[48]);
+    itx_rotate_pair(odd, 5, 26, -cospi[16], cospi[48]);
+    itx_rotate_pair(odd, 6, 25, -cospi[16], cospi[48]);
+    itx_rotate_pair(odd, 7, 24, -cospi[16], cospi[48]);
+    itx_rotate_pair(odd, 8, 23, -cospi[48], -cospi[16]);
+    itx_rotate_pair(odd, 9, 22, -cospi[48], -cospi[16]);
+    itx_rotate_pair(odd, 10, 21, -cospi[48], -cospi[16]);
+    itx_rotate_pair(odd, 11, 20, -cospi[48], -cospi[16]);
+
+    idct_butterflies(odd, 32, 16);
+    itx_rotate_pair(odd, 8, 23, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 9, 22, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 10, 21, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 11, 20, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 12, 19, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 13, 18, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 14, 17, -cospi[32], cospi[32]);
+    itx_rotate_pair(odd, 15, 16, -cospi[32], cospi[32]);
+    idct_finish(even, odd, out, 32);
+}
+
+// Each ADST stage halves the butterfly group size. Apply the signs after the last rotation.
+static AOM_FORCE_INLINE void iadst_butterflies(int16x8_t* x, int half) {
+    for (int i = 0; i < half; i++) {
+        itx_sum_diff(&x[i], &x[half + i]);
+    }
+}
+
+static AOM_FORCE_INLINE void iadst8_core(const int16x8_t* in, int16x8_t* out, int count) {
+    const int32_t* cospi = cospi_arr(INV_COS_BIT);
+    int16x8_t      x[8];
+    itx_start(in, count, 1, 7, 0, 4, &x[0], &x[1]);
+    itx_start(in, count, 1, 5, 2, 20, &x[2], &x[3]);
+    itx_start(in, count, 1, 3, 4, 36, &x[4], &x[5]);
+    itx_start(in, count, 1, 1, 6, 52, &x[6], &x[7]);
+
+    iadst_butterflies(x + 0, 4);
+    itx_rotate_pair(x, 4, 5, cospi[16], cospi[48]);
+    itx_rotate_pair(x, 7, 6, cospi[48], cospi[16]);
+
+    iadst_butterflies(x + 0, 2);
+    iadst_butterflies(x + 4, 2);
+    itx_rotate_pair(x, 2, 3, cospi[32], cospi[32]);
+    itx_rotate_pair(x, 6, 7, cospi[32], cospi[32]);
+
     out[0] = x[0];
     out[1] = vqnegq_s16(x[4]);
     out[2] = x[6];
@@ -1104,115 +990,140 @@ static inline void iadst8_neon(int16x8_t* const in, int16x8_t* out, int8_t cos_b
     out[7] = vqnegq_s16(x[1]);
 }
 
-static inline void iadst8_low1_neon(int16x8_t* const in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t*  cospi = cospi_arr(cos_bit);
-    const int16x4_t c2 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
+static AOM_FORCE_INLINE void iadst16_core(const int16x8_t* in, int16x8_t* out, int count) {
+    const int32_t* cospi = cospi_arr(INV_COS_BIT);
+    int16x8_t      x[16];
+    itx_start(in, count, 1, 15, 0, 2, &x[0], &x[1]);
+    itx_start(in, count, 1, 13, 2, 10, &x[2], &x[3]);
+    itx_start(in, count, 1, 11, 4, 18, &x[4], &x[5]);
+    itx_start(in, count, 1, 9, 6, 26, &x[6], &x[7]);
+    itx_start(in, count, 1, 7, 8, 34, &x[8], &x[9]);
+    itx_start(in, count, 1, 5, 10, 42, &x[10], &x[11]);
+    itx_start(in, count, 1, 3, 12, 50, &x[12], &x[13]);
+    itx_start(in, count, 1, 1, 14, 58, &x[14], &x[15]);
 
-    int16x8_t x[8];
-    int16x8_t s0, s1, s4, s5;
+    iadst_butterflies(x + 0, 8);
+    itx_rotate_pair(x, 8, 9, cospi[8], cospi[56]);
+    itx_rotate_pair(x, 10, 11, cospi[40], cospi[24]);
+    itx_rotate_pair(x, 13, 12, cospi[56], cospi[8]);
+    itx_rotate_pair(x, 15, 14, cospi[24], cospi[40]);
 
-    // Stage 1
-    x[1] = in[0];
+    iadst_butterflies(x + 0, 4);
+    iadst_butterflies(x + 8, 4);
+    itx_rotate_pair(x, 4, 5, cospi[16], cospi[48]);
+    itx_rotate_pair(x, 7, 6, cospi[48], cospi[16]);
+    itx_rotate_pair(x, 12, 13, cospi[16], cospi[48]);
+    itx_rotate_pair(x, 15, 14, cospi[48], cospi[16]);
 
-    // Stage 2
+    iadst_butterflies(x + 0, 2);
+    iadst_butterflies(x + 4, 2);
+    iadst_butterflies(x + 8, 2);
+    iadst_butterflies(x + 12, 2);
+    itx_rotate_pair(x, 2, 3, cospi[32], cospi[32]);
+    itx_rotate_pair(x, 6, 7, cospi[32], cospi[32]);
+    itx_rotate_pair(x, 10, 11, cospi[32], cospi[32]);
+    itx_rotate_pair(x, 14, 15, cospi[32], cospi[32]);
 
-    btf_16_neon(x[1], cospi[60], -cospi[4], &s0, &s1);
-
-    // Stage 3
-    x[0] = s0;
-    x[1] = s1;
-    x[4] = s0;
-    x[5] = s1;
-
-    // Stage 4
-    s0 = x[0];
-    s1 = x[1];
-    btf_16_lane_2_3_neon(x[4], x[5], c2, &s4, &s5);
-
-    // Stage 5
-    x[0] = s0;
-    x[1] = s1;
-    x[2] = s0;
-    x[3] = s1;
-    x[4] = s4;
-    x[5] = s5;
-    x[6] = s4;
-    x[7] = s5;
-
-    // stage 6
-    btf_16_half_neon(x + 2, c2);
-    btf_16_half_neon(x + 6, c2);
-
-    // Stage 7
-    out[0] = x[0];
-    out[1] = vqnegq_s16(x[4]);
-    out[2] = x[6];
-    out[3] = vqnegq_s16(x[2]);
-    out[4] = x[3];
-    out[5] = vqnegq_s16(x[7]);
-    out[6] = x[5];
-    out[7] = vqnegq_s16(x[1]);
+    out[0]  = x[0];
+    out[1]  = vqnegq_s16(x[8]);
+    out[2]  = x[12];
+    out[3]  = vqnegq_s16(x[4]);
+    out[4]  = x[6];
+    out[5]  = vqnegq_s16(x[14]);
+    out[6]  = x[10];
+    out[7]  = vqnegq_s16(x[2]);
+    out[8]  = x[3];
+    out[9]  = vqnegq_s16(x[11]);
+    out[10] = x[15];
+    out[11] = vqnegq_s16(x[7]);
+    out[12] = x[5];
+    out[13] = vqnegq_s16(x[13]);
+    out[14] = x[9];
+    out[15] = vqnegq_s16(x[1]);
 }
 
-static inline void idct8_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t*  cospi = cospi_arr(cos_bit);
-    int16x8_t       step1[8], step2[8];
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-
-    // stage 2
-    btf_16_lane_0_1_neon(in[1], in[7], c0, &step1[7], &step1[4]);
-    btf_16_lane_2_3_neon(in[5], in[3], c0, &step1[6], &step1[5]);
-
-    // stage 3
-    btf_16_lane_0_1_neon(in[0], in[4], c1, &step2[0], &step2[1]);
-    btf_16_lane_2_3_neon(in[2], in[6], c1, &step2[3], &step2[2]);
-    step2[4] = vqaddq_s16(step1[4], step1[5]);
-    step2[5] = vqsubq_s16(step1[4], step1[5]);
-    step2[6] = vqsubq_s16(step1[7], step1[6]);
-    step2[7] = vqaddq_s16(step1[7], step1[6]);
-
-    // stage 4
-    step1[0] = vqaddq_s16(step2[0], step2[3]);
-    step1[1] = vqaddq_s16(step2[1], step2[2]);
-    step1[2] = vqsubq_s16(step2[1], step2[2]);
-    step1[3] = vqsubq_s16(step2[0], step2[3]);
-    btf_16_lane_0_1_neon(step2[6], step2[5], c1, &step1[6], &step1[5]);
-
-    // stage 5
-    out[0] = vqaddq_s16(step1[0], step2[7]);
-    out[1] = vqaddq_s16(step1[1], step1[6]);
-    out[2] = vqaddq_s16(step1[2], step1[5]);
-    out[3] = vqaddq_s16(step1[3], step2[4]);
-    out[4] = vqsubq_s16(step1[3], step2[4]);
-    out[5] = vqsubq_s16(step1[2], step1[5]);
-    out[6] = vqsubq_s16(step1[1], step1[6]);
-    out[7] = vqsubq_s16(step1[0], step2[7]);
+static void idct8_low1_neon(const int16x8_t* input, int16x8_t* output) {
+    const int16x8_t dc = itx_scale(input[0], cospi_arr(INV_COS_BIT)[32]);
+    for (int i = 0; i < 8; i++) {
+        output[i] = dc;
+    }
 }
 
-static inline void idct8_low1_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
-    int16x8_t      step1;
-    int32x4_t      t32[2];
+static void idct8_neon(const int16x8_t* input, int16x8_t* output) {
+    idct8_core(input, output, 8, 1);
+}
 
-    // stage 1
-    // stage 2
-    // stage 3
-    t32[0] = vmull_n_s16(vget_low_s16(in[0]), (int16_t)cospi[32]);
-    t32[1] = vmull_n_s16(vget_high_s16(in[0]), (int16_t)cospi[32]);
+static void idct16_low1_neon(const int16x8_t* input, int16x8_t* output) {
+    const int16x8_t dc = itx_scale(input[0], cospi_arr(INV_COS_BIT)[32]);
+    for (int i = 0; i < 16; i++) {
+        output[i] = dc;
+    }
+}
 
-    step1 = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
+static void idct16_low8_neon(const int16x8_t* input, int16x8_t* output) {
+    idct16_core(input, output, 8, 1);
+}
 
-    // stage 4
-    // stage 5
-    out[0] = step1;
-    out[1] = step1;
-    out[2] = step1;
-    out[3] = step1;
-    out[4] = step1;
-    out[5] = step1;
-    out[6] = step1;
-    out[7] = step1;
+static void idct16_neon(const int16x8_t* input, int16x8_t* output) {
+    idct16_core(input, output, 16, 1);
+}
+
+static void idct32_low1_neon(const int16x8_t* input, int16x8_t* output) {
+    const int16x8_t dc = itx_scale(input[0], cospi_arr(INV_COS_BIT)[32]);
+    for (int i = 0; i < 32; i++) {
+        output[i] = dc;
+    }
+}
+
+static void idct32_low8_neon(const int16x8_t* input, int16x8_t* output) {
+    idct32_core(input, output, 8, 1);
+}
+
+static void idct32_low16_neon(const int16x8_t* input, int16x8_t* output) {
+    idct32_core(input, output, 16, 1);
+}
+
+static void idct32_neon(const int16x8_t* input, int16x8_t* output) {
+    idct32_core(input, output, 32, 1);
+}
+
+static void idct64_low1_neon(const int16x8_t* input, int16x8_t* output) {
+    const int16x8_t dc = itx_scale(input[0], cospi_arr(INV_COS_BIT)[32]);
+    for (int i = 0; i < 64; i++) {
+        output[i] = dc;
+    }
+}
+
+static void idct64_low8_neon(const int16x8_t* input, int16x8_t* output) {
+    idct64_core(input, output, 8, 1);
+}
+
+static void idct64_low16_neon(const int16x8_t* input, int16x8_t* output) {
+    idct64_core(input, output, 16, 1);
+}
+
+static void idct64_low32_neon(const int16x8_t* input, int16x8_t* output) {
+    idct64_core(input, output, 32, 1);
+}
+
+static void iadst8_low1_neon(const int16x8_t* input, int16x8_t* output) {
+    iadst8_core(input, output, 1);
+}
+
+static void iadst8_neon(const int16x8_t* input, int16x8_t* output) {
+    iadst8_core(input, output, 8);
+}
+
+static void iadst16_low1_neon(const int16x8_t* input, int16x8_t* output) {
+    iadst16_core(input, output, 1);
+}
+
+static void iadst16_low8_neon(const int16x8_t* input, int16x8_t* output) {
+    iadst16_core(input, output, 8);
+}
+
+static void iadst16_neon(const int16x8_t* input, int16x8_t* output) {
+    iadst16_core(input, output, 16);
 }
 
 static inline void av1_round_shift_array_16_neon(int16x8_t* arr, int32_t size, int32_t bit) {
@@ -1263,3067 +1174,16 @@ static inline void identity_txfm_round_neon(int16x8_t* input, int16x8_t* output,
     }
 }
 
-static inline void round_shift_for_rect(int16x8_t* input, int16x8_t* output, int32_t size) {
-    int32x4_t out_low, out_high;
-    int16x4_t low, high;
-
-    for (int32_t z = 0; z < size; ++z) {
-        out_low  = vmull_n_s16(vget_low_s16(input[z]), (int16_t)new_inv_sqrt2);
-        out_high = vmull_n_s16(vget_high_s16(input[z]), (int16_t)new_inv_sqrt2);
-
-        low  = vmovn_s32(vqrshlq_s32(out_low, vdupq_n_s32(-new_sqrt2_bits)));
-        high = vmovn_s32(vqrshlq_s32(out_high, vdupq_n_s32(-new_sqrt2_bits)));
-
-        output[z] = vcombine_s16(low, high);
+static inline void round_shift_for_rect(int16x8_t* input, int16x8_t* output, int size) {
+    const int16_t factor = new_inv_sqrt2 << (15 - new_sqrt2_bits);
+    for (int i = 0; i < size; i++) {
+        output[i] = vqrdmulhq_n_s16(input[i], factor);
     }
 }
-
-static inline void idct16_low1_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
-    int16x8_t      step1;
-    int32x4_t      t32[2];
-
-    // stage 4
-
-    t32[0] = vmull_n_s16(vget_low_s16(in[0]), cospi[32]);
-    t32[1] = vmull_n_s16(vget_high_s16(in[0]), cospi[32]);
-    step1  = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
-
-    // stage 6
-    // stage 7
-    out[0]  = step1;
-    out[1]  = step1;
-    out[2]  = step1;
-    out[3]  = step1;
-    out[4]  = step1;
-    out[5]  = step1;
-    out[6]  = step1;
-    out[7]  = step1;
-    out[8]  = step1;
-    out[9]  = step1;
-    out[10] = step1;
-    out[11] = step1;
-    out[12] = step1;
-    out[13] = step1;
-    out[14] = step1;
-    out[15] = step1;
-}
-
-static inline void idct16_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
-    int16x8_t      step1[16], step2[16];
-
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[4], (int16_t)cospi[60], (int16_t)cospi[36], (int16_t)cospi[28]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[20], (int16_t)cospi[44], (int16_t)cospi[52], (int16_t)cospi[12]);
-    const int16x4_t c2 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c3 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-    const int16x4_t c4 = set_s16x4_neon(
-        (int16_t)(-cospi[32]), (int16_t)(-cospi[32]), (int16_t)(-cospi[16]), (int16_t)(-cospi[48]));
-    // stage 2
-
-    btf_16_lane_0_1_neon(in[1], in[15], c0, &step2[15], &step2[8]);
-    btf_16_lane_2_3_neon(in[9], in[7], c0, &step2[14], &step2[9]);
-    btf_16_lane_0_1_neon(in[5], in[11], c1, &step2[13], &step2[10]);
-    btf_16_lane_2_3_neon(in[13], in[3], c1, &step2[12], &step2[11]);
-
-    step2[0] = in[0];
-    step2[1] = in[8];
-    step2[2] = in[4];
-    step2[3] = in[12];
-    step2[4] = in[2];
-    step2[5] = in[10];
-    step2[6] = in[6];
-    step2[7] = in[14];
-
-    // stage 3
-
-    btf_16_lane_0_1_neon(step2[4], step2[7], c2, &step1[7], &step1[4]);
-    btf_16_lane_2_3_neon(step2[5], step2[6], c2, &step1[6], &step1[5]);
-
-    step1[0]  = step2[0];
-    step1[1]  = step2[1];
-    step1[2]  = step2[2];
-    step1[3]  = step2[3];
-    step1[8]  = vqaddq_s16(step2[8], step2[9]);
-    step1[9]  = vqsubq_s16(step2[8], step2[9]);
-    step1[10] = vqsubq_s16(step2[11], step2[10]);
-    step1[11] = vqaddq_s16(step2[11], step2[10]);
-    step1[12] = vqaddq_s16(step2[12], step2[13]);
-    step1[13] = vqsubq_s16(step2[12], step2[13]);
-    step1[14] = vqsubq_s16(step2[15], step2[14]);
-    step1[15] = vqaddq_s16(step2[15], step2[14]);
-
-    // stage 4
-
-    btf_16_lane_0_1_neon(step1[0], step1[1], c3, &step2[0], &step2[1]);
-    btf_16_lane_2_3_neon(step1[2], step1[3], c3, &step2[3], &step2[2]);
-    btf_16_lane_2_3_neon(step1[14], step1[9], c3, &step2[14], &step2[9]);
-    btf_16_lane_3_2_neon(step1[10], step1[13], c4, &step2[10], &step2[13]);
-
-    step2[4]  = vqaddq_s16(step1[4], step1[5]);
-    step2[5]  = vqsubq_s16(step1[4], step1[5]);
-    step2[6]  = vqsubq_s16(step1[7], step1[6]);
-    step2[7]  = vqaddq_s16(step1[7], step1[6]);
-    step2[8]  = step1[8];
-    step2[11] = step1[11];
-    step2[12] = step1[12];
-    step2[15] = step1[15];
-
-    // stage 5
-
-    btf_16_lane_0_1_neon(step2[6], step2[5], c3, &step1[6], &step1[5]);
-
-    step1[0]  = vqaddq_s16(step2[0], step2[3]);
-    step1[1]  = vqaddq_s16(step2[1], step2[2]);
-    step1[2]  = vqsubq_s16(step2[1], step2[2]);
-    step1[3]  = vqsubq_s16(step2[0], step2[3]);
-    step1[4]  = step2[4];
-    step1[7]  = step2[7];
-    step1[8]  = vqaddq_s16(step2[8], step2[11]);
-    step1[9]  = vqaddq_s16(step2[9], step2[10]);
-    step1[10] = vqsubq_s16(step2[9], step2[10]);
-    step1[11] = vqsubq_s16(step2[8], step2[11]);
-    step1[12] = vqsubq_s16(step2[15], step2[12]);
-    step1[13] = vqsubq_s16(step2[14], step2[13]);
-    step1[14] = vqaddq_s16(step2[14], step2[13]);
-    step1[15] = vqaddq_s16(step2[15], step2[12]);
-
-    // stage 6
-
-    btf_16_lane_0_1_neon(step1[13], step1[10], c3, &step2[13], &step2[10]);
-    btf_16_lane_0_1_neon(step1[12], step1[11], c3, &step2[12], &step2[11]);
-
-    step2[0]  = vqaddq_s16(step1[0], step1[7]);
-    step2[1]  = vqaddq_s16(step1[1], step1[6]);
-    step2[2]  = vqaddq_s16(step1[2], step1[5]);
-    step2[3]  = vqaddq_s16(step1[3], step1[4]);
-    step2[4]  = vqsubq_s16(step1[3], step1[4]);
-    step2[5]  = vqsubq_s16(step1[2], step1[5]);
-    step2[6]  = vqsubq_s16(step1[1], step1[6]);
-    step2[7]  = vqsubq_s16(step1[0], step1[7]);
-    step2[8]  = step1[8];
-    step2[9]  = step1[9];
-    step2[14] = step1[14];
-    step2[15] = step1[15];
-
-    // stage 7
-    out[0]  = vqaddq_s16(step2[0], step2[15]);
-    out[1]  = vqaddq_s16(step2[1], step2[14]);
-    out[2]  = vqaddq_s16(step2[2], step2[13]);
-    out[3]  = vqaddq_s16(step2[3], step2[12]);
-    out[4]  = vqaddq_s16(step2[4], step2[11]);
-    out[5]  = vqaddq_s16(step2[5], step2[10]);
-    out[6]  = vqaddq_s16(step2[6], step2[9]);
-    out[7]  = vqaddq_s16(step2[7], step2[8]);
-    out[8]  = vqsubq_s16(step2[7], step2[8]);
-    out[9]  = vqsubq_s16(step2[6], step2[9]);
-    out[10] = vqsubq_s16(step2[5], step2[10]);
-    out[11] = vqsubq_s16(step2[4], step2[11]);
-    out[12] = vqsubq_s16(step2[3], step2[12]);
-    out[13] = vqsubq_s16(step2[2], step2[13]);
-    out[14] = vqsubq_s16(step2[1], step2[14]);
-    out[15] = vqsubq_s16(step2[0], step2[15]);
-}
-
-static inline void idct16_low8_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t*  cospi = cospi_arr(cos_bit);
-    int16x8_t       step1[16], step2[16];
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-    const int16x4_t c1 = set_s16x4_neon(
-        (int16_t)(-cospi[32]), (int16_t)(-cospi[32]), (int16_t)(-cospi[16]), (int16_t)(-cospi[48]));
-
-    // stage 1
-    // stage 2
-
-    step2[0] = in[0];
-    step2[2] = in[4];
-    step2[4] = in[2];
-    step2[6] = in[6];
-
-    btf_16_neon(in[1], cospi[60], cospi[4], &step2[8], &step2[15]);
-    btf_16_neon(in[7], -cospi[36], cospi[28], &step2[9], &step2[14]);
-    btf_16_neon(in[5], cospi[44], cospi[20], &step2[10], &step2[13]);
-    btf_16_neon(in[3], -cospi[52], cospi[12], &step2[11], &step2[12]);
-
-    // stage 3
-
-    btf_16_neon(step2[4], cospi[56], cospi[8], &step1[4], &step1[7]);
-    btf_16_neon(step2[6], -cospi[40], cospi[24], &step1[5], &step1[6]);
-
-    step1[0]  = step2[0];
-    step1[2]  = step2[2];
-    step1[8]  = vqaddq_s16(step2[8], step2[9]);
-    step1[9]  = vqsubq_s16(step2[8], step2[9]);
-    step1[10] = vqsubq_s16(step2[11], step2[10]);
-    step1[11] = vqaddq_s16(step2[11], step2[10]);
-    step1[12] = vqaddq_s16(step2[12], step2[13]);
-    step1[13] = vqsubq_s16(step2[12], step2[13]);
-    step1[14] = vqsubq_s16(step2[15], step2[14]);
-    step1[15] = vqaddq_s16(step2[15], step2[14]);
-
-    // stage 4
-
-    btf_16_neon(step1[0], cospi[32], cospi[32], &step2[0], &step2[1]);
-    btf_16_neon(step1[2], cospi[48], cospi[16], &step2[2], &step2[3]);
-    btf_16_lane_2_3_neon(step1[14], step1[9], c0, &step2[14], &step2[9]);
-    btf_16_lane_3_2_neon(step1[10], step1[13], c1, &step2[10], &step2[13]);
-
-    step2[4]  = vqaddq_s16(step1[4], step1[5]);
-    step2[5]  = vqsubq_s16(step1[4], step1[5]);
-    step2[6]  = vqsubq_s16(step1[7], step1[6]);
-    step2[7]  = vqaddq_s16(step1[7], step1[6]);
-    step2[8]  = step1[8];
-    step2[11] = step1[11];
-    step2[12] = step1[12];
-    step2[15] = step1[15];
-
-    // stage 5
-
-    btf_16_lane_0_1_neon(step2[6], step2[5], c0, &step1[6], &step1[5]);
-    step1[0]  = vqaddq_s16(step2[0], step2[3]);
-    step1[1]  = vqaddq_s16(step2[1], step2[2]);
-    step1[2]  = vqsubq_s16(step2[1], step2[2]);
-    step1[3]  = vqsubq_s16(step2[0], step2[3]);
-    step1[4]  = step2[4];
-    step1[7]  = step2[7];
-    step1[8]  = vqaddq_s16(step2[8], step2[11]);
-    step1[9]  = vqaddq_s16(step2[9], step2[10]);
-    step1[10] = vqsubq_s16(step2[9], step2[10]);
-    step1[11] = vqsubq_s16(step2[8], step2[11]);
-    step1[12] = vqsubq_s16(step2[15], step2[12]);
-    step1[13] = vqsubq_s16(step2[14], step2[13]);
-    step1[14] = vqaddq_s16(step2[14], step2[13]);
-    step1[15] = vqaddq_s16(step2[15], step2[12]);
-
-    // stage 6
-    btf_16_lane_0_1_neon(step1[13], step1[10], c0, &step2[13], &step2[10]);
-    btf_16_lane_0_1_neon(step1[12], step1[11], c0, &step2[12], &step2[11]);
-
-    step2[0]  = vqaddq_s16(step1[0], step1[7]);
-    step2[1]  = vqaddq_s16(step1[1], step1[6]);
-    step2[2]  = vqaddq_s16(step1[2], step1[5]);
-    step2[3]  = vqaddq_s16(step1[3], step1[4]);
-    step2[4]  = vqsubq_s16(step1[3], step1[4]);
-    step2[5]  = vqsubq_s16(step1[2], step1[5]);
-    step2[6]  = vqsubq_s16(step1[1], step1[6]);
-    step2[7]  = vqsubq_s16(step1[0], step1[7]);
-    step2[8]  = step1[8];
-    step2[9]  = step1[9];
-    step2[14] = step1[14];
-    step2[15] = step1[15];
-
-    // stage 7
-
-    out[0]  = vqaddq_s16(step2[0], step2[15]);
-    out[1]  = vqaddq_s16(step2[1], step2[14]);
-    out[2]  = vqaddq_s16(step2[2], step2[13]);
-    out[3]  = vqaddq_s16(step2[3], step2[12]);
-    out[4]  = vqaddq_s16(step2[4], step2[11]);
-    out[5]  = vqaddq_s16(step2[5], step2[10]);
-    out[6]  = vqaddq_s16(step2[6], step2[9]);
-    out[7]  = vqaddq_s16(step2[7], step2[8]);
-    out[8]  = vqsubq_s16(step2[7], step2[8]);
-    out[9]  = vqsubq_s16(step2[6], step2[9]);
-    out[10] = vqsubq_s16(step2[5], step2[10]);
-    out[11] = vqsubq_s16(step2[4], step2[11]);
-    out[12] = vqsubq_s16(step2[3], step2[12]);
-    out[13] = vqsubq_s16(step2[2], step2[13]);
-    out[14] = vqsubq_s16(step2[1], step2[14]);
-    out[15] = vqsubq_s16(step2[0], step2[15]);
-}
-
-static inline void iadst16_neon(int16x8_t* const in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
-
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[2], (int16_t)cospi[62], (int16_t)cospi[10], (int16_t)cospi[54]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[18], (int16_t)cospi[46], (int16_t)cospi[26], (int16_t)cospi[38]);
-    const int16x4_t c2 = set_s16x4_neon((int16_t)cospi[34], (int16_t)cospi[30], (int16_t)cospi[42], (int16_t)cospi[22]);
-    const int16x4_t c3 = set_s16x4_neon((int16_t)cospi[50], (int16_t)cospi[14], (int16_t)cospi[58], (int16_t)cospi[6]);
-    const int16x4_t c4 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c5 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-
-    int16x8_t x[16];
-    int16x8_t t[14];
-    int16x8_t s0, s1, s2, s3, s4, s5, s6, s7;
-    int16x8_t s8, s9, s10, s11, s12, s13, s14, s15;
-
-    // Stage 1
-    x[0]  = in[15];
-    x[1]  = in[0];
-    x[2]  = in[13];
-    x[3]  = in[2];
-    x[4]  = in[11];
-    x[5]  = in[4];
-    x[6]  = in[9];
-    x[7]  = in[6];
-    x[8]  = in[7];
-    x[9]  = in[8];
-    x[10] = in[5];
-    x[11] = in[10];
-    x[12] = in[3];
-    x[13] = in[12];
-    x[14] = in[1];
-    x[15] = in[14];
-
-    // Stage 2
-    btf_16_lane_0_1_neon(x[0], x[1], c0, &s0, &s1);
-    btf_16_lane_2_3_neon(x[2], x[3], c0, &s2, &s3);
-    btf_16_lane_0_1_neon(x[4], x[5], c1, &s4, &s5);
-    btf_16_lane_2_3_neon(x[6], x[7], c1, &s6, &s7);
-    btf_16_lane_0_1_neon(x[8], x[9], c2, &s8, &s9);
-    btf_16_lane_2_3_neon(x[10], x[11], c2, &s10, &s11);
-    btf_16_lane_0_1_neon(x[12], x[13], c3, &s12, &s13);
-    btf_16_lane_2_3_neon(x[14], x[15], c3, &s14, &s15);
-
-    // Stage 3
-    x[0]  = vqaddq_s16(s0, s8);
-    x[1]  = vqaddq_s16(s1, s9);
-    x[2]  = vqaddq_s16(s2, s10);
-    x[3]  = vqaddq_s16(s3, s11);
-    x[4]  = vqaddq_s16(s4, s12);
-    x[5]  = vqaddq_s16(s5, s13);
-    x[6]  = vqaddq_s16(s6, s14);
-    x[7]  = vqaddq_s16(s7, s15);
-    x[8]  = vqsubq_s16(s0, s8);
-    x[9]  = vqsubq_s16(s1, s9);
-    x[10] = vqsubq_s16(s2, s10);
-    x[11] = vqsubq_s16(s3, s11);
-    x[12] = vqsubq_s16(s4, s12);
-    x[13] = vqsubq_s16(s5, s13);
-    x[14] = vqsubq_s16(s6, s14);
-    x[15] = vqsubq_s16(s7, s15);
-
-    // Stage 4
-    t[0] = x[0];
-    t[1] = x[1];
-    t[2] = x[2];
-    t[3] = x[3];
-    t[4] = x[4];
-    t[5] = x[5];
-    t[6] = x[6];
-    t[7] = x[7];
-    btf_16_lane_0_1_neon(x[8], x[9], c4, &s8, &s9);
-    btf_16_lane_2_3_neon(x[10], x[11], c4, &s10, &s11);
-    btf_16_lane_1_0_neon(x[13], x[12], c4, &s13, &s12);
-    btf_16_lane_3_2_neon(x[15], x[14], c4, &s15, &s14);
-
-    // Stage 5
-    x[0]  = vqaddq_s16(t[0], t[4]);
-    x[1]  = vqaddq_s16(t[1], t[5]);
-    x[2]  = vqaddq_s16(t[2], t[6]);
-    x[3]  = vqaddq_s16(t[3], t[7]);
-    x[4]  = vqsubq_s16(t[0], t[4]);
-    x[5]  = vqsubq_s16(t[1], t[5]);
-    x[6]  = vqsubq_s16(t[2], t[6]);
-    x[7]  = vqsubq_s16(t[3], t[7]);
-    x[8]  = vqaddq_s16(s8, s12);
-    x[9]  = vqaddq_s16(s9, s13);
-    x[10] = vqaddq_s16(s10, s14);
-    x[11] = vqaddq_s16(s11, s15);
-    x[12] = vqsubq_s16(s8, s12);
-    x[13] = vqsubq_s16(s9, s13);
-    x[14] = vqsubq_s16(s10, s14);
-    x[15] = vqsubq_s16(s11, s15);
-
-    // stage 6
-    t[0] = x[0];
-    t[1] = x[1];
-    t[2] = x[2];
-    t[3] = x[3];
-    btf_16_lane_2_3_neon(x[4], x[5], c5, &s4, &s5);
-    btf_16_lane_3_2_neon(x[7], x[6], c5, &s7, &s6);
-    t[8]  = x[8];
-    t[9]  = x[9];
-    t[10] = x[10];
-    t[11] = x[11];
-    btf_16_lane_2_3_neon(x[12], x[13], c5, &s12, &s13);
-    btf_16_lane_3_2_neon(x[15], x[14], c5, &s15, &s14);
-
-    // Stage 7
-    x[0]  = vqaddq_s16(t[0], t[2]);
-    x[1]  = vqaddq_s16(t[1], t[3]);
-    x[2]  = vqsubq_s16(t[0], t[2]);
-    x[3]  = vqsubq_s16(t[1], t[3]);
-    x[4]  = vqaddq_s16(s4, s6);
-    x[5]  = vqaddq_s16(s5, s7);
-    x[6]  = vqsubq_s16(s4, s6);
-    x[7]  = vqsubq_s16(s5, s7);
-    x[8]  = vqaddq_s16(t[8], t[10]);
-    x[9]  = vqaddq_s16(t[9], t[11]);
-    x[10] = vqsubq_s16(t[8], t[10]);
-    x[11] = vqsubq_s16(t[9], t[11]);
-    x[12] = vqaddq_s16(s12, s14);
-    x[13] = vqaddq_s16(s13, s15);
-    x[14] = vqsubq_s16(s12, s14);
-    x[15] = vqsubq_s16(s13, s15);
-
-    // Stage 8
-    btf_16_half_neon(x + 2, c5);
-    btf_16_half_neon(x + 6, c5);
-    btf_16_half_neon(x + 10, c5);
-    btf_16_half_neon(x + 14, c5);
-
-    // Stage 9
-    out[0]  = x[0];
-    out[1]  = vqnegq_s16(x[8]);
-    out[2]  = x[12];
-    out[3]  = vqnegq_s16(x[4]);
-    out[4]  = x[6];
-    out[5]  = vqnegq_s16(x[14]);
-    out[6]  = x[10];
-    out[7]  = vqnegq_s16(x[2]);
-    out[8]  = x[3];
-    out[9]  = vqnegq_s16(x[11]);
-    out[10] = x[15];
-    out[11] = vqnegq_s16(x[7]);
-    out[12] = x[5];
-    out[13] = vqnegq_s16(x[13]);
-    out[14] = x[9];
-    out[15] = vqnegq_s16(x[1]);
-}
-
-static inline void iadst16_low1_neon(int16x8_t* const in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t*  cospi = cospi_arr(cos_bit);
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-
-    int16x8_t x[16];
-    int16x8_t t[10];
-    int16x8_t s0, s1, s4, s5;
-    int16x8_t s8, s9, s12, s13;
-
-    // Stage 1
-    x[1] = in[0];
-
-    // Stage 2
-    btf_16_neon(x[1], cospi[62], -cospi[2], &s0, &s1);
-
-    // Stage 3
-    x[0] = s0;
-    x[1] = s1;
-    x[8] = s0;
-    x[9] = s1;
-
-    // Stage 4
-    t[0] = x[0];
-    t[1] = x[1];
-    btf_16_lane_0_1_neon(x[8], x[9], c0, &s8, &s9);
-
-    // Stage 5
-    x[0]  = t[0];
-    x[1]  = t[1];
-    x[4]  = t[0];
-    x[5]  = t[1];
-    x[8]  = s8;
-    x[9]  = s9;
-    x[12] = s8;
-    x[13] = s9;
-
-    // stage 6
-    t[0] = x[0];
-    t[1] = x[1];
-    btf_16_lane_2_3_neon(x[4], x[5], c1, &s4, &s5);
-    t[8] = x[8];
-    t[9] = x[9];
-    btf_16_lane_2_3_neon(x[12], x[13], c1, &s12, &s13);
-
-    // Stage 7
-    x[0]  = t[0];
-    x[1]  = t[1];
-    x[2]  = t[0];
-    x[3]  = t[1];
-    x[4]  = s4;
-    x[5]  = s5;
-    x[6]  = s4;
-    x[7]  = s5;
-    x[8]  = t[8];
-    x[9]  = t[9];
-    x[10] = t[8];
-    x[11] = t[9];
-    x[12] = s12;
-    x[13] = s13;
-    x[14] = s12;
-    x[15] = s13;
-
-    // Stage 8
-    btf_16_half_neon(x + 2, c1);
-    btf_16_half_neon(x + 6, c1);
-    btf_16_half_neon(x + 10, c1);
-    btf_16_half_neon(x + 14, c1);
-
-    // Stage 9
-    out[0]  = x[0];
-    out[1]  = vqnegq_s16(x[8]);
-    out[2]  = x[12];
-    out[3]  = vqnegq_s16(x[4]);
-    out[4]  = x[6];
-    out[5]  = vqnegq_s16(x[14]);
-    out[6]  = x[10];
-    out[7]  = vqnegq_s16(x[2]);
-    out[8]  = x[3];
-    out[9]  = vqnegq_s16(x[11]);
-    out[10] = x[15];
-    out[11] = vqnegq_s16(x[7]);
-    out[12] = x[5];
-    out[13] = vqnegq_s16(x[13]);
-    out[14] = x[9];
-    out[15] = vqnegq_s16(x[1]);
-}
-
-static inline void iadst16_low8_neon(int16x8_t* const in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
-
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-
-    int16x8_t x[16];
-    int16x8_t t[14];
-    int16x8_t s0, s1, s2, s3, s4, s5, s6, s7;
-    int16x8_t s8, s9, s10, s11, s12, s13, s14, s15;
-
-    // Stage 1
-    x[1]  = in[0];
-    x[3]  = in[2];
-    x[5]  = in[4];
-    x[7]  = in[6];
-    x[8]  = in[7];
-    x[10] = in[5];
-    x[12] = in[3];
-    x[14] = in[1];
-
-    // Stage 2
-    btf_16_neon(x[1], cospi[62], -cospi[2], &s0, &s1);
-    btf_16_neon(x[3], cospi[54], -cospi[10], &s2, &s3);
-    btf_16_neon(x[5], cospi[46], -cospi[18], &s4, &s5);
-    btf_16_neon(x[7], cospi[38], -cospi[26], &s6, &s7);
-
-    btf_16_neon(x[8], cospi[34], cospi[30], &s8, &s9);
-    btf_16_neon(x[10], cospi[42], cospi[22], &s10, &s11);
-    btf_16_neon(x[12], cospi[50], cospi[14], &s12, &s13);
-    btf_16_neon(x[14], cospi[58], cospi[6], &s14, &s15);
-
-    // Stage 3
-    x[0]  = vqaddq_s16(s0, s8);
-    x[1]  = vqaddq_s16(s1, s9);
-    x[2]  = vqaddq_s16(s2, s10);
-    x[3]  = vqaddq_s16(s3, s11);
-    x[4]  = vqaddq_s16(s4, s12);
-    x[5]  = vqaddq_s16(s5, s13);
-    x[6]  = vqaddq_s16(s6, s14);
-    x[7]  = vqaddq_s16(s7, s15);
-    x[8]  = vqsubq_s16(s0, s8);
-    x[9]  = vqsubq_s16(s1, s9);
-    x[10] = vqsubq_s16(s2, s10);
-    x[11] = vqsubq_s16(s3, s11);
-    x[12] = vqsubq_s16(s4, s12);
-    x[13] = vqsubq_s16(s5, s13);
-    x[14] = vqsubq_s16(s6, s14);
-    x[15] = vqsubq_s16(s7, s15);
-
-    // Stage 4
-    t[0] = x[0];
-    t[1] = x[1];
-    t[2] = x[2];
-    t[3] = x[3];
-    t[4] = x[4];
-    t[5] = x[5];
-    t[6] = x[6];
-    t[7] = x[7];
-    btf_16_lane_0_1_neon(x[8], x[9], c0, &s8, &s9);
-    btf_16_lane_2_3_neon(x[10], x[11], c0, &s10, &s11);
-    btf_16_lane_1_0_neon(x[13], x[12], c0, &s13, &s12);
-    btf_16_lane_3_2_neon(x[15], x[14], c0, &s15, &s14);
-
-    // Stage 5
-    x[0]  = vqaddq_s16(t[0], t[4]);
-    x[1]  = vqaddq_s16(t[1], t[5]);
-    x[2]  = vqaddq_s16(t[2], t[6]);
-    x[3]  = vqaddq_s16(t[3], t[7]);
-    x[4]  = vqsubq_s16(t[0], t[4]);
-    x[5]  = vqsubq_s16(t[1], t[5]);
-    x[6]  = vqsubq_s16(t[2], t[6]);
-    x[7]  = vqsubq_s16(t[3], t[7]);
-    x[8]  = vqaddq_s16(s8, s12);
-    x[9]  = vqaddq_s16(s9, s13);
-    x[10] = vqaddq_s16(s10, s14);
-    x[11] = vqaddq_s16(s11, s15);
-    x[12] = vqsubq_s16(s8, s12);
-    x[13] = vqsubq_s16(s9, s13);
-    x[14] = vqsubq_s16(s10, s14);
-    x[15] = vqsubq_s16(s11, s15);
-
-    // stage 6
-    t[0] = x[0];
-    t[1] = x[1];
-    t[2] = x[2];
-    t[3] = x[3];
-    btf_16_lane_2_3_neon(x[4], x[5], c1, &s4, &s5);
-    btf_16_lane_3_2_neon(x[7], x[6], c1, &s7, &s6);
-    t[8]  = x[8];
-    t[9]  = x[9];
-    t[10] = x[10];
-    t[11] = x[11];
-    btf_16_lane_2_3_neon(x[12], x[13], c1, &s12, &s13);
-    btf_16_lane_3_2_neon(x[15], x[14], c1, &s15, &s14);
-
-    // Stage 7
-    x[0]  = vqaddq_s16(t[0], t[2]);
-    x[1]  = vqaddq_s16(t[1], t[3]);
-    x[2]  = vqsubq_s16(t[0], t[2]);
-    x[3]  = vqsubq_s16(t[1], t[3]);
-    x[4]  = vqaddq_s16(s4, s6);
-    x[5]  = vqaddq_s16(s5, s7);
-    x[6]  = vqsubq_s16(s4, s6);
-    x[7]  = vqsubq_s16(s5, s7);
-    x[8]  = vqaddq_s16(t[8], t[10]);
-    x[9]  = vqaddq_s16(t[9], t[11]);
-    x[10] = vqsubq_s16(t[8], t[10]);
-    x[11] = vqsubq_s16(t[9], t[11]);
-    x[12] = vqaddq_s16(s12, s14);
-    x[13] = vqaddq_s16(s13, s15);
-    x[14] = vqsubq_s16(s12, s14);
-    x[15] = vqsubq_s16(s13, s15);
-
-    // Stage 8
-    btf_16_half_neon(x + 2, c1);
-    btf_16_half_neon(x + 6, c1);
-    btf_16_half_neon(x + 10, c1);
-    btf_16_half_neon(x + 14, c1);
-
-    // Stage 9
-    out[0]  = x[0];
-    out[1]  = vqnegq_s16(x[8]);
-    out[2]  = x[12];
-    out[3]  = vqnegq_s16(x[4]);
-    out[4]  = x[6];
-    out[5]  = vqnegq_s16(x[14]);
-    out[6]  = x[10];
-    out[7]  = vqnegq_s16(x[2]);
-    out[8]  = x[3];
-    out[9]  = vqnegq_s16(x[11]);
-    out[10] = x[15];
-    out[11] = vqnegq_s16(x[7]);
-    out[12] = x[5];
-    out[13] = vqnegq_s16(x[13]);
-    out[14] = x[9];
-    out[15] = vqnegq_s16(x[1]);
-}
-
-static inline void idct32_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
-    int16x8_t      step1[32], step2[32];
-
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[2], (int16_t)cospi[62], (int16_t)cospi[34], (int16_t)cospi[30]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[18], (int16_t)cospi[46], (int16_t)cospi[50], (int16_t)cospi[14]);
-    const int16x4_t c2 = set_s16x4_neon((int16_t)cospi[10], (int16_t)cospi[54], (int16_t)cospi[42], (int16_t)cospi[22]);
-    const int16x4_t c3 = set_s16x4_neon((int16_t)cospi[26], (int16_t)cospi[38], (int16_t)cospi[58], (int16_t)cospi[6]);
-    const int16x4_t c4 = set_s16x4_neon((int16_t)cospi[4], (int16_t)cospi[60], (int16_t)cospi[36], (int16_t)cospi[28]);
-    const int16x4_t c5 = set_s16x4_neon((int16_t)cospi[20], (int16_t)cospi[44], (int16_t)cospi[52], (int16_t)cospi[12]);
-    const int16x4_t c6 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c7 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-    const int16x4_t c8 = set_s16x4_neon(
-        (int16_t)(-cospi[8]), (int16_t)(-cospi[56]), (int16_t)(-cospi[40]), (int16_t)(-cospi[24]));
-    const int16x4_t c9 = set_s16x4_neon(
-        (int16_t)(-cospi[32]), (int16_t)(-cospi[32]), (int16_t)(-cospi[16]), (int16_t)(-cospi[48]));
-
-    // stage 2
-
-    btf_16_lane_0_1_neon(in[1], in[31], c0, &step2[31], &step2[16]);
-    btf_16_lane_2_3_neon(in[17], in[15], c0, &step2[30], &step2[17]);
-    btf_16_lane_0_1_neon(in[9], in[23], c1, &step2[29], &step2[18]);
-    btf_16_lane_2_3_neon(in[25], in[7], c1, &step2[28], &step2[19]);
-    btf_16_lane_0_1_neon(in[5], in[27], c2, &step2[27], &step2[20]);
-    btf_16_lane_2_3_neon(in[21], in[11], c2, &step2[26], &step2[21]);
-    btf_16_lane_0_1_neon(in[13], in[19], c3, &step2[25], &step2[22]);
-    btf_16_lane_2_3_neon(in[29], in[3], c3, &step2[24], &step2[23]);
-
-    step2[0]  = in[0];
-    step2[1]  = in[16];
-    step2[2]  = in[8];
-    step2[3]  = in[24];
-    step2[4]  = in[4];
-    step2[5]  = in[20];
-    step2[6]  = in[12];
-    step2[7]  = in[28];
-    step2[8]  = in[2];
-    step2[9]  = in[18];
-    step2[10] = in[10];
-    step2[11] = in[26];
-    step2[12] = in[6];
-    step2[13] = in[22];
-    step2[14] = in[14];
-    step2[15] = in[30];
-
-    // stage 3
-
-    btf_16_lane_0_1_neon(step2[8], step2[15], c4, &step1[15], &step1[8]);
-    btf_16_lane_2_3_neon(step2[9], step2[14], c4, &step1[14], &step1[9]);
-    btf_16_lane_0_1_neon(step2[10], step2[13], c5, &step1[13], &step1[10]);
-    btf_16_lane_2_3_neon(step2[11], step2[12], c5, &step1[12], &step1[11]);
-
-    step1[0] = step2[0];
-    step1[1] = step2[1];
-    step1[2] = step2[2];
-    step1[3] = step2[3];
-    step1[4] = step2[4];
-    step1[5] = step2[5];
-    step1[6] = step2[6];
-    step1[7] = step2[7];
-
-    step1[16] = vqaddq_s16(step2[16], step2[17]);
-    step1[17] = vqsubq_s16(step2[16], step2[17]);
-    step1[18] = vqsubq_s16(step2[19], step2[18]);
-    step1[19] = vqaddq_s16(step2[19], step2[18]);
-    step1[20] = vqaddq_s16(step2[20], step2[21]);
-    step1[21] = vqsubq_s16(step2[20], step2[21]);
-    step1[22] = vqsubq_s16(step2[23], step2[22]);
-    step1[23] = vqaddq_s16(step2[23], step2[22]);
-    step1[24] = vqaddq_s16(step2[24], step2[25]);
-    step1[25] = vqsubq_s16(step2[24], step2[25]);
-    step1[26] = vqsubq_s16(step2[27], step2[26]);
-    step1[27] = vqaddq_s16(step2[27], step2[26]);
-    step1[28] = vqaddq_s16(step2[28], step2[29]);
-    step1[29] = vqsubq_s16(step2[28], step2[29]);
-    step1[30] = vqsubq_s16(step2[31], step2[30]);
-    step1[31] = vqaddq_s16(step2[31], step2[30]);
-
-    // stage 4
-
-    btf_16_lane_0_1_neon(step1[4], step1[7], c6, &step2[7], &step2[4]);
-    btf_16_lane_2_3_neon(step1[5], step1[6], c6, &step2[6], &step2[5]);
-    btf_16_lane_0_1_neon(step1[30], step1[17], c6, &step2[30], &step2[17]);
-    btf_16_lane_1_0_neon(step1[18], step1[29], c8, &step2[18], &step2[29]);
-    btf_16_lane_2_3_neon(step1[26], step1[21], c6, &step2[26], &step2[21]);
-    btf_16_lane_3_2_neon(step1[22], step1[25], c8, &step2[22], &step2[25]);
-
-    step2[0]  = step1[0];
-    step2[1]  = step1[1];
-    step2[2]  = step1[2];
-    step2[3]  = step1[3];
-    step2[8]  = vqaddq_s16(step1[8], step1[9]);
-    step2[9]  = vqsubq_s16(step1[8], step1[9]);
-    step2[10] = vqsubq_s16(step1[11], step1[10]);
-    step2[11] = vqaddq_s16(step1[11], step1[10]);
-    step2[12] = vqaddq_s16(step1[12], step1[13]);
-    step2[13] = vqsubq_s16(step1[12], step1[13]);
-    step2[14] = vqsubq_s16(step1[15], step1[14]);
-    step2[15] = vqaddq_s16(step1[15], step1[14]);
-    step2[16] = step1[16];
-    step2[19] = step1[19];
-    step2[20] = step1[20];
-    step2[23] = step1[23];
-    step2[24] = step1[24];
-    step2[27] = step1[27];
-    step2[28] = step1[28];
-    step2[31] = step1[31];
-
-    // stage 5
-
-    btf_16_lane_0_1_neon(step2[0], step2[1], c7, &step1[0], &step1[1]);
-    btf_16_lane_2_3_neon(step2[2], step2[3], c7, &step1[3], &step1[2]);
-    btf_16_lane_2_3_neon(step2[14], step2[9], c7, &step1[14], &step1[9]);
-    btf_16_lane_3_2_neon(step2[10], step2[13], c9, &step1[10], &step1[13]);
-
-    step1[4]  = vqaddq_s16(step2[4], step2[5]);
-    step1[5]  = vqsubq_s16(step2[4], step2[5]);
-    step1[6]  = vqsubq_s16(step2[7], step2[6]);
-    step1[7]  = vqaddq_s16(step2[7], step2[6]);
-    step1[8]  = step2[8];
-    step1[11] = step2[11];
-    step1[12] = step2[12];
-    step1[15] = step2[15];
-    step1[16] = vqaddq_s16(step2[16], step2[19]);
-    step1[17] = vqaddq_s16(step2[17], step2[18]);
-    step1[18] = vqsubq_s16(step2[17], step2[18]);
-    step1[19] = vqsubq_s16(step2[16], step2[19]);
-    step1[20] = vqsubq_s16(step2[23], step2[20]);
-    step1[21] = vqsubq_s16(step2[22], step2[21]);
-    step1[22] = vqaddq_s16(step2[22], step2[21]);
-    step1[23] = vqaddq_s16(step2[23], step2[20]);
-    step1[24] = vqaddq_s16(step2[24], step2[27]);
-    step1[25] = vqaddq_s16(step2[25], step2[26]);
-    step1[26] = vqsubq_s16(step2[25], step2[26]);
-    step1[27] = vqsubq_s16(step2[24], step2[27]);
-    step1[28] = vqsubq_s16(step2[31], step2[28]);
-    step1[29] = vqsubq_s16(step2[30], step2[29]);
-    step1[30] = vqaddq_s16(step2[30], step2[29]);
-    step1[31] = vqaddq_s16(step2[31], step2[28]);
-
-    // stage 6
-
-    btf_16_lane_0_1_neon(step1[6], step1[5], c7, &step2[6], &step2[5]);
-    btf_16_lane_2_3_neon(step1[29], step1[18], c7, &step2[29], &step2[18]);
-    btf_16_lane_2_3_neon(step1[28], step1[19], c7, &step2[28], &step2[19]);
-    btf_16_lane_3_2_neon(step1[20], step1[27], c9, &step2[20], &step2[27]);
-    btf_16_lane_3_2_neon(step1[21], step1[26], c9, &step2[21], &step2[26]);
-
-    step2[0]  = vqaddq_s16(step1[0], step1[3]);
-    step2[1]  = vqaddq_s16(step1[1], step1[2]);
-    step2[2]  = vqsubq_s16(step1[1], step1[2]);
-    step2[3]  = vqsubq_s16(step1[0], step1[3]);
-    step2[4]  = step1[4];
-    step2[7]  = step1[7];
-    step2[8]  = vqaddq_s16(step1[8], step1[11]);
-    step2[9]  = vqaddq_s16(step1[9], step1[10]);
-    step2[10] = vqsubq_s16(step1[9], step1[10]);
-    step2[11] = vqsubq_s16(step1[8], step1[11]);
-    step2[12] = vqsubq_s16(step1[15], step1[12]);
-    step2[13] = vqsubq_s16(step1[14], step1[13]);
-    step2[14] = vqaddq_s16(step1[14], step1[13]);
-    step2[15] = vqaddq_s16(step1[15], step1[12]);
-    step2[16] = step1[16];
-    step2[17] = step1[17];
-    step2[22] = step1[22];
-    step2[23] = step1[23];
-    step2[24] = step1[24];
-    step2[25] = step1[25];
-    step2[30] = step1[30];
-    step2[31] = step1[31];
-
-    // stage 7
-
-    btf_16_lane_0_1_neon(step2[13], step2[10], c7, &step1[13], &step1[10]);
-    btf_16_lane_0_1_neon(step2[12], step2[11], c7, &step1[12], &step1[11]);
-
-    step1[0]  = vqaddq_s16(step2[0], step2[7]);
-    step1[1]  = vqaddq_s16(step2[1], step2[6]);
-    step1[2]  = vqaddq_s16(step2[2], step2[5]);
-    step1[3]  = vqaddq_s16(step2[3], step2[4]);
-    step1[4]  = vqsubq_s16(step2[3], step2[4]);
-    step1[5]  = vqsubq_s16(step2[2], step2[5]);
-    step1[6]  = vqsubq_s16(step2[1], step2[6]);
-    step1[7]  = vqsubq_s16(step2[0], step2[7]);
-    step1[8]  = step2[8];
-    step1[9]  = step2[9];
-    step1[14] = step2[14];
-    step1[15] = step2[15];
-    step1[16] = vqaddq_s16(step2[16], step2[23]);
-    step1[17] = vqaddq_s16(step2[17], step2[22]);
-    step1[18] = vqaddq_s16(step2[18], step2[21]);
-    step1[19] = vqaddq_s16(step2[19], step2[20]);
-    step1[20] = vqsubq_s16(step2[19], step2[20]);
-    step1[21] = vqsubq_s16(step2[18], step2[21]);
-    step1[22] = vqsubq_s16(step2[17], step2[22]);
-    step1[23] = vqsubq_s16(step2[16], step2[23]);
-    step1[24] = vqsubq_s16(step2[31], step2[24]);
-    step1[25] = vqsubq_s16(step2[30], step2[25]);
-    step1[26] = vqsubq_s16(step2[29], step2[26]);
-    step1[27] = vqsubq_s16(step2[28], step2[27]);
-    step1[28] = vqaddq_s16(step2[27], step2[28]);
-    step1[29] = vqaddq_s16(step2[26], step2[29]);
-    step1[30] = vqaddq_s16(step2[25], step2[30]);
-    step1[31] = vqaddq_s16(step2[24], step2[31]);
-
-    // stage 8
-
-    btf_16_lane_0_1_neon(step1[27], step1[20], c7, &step2[27], &step2[20]);
-    btf_16_lane_0_1_neon(step1[26], step1[21], c7, &step2[26], &step2[21]);
-    btf_16_lane_0_1_neon(step1[25], step1[22], c7, &step2[25], &step2[22]);
-    btf_16_lane_0_1_neon(step1[24], step1[23], c7, &step2[24], &step2[23]);
-
-    step2[0]  = vqaddq_s16(step1[0], step1[15]);
-    step2[1]  = vqaddq_s16(step1[1], step1[14]);
-    step2[2]  = vqaddq_s16(step1[2], step1[13]);
-    step2[3]  = vqaddq_s16(step1[3], step1[12]);
-    step2[4]  = vqaddq_s16(step1[4], step1[11]);
-    step2[5]  = vqaddq_s16(step1[5], step1[10]);
-    step2[6]  = vqaddq_s16(step1[6], step1[9]);
-    step2[7]  = vqaddq_s16(step1[7], step1[8]);
-    step2[8]  = vqsubq_s16(step1[7], step1[8]);
-    step2[9]  = vqsubq_s16(step1[6], step1[9]);
-    step2[10] = vqsubq_s16(step1[5], step1[10]);
-    step2[11] = vqsubq_s16(step1[4], step1[11]);
-    step2[12] = vqsubq_s16(step1[3], step1[12]);
-    step2[13] = vqsubq_s16(step1[2], step1[13]);
-    step2[14] = vqsubq_s16(step1[1], step1[14]);
-    step2[15] = vqsubq_s16(step1[0], step1[15]);
-    step2[16] = step1[16];
-    step2[17] = step1[17];
-    step2[18] = step1[18];
-    step2[19] = step1[19];
-    step2[28] = step1[28];
-    step2[29] = step1[29];
-    step2[30] = step1[30];
-    step2[31] = step1[31];
-
-    // stage 9
-
-    out[0]  = vqaddq_s16(step2[0], step2[31]);
-    out[1]  = vqaddq_s16(step2[1], step2[30]);
-    out[2]  = vqaddq_s16(step2[2], step2[29]);
-    out[3]  = vqaddq_s16(step2[3], step2[28]);
-    out[4]  = vqaddq_s16(step2[4], step2[27]);
-    out[5]  = vqaddq_s16(step2[5], step2[26]);
-    out[6]  = vqaddq_s16(step2[6], step2[25]);
-    out[7]  = vqaddq_s16(step2[7], step2[24]);
-    out[8]  = vqaddq_s16(step2[8], step2[23]);
-    out[9]  = vqaddq_s16(step2[9], step2[22]);
-    out[10] = vqaddq_s16(step2[10], step2[21]);
-    out[11] = vqaddq_s16(step2[11], step2[20]);
-    out[12] = vqaddq_s16(step2[12], step2[19]);
-    out[13] = vqaddq_s16(step2[13], step2[18]);
-    out[14] = vqaddq_s16(step2[14], step2[17]);
-    out[15] = vqaddq_s16(step2[15], step2[16]);
-    out[16] = vqsubq_s16(step2[15], step2[16]);
-    out[17] = vqsubq_s16(step2[14], step2[17]);
-    out[18] = vqsubq_s16(step2[13], step2[18]);
-    out[19] = vqsubq_s16(step2[12], step2[19]);
-    out[20] = vqsubq_s16(step2[11], step2[20]);
-    out[21] = vqsubq_s16(step2[10], step2[21]);
-    out[22] = vqsubq_s16(step2[9], step2[22]);
-    out[23] = vqsubq_s16(step2[8], step2[23]);
-    out[24] = vqsubq_s16(step2[7], step2[24]);
-    out[25] = vqsubq_s16(step2[6], step2[25]);
-    out[26] = vqsubq_s16(step2[5], step2[26]);
-    out[27] = vqsubq_s16(step2[4], step2[27]);
-    out[28] = vqsubq_s16(step2[3], step2[28]);
-    out[29] = vqsubq_s16(step2[2], step2[29]);
-    out[30] = vqsubq_s16(step2[1], step2[30]);
-    out[31] = vqsubq_s16(step2[0], step2[31]);
-}
-
-static inline void idct32_low1_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
-    int16x8_t      step1;
-    int32x4_t      t32[2];
-
-    // stage 1
-    // stage 2
-    // stage 3
-    // stage 4
-    // stage 5
-
-    t32[0] = vmull_n_s16(vget_low_s16(in[0]), cospi[32]);
-    t32[1] = vmull_n_s16(vget_high_s16(in[0]), cospi[32]);
-    step1  = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
-
-    // stage 6
-    // stage 7
-    // stage 8
-    // stage 9
-
-    out[0]  = step1;
-    out[1]  = step1;
-    out[2]  = step1;
-    out[3]  = step1;
-    out[4]  = step1;
-    out[5]  = step1;
-    out[6]  = step1;
-    out[7]  = step1;
-    out[8]  = step1;
-    out[9]  = step1;
-    out[10] = step1;
-    out[11] = step1;
-    out[12] = step1;
-    out[13] = step1;
-    out[14] = step1;
-    out[15] = step1;
-    out[16] = step1;
-    out[17] = step1;
-    out[18] = step1;
-    out[19] = step1;
-    out[20] = step1;
-    out[21] = step1;
-    out[22] = step1;
-    out[23] = step1;
-    out[24] = step1;
-    out[25] = step1;
-    out[26] = step1;
-    out[27] = step1;
-    out[28] = step1;
-    out[29] = step1;
-    out[30] = step1;
-    out[31] = step1;
-}
-
-static inline void idct32_low8_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t*  cospi = cospi_arr(cos_bit);
-    int16x8_t       step1[32], step2[32];
-    int32x4_t       t32[16];
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], cospi[48]);
-    const int16x4_t c2 = set_s16x4_neon(
-        (int16_t)(-cospi[8]), (int16_t)(-cospi[56]), (int16_t)(-cospi[40]), (int16_t)(-cospi[24]));
-    const int16x4_t c3 = set_s16x4_neon(
-        (int16_t)(-cospi[32]), (int16_t)(-cospi[32]), (int16_t)(-cospi[16]), (int16_t)(-cospi[48]));
-    // stage 1
-    // stage 2
-
-    step2[0]  = in[0];
-    step2[4]  = in[4];
-    step2[8]  = in[2];
-    step2[12] = in[6];
-
-    btf_16_neon(in[1], cospi[62], cospi[2], &step2[16], &step2[31]);
-    btf_16_neon(in[7], -cospi[50], cospi[14], &step2[19], &step2[28]);
-    btf_16_neon(in[5], cospi[54], cospi[10], &step2[20], &step2[27]);
-    btf_16_neon(in[3], -cospi[58], cospi[6], &step2[23], &step2[24]);
-
-    // stage 3
-    step1[0] = step2[0];
-    step1[4] = step2[4];
-
-    btf_16_neon(step2[8], cospi[60], cospi[4], &step1[8], &step1[15]);
-    btf_16_neon(step2[12], -cospi[52], cospi[12], &step1[11], &step1[12]);
-
-    step1[16] = step2[16];
-    step1[17] = step2[16];
-    step1[18] = step2[19];
-    step1[19] = step2[19];
-    step1[20] = step2[20];
-    step1[21] = step2[20];
-    step1[22] = step2[23];
-    step1[23] = step2[23];
-    step1[24] = step2[24];
-    step1[25] = step2[24];
-    step1[26] = step2[27];
-    step1[27] = step2[27];
-    step1[28] = step2[28];
-    step1[29] = step2[28];
-    step1[30] = step2[31];
-    step1[31] = step2[31];
-
-    // stage 4
-
-    btf_16_neon(step1[4], cospi[56], cospi[8], &step2[4], &step2[7]);
-    btf_16_lane_0_1_neon(step1[30], step1[17], c0, &step2[30], &step2[17]);
-    btf_16_lane_1_0_neon(step1[18], step1[29], c2, &step2[18], &step2[29]);
-    btf_16_lane_2_3_neon(step1[26], step1[21], c0, &step2[26], &step2[21]);
-    btf_16_lane_3_2_neon(step1[22], step1[25], c2, &step2[22], &step2[25]);
-
-    step2[0]  = step1[0];
-    step2[8]  = step1[8];
-    step2[9]  = step1[8];
-    step2[10] = step1[11];
-    step2[11] = step1[11];
-    step2[12] = step1[12];
-    step2[13] = step1[12];
-    step2[14] = step1[15];
-    step2[15] = step1[15];
-    step2[16] = step1[16];
-    step2[19] = step1[19];
-    step2[20] = step1[20];
-    step2[23] = step1[23];
-    step2[24] = step1[24];
-    step2[27] = step1[27];
-    step2[28] = step1[28];
-    step2[31] = step1[31];
-
-    // stage 5
-
-    t32[0]   = vmull_n_s16(vget_low_s16(step2[0]), cospi[32]);
-    t32[1]   = vmull_n_s16(vget_high_s16(step2[0]), cospi[32]);
-    step1[0] = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
-
-    btf_16_lane_2_3_neon(step2[14], step2[9], c1, &step1[14], &step1[9]);
-    btf_16_lane_3_2_neon(step2[10], step2[13], c3, &step1[10], &step1[13]);
-
-    step1[4]  = step2[4];
-    step1[5]  = step2[4];
-    step1[6]  = step2[7];
-    step1[7]  = step2[7];
-    step1[8]  = step2[8];
-    step1[11] = step2[11];
-    step1[12] = step2[12];
-    step1[15] = step2[15];
-    step1[16] = vqaddq_s16(step2[16], step2[19]);
-    step1[17] = vqaddq_s16(step2[17], step2[18]);
-    step1[18] = vqsubq_s16(step2[17], step2[18]);
-    step1[19] = vqsubq_s16(step2[16], step2[19]);
-    step1[20] = vqsubq_s16(step2[23], step2[20]);
-    step1[21] = vqsubq_s16(step2[22], step2[21]);
-    step1[22] = vqaddq_s16(step2[22], step2[21]);
-    step1[23] = vqaddq_s16(step2[23], step2[20]);
-    step1[24] = vqaddq_s16(step2[24], step2[27]);
-    step1[25] = vqaddq_s16(step2[25], step2[26]);
-    step1[26] = vqsubq_s16(step2[25], step2[26]);
-    step1[27] = vqsubq_s16(step2[24], step2[27]);
-    step1[28] = vqsubq_s16(step2[31], step2[28]);
-    step1[29] = vqsubq_s16(step2[30], step2[29]);
-    step1[30] = vqaddq_s16(step2[30], step2[29]);
-    step1[31] = vqaddq_s16(step2[31], step2[28]);
-
-    // stage 6
-
-    btf_16_lane_0_1_neon(step1[6], step1[5], c1, &step2[6], &step2[5]);
-    btf_16_lane_2_3_neon(step1[29], step1[18], c1, &step2[29], &step2[18]);
-    btf_16_lane_2_3_neon(step1[28], step1[19], c1, &step2[28], &step2[19]);
-    btf_16_lane_3_2_neon(step1[20], step1[27], c3, &step2[20], &step2[27]);
-    btf_16_lane_3_2_neon(step1[21], step1[26], c3, &step2[21], &step2[26]);
-
-    step2[0]  = step1[0];
-    step2[1]  = step1[0];
-    step2[2]  = step1[0];
-    step2[3]  = step1[0];
-    step2[4]  = step1[4];
-    step2[7]  = step1[7];
-    step2[8]  = vqaddq_s16(step1[8], step1[11]);
-    step2[9]  = vqaddq_s16(step1[9], step1[10]);
-    step2[10] = vqsubq_s16(step1[9], step1[10]);
-    step2[11] = vqsubq_s16(step1[8], step1[11]);
-    step2[12] = vqsubq_s16(step1[15], step1[12]);
-    step2[13] = vqsubq_s16(step1[14], step1[13]);
-    step2[14] = vqaddq_s16(step1[14], step1[13]);
-    step2[15] = vqaddq_s16(step1[15], step1[12]);
-    step2[16] = step1[16];
-    step2[17] = step1[17];
-    step2[22] = step1[22];
-    step2[23] = step1[23];
-    step2[24] = step1[24];
-    step2[25] = step1[25];
-    step2[30] = step1[30];
-    step2[31] = step1[31];
-
-    // stage 7
-
-    btf_16_lane_0_1_neon(step2[13], step2[10], c1, &step1[13], &step1[10]);
-    btf_16_lane_0_1_neon(step2[12], step2[11], c1, &step1[12], &step1[11]);
-
-    step1[0]  = vqaddq_s16(step2[0], step2[7]);
-    step1[1]  = vqaddq_s16(step2[1], step2[6]);
-    step1[2]  = vqaddq_s16(step2[2], step2[5]);
-    step1[3]  = vqaddq_s16(step2[3], step2[4]);
-    step1[4]  = vqsubq_s16(step2[3], step2[4]);
-    step1[5]  = vqsubq_s16(step2[2], step2[5]);
-    step1[6]  = vqsubq_s16(step2[1], step2[6]);
-    step1[7]  = vqsubq_s16(step2[0], step2[7]);
-    step1[8]  = step2[8];
-    step1[9]  = step2[9];
-    step1[14] = step2[14];
-    step1[15] = step2[15];
-    step1[16] = vqaddq_s16(step2[16], step2[23]);
-    step1[17] = vqaddq_s16(step2[17], step2[22]);
-    step1[18] = vqaddq_s16(step2[18], step2[21]);
-    step1[19] = vqaddq_s16(step2[19], step2[20]);
-    step1[20] = vqsubq_s16(step2[19], step2[20]);
-    step1[21] = vqsubq_s16(step2[18], step2[21]);
-    step1[22] = vqsubq_s16(step2[17], step2[22]);
-    step1[23] = vqsubq_s16(step2[16], step2[23]);
-    step1[24] = vqsubq_s16(step2[31], step2[24]);
-    step1[25] = vqsubq_s16(step2[30], step2[25]);
-    step1[26] = vqsubq_s16(step2[29], step2[26]);
-    step1[27] = vqsubq_s16(step2[28], step2[27]);
-    step1[28] = vqaddq_s16(step2[27], step2[28]);
-    step1[29] = vqaddq_s16(step2[26], step2[29]);
-    step1[30] = vqaddq_s16(step2[25], step2[30]);
-    step1[31] = vqaddq_s16(step2[24], step2[31]);
-
-    // stage 8
-
-    btf_16_lane_0_1_neon(step1[27], step1[20], c1, &step2[27], &step2[20]);
-    btf_16_lane_0_1_neon(step1[26], step1[21], c1, &step2[26], &step2[21]);
-    btf_16_lane_0_1_neon(step1[25], step1[22], c1, &step2[25], &step2[22]);
-    btf_16_lane_0_1_neon(step1[24], step1[23], c1, &step2[24], &step2[23]);
-
-    step2[0]  = vqaddq_s16(step1[0], step1[15]);
-    step2[1]  = vqaddq_s16(step1[1], step1[14]);
-    step2[2]  = vqaddq_s16(step1[2], step1[13]);
-    step2[3]  = vqaddq_s16(step1[3], step1[12]);
-    step2[4]  = vqaddq_s16(step1[4], step1[11]);
-    step2[5]  = vqaddq_s16(step1[5], step1[10]);
-    step2[6]  = vqaddq_s16(step1[6], step1[9]);
-    step2[7]  = vqaddq_s16(step1[7], step1[8]);
-    step2[8]  = vqsubq_s16(step1[7], step1[8]);
-    step2[9]  = vqsubq_s16(step1[6], step1[9]);
-    step2[10] = vqsubq_s16(step1[5], step1[10]);
-    step2[11] = vqsubq_s16(step1[4], step1[11]);
-    step2[12] = vqsubq_s16(step1[3], step1[12]);
-    step2[13] = vqsubq_s16(step1[2], step1[13]);
-    step2[14] = vqsubq_s16(step1[1], step1[14]);
-    step2[15] = vqsubq_s16(step1[0], step1[15]);
-    step2[16] = step1[16];
-    step2[17] = step1[17];
-    step2[18] = step1[18];
-    step2[19] = step1[19];
-    step2[28] = step1[28];
-    step2[29] = step1[29];
-    step2[30] = step1[30];
-    step2[31] = step1[31];
-
-    // stage 9
-
-    out[0]  = vqaddq_s16(step2[0], step2[31]);
-    out[1]  = vqaddq_s16(step2[1], step2[30]);
-    out[2]  = vqaddq_s16(step2[2], step2[29]);
-    out[3]  = vqaddq_s16(step2[3], step2[28]);
-    out[4]  = vqaddq_s16(step2[4], step2[27]);
-    out[5]  = vqaddq_s16(step2[5], step2[26]);
-    out[6]  = vqaddq_s16(step2[6], step2[25]);
-    out[7]  = vqaddq_s16(step2[7], step2[24]);
-    out[8]  = vqaddq_s16(step2[8], step2[23]);
-    out[9]  = vqaddq_s16(step2[9], step2[22]);
-    out[10] = vqaddq_s16(step2[10], step2[21]);
-    out[11] = vqaddq_s16(step2[11], step2[20]);
-    out[12] = vqaddq_s16(step2[12], step2[19]);
-    out[13] = vqaddq_s16(step2[13], step2[18]);
-    out[14] = vqaddq_s16(step2[14], step2[17]);
-    out[15] = vqaddq_s16(step2[15], step2[16]);
-    out[16] = vqsubq_s16(step2[15], step2[16]);
-    out[17] = vqsubq_s16(step2[14], step2[17]);
-    out[18] = vqsubq_s16(step2[13], step2[18]);
-    out[19] = vqsubq_s16(step2[12], step2[19]);
-    out[20] = vqsubq_s16(step2[11], step2[20]);
-    out[21] = vqsubq_s16(step2[10], step2[21]);
-    out[22] = vqsubq_s16(step2[9], step2[22]);
-    out[23] = vqsubq_s16(step2[8], step2[23]);
-    out[24] = vqsubq_s16(step2[7], step2[24]);
-    out[25] = vqsubq_s16(step2[6], step2[25]);
-    out[26] = vqsubq_s16(step2[5], step2[26]);
-    out[27] = vqsubq_s16(step2[4], step2[27]);
-    out[28] = vqsubq_s16(step2[3], step2[28]);
-    out[29] = vqsubq_s16(step2[2], step2[29]);
-    out[30] = vqsubq_s16(step2[1], step2[30]);
-    out[31] = vqsubq_s16(step2[0], step2[31]);
-}
-
-static inline void idct32_low16_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t*  cospi = cospi_arr(cos_bit);
-    int16x8_t       step1[32], step2[32];
-    int32x4_t       t32[16];
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-    const int16x4_t c2 = set_s16x4_neon(
-        (int16_t)(-cospi[8]), (int16_t)(-cospi[56]), (int16_t)(-cospi[40]), (int16_t)(-cospi[24]));
-    const int16x4_t c3 = set_s16x4_neon(
-        (int16_t)(-cospi[32]), (int16_t)(-cospi[32]), (int16_t)(-cospi[16]), (int16_t)(-cospi[48]));
-
-    // stage 1
-    // stage 2
-
-    btf_16_neon(in[1], cospi[62], cospi[2], &step2[16], &step2[31]);
-    btf_16_neon(in[15], -cospi[34], cospi[30], &step2[17], &step2[30]);
-    btf_16_neon(in[9], cospi[46], cospi[18], &step2[18], &step2[29]);
-    btf_16_neon(in[7], -cospi[50], cospi[14], &step2[19], &step2[28]);
-    btf_16_neon(in[5], cospi[54], cospi[10], &step2[20], &step2[27]);
-    btf_16_neon(in[11], -cospi[42], cospi[22], &step2[21], &step2[26]);
-    btf_16_neon(in[13], cospi[38], cospi[26], &step2[22], &step2[25]);
-    btf_16_neon(in[3], -cospi[58], cospi[6], &step2[23], &step2[24]);
-
-    step2[0]  = in[0];
-    step2[2]  = in[8];
-    step2[4]  = in[4];
-    step2[6]  = in[12];
-    step2[8]  = in[2];
-    step2[10] = in[10];
-    step2[12] = in[6];
-    step2[14] = in[14];
-
-    // stage 3
-
-    btf_16_neon(step2[8], cospi[60], cospi[4], &step1[8], &step1[15]);
-    btf_16_neon(step2[14], -cospi[36], cospi[28], &step1[9], &step1[14]);
-    btf_16_neon(step2[10], cospi[44], cospi[20], &step1[10], &step1[13]);
-    btf_16_neon(step2[12], -cospi[52], cospi[12], &step1[11], &step1[12]);
-
-    step1[0]  = step2[0];
-    step1[2]  = step2[2];
-    step1[4]  = step2[4];
-    step1[6]  = step2[6];
-    step1[16] = vqaddq_s16(step2[16], step2[17]);
-    step1[17] = vqsubq_s16(step2[16], step2[17]);
-    step1[18] = vqsubq_s16(step2[19], step2[18]);
-    step1[19] = vqaddq_s16(step2[19], step2[18]);
-    step1[20] = vqaddq_s16(step2[20], step2[21]);
-    step1[21] = vqsubq_s16(step2[20], step2[21]);
-    step1[22] = vqsubq_s16(step2[23], step2[22]);
-    step1[23] = vqaddq_s16(step2[23], step2[22]);
-    step1[24] = vqaddq_s16(step2[24], step2[25]);
-    step1[25] = vqsubq_s16(step2[24], step2[25]);
-    step1[26] = vqsubq_s16(step2[27], step2[26]);
-    step1[27] = vqaddq_s16(step2[27], step2[26]);
-    step1[28] = vqaddq_s16(step2[28], step2[29]);
-    step1[29] = vqsubq_s16(step2[28], step2[29]);
-    step1[30] = vqsubq_s16(step2[31], step2[30]);
-    step1[31] = vqaddq_s16(step2[31], step2[30]);
-
-    // stage 4
-
-    btf_16_neon(step1[4], cospi[56], cospi[8], &step2[4], &step2[7]);
-    btf_16_neon(step1[6], -cospi[40], cospi[24], &step2[5], &step2[6]);
-    btf_16_lane_0_1_neon(step1[30], step1[17], c0, &step2[30], &step2[17]);
-    btf_16_lane_1_0_neon(step1[18], step1[29], c2, &step2[18], &step2[29]);
-    btf_16_lane_2_3_neon(step1[26], step1[21], c0, &step2[26], &step2[21]);
-    btf_16_lane_3_2_neon(step1[22], step1[25], c2, &step2[22], &step2[25]);
-
-    step2[0]  = step1[0];
-    step2[2]  = step1[2];
-    step2[8]  = vqaddq_s16(step1[8], step1[9]);
-    step2[9]  = vqsubq_s16(step1[8], step1[9]);
-    step2[10] = vqsubq_s16(step1[11], step1[10]);
-    step2[11] = vqaddq_s16(step1[11], step1[10]);
-    step2[12] = vqaddq_s16(step1[12], step1[13]);
-    step2[13] = vqsubq_s16(step1[12], step1[13]);
-    step2[14] = vqsubq_s16(step1[15], step1[14]);
-    step2[15] = vqaddq_s16(step1[15], step1[14]);
-    step2[16] = step1[16];
-    step2[19] = step1[19];
-    step2[20] = step1[20];
-    step2[23] = step1[23];
-    step2[24] = step1[24];
-    step2[27] = step1[27];
-    step2[28] = step1[28];
-    step2[31] = step1[31];
-
-    // stage 5
-
-    t32[0] = vmull_n_s16(vget_low_s16(step2[0]), cospi[32]);
-    t32[1] = vmull_n_s16(vget_high_s16(step2[0]), cospi[32]);
-
-    step1[0] = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
-
-    btf_16_neon(step2[2], cospi[48], cospi[16], &step1[2], &step1[3]);
-    btf_16_lane_2_3_neon(step2[14], step2[9], c1, &step1[14], &step1[9]);
-    btf_16_lane_3_2_neon(step2[10], step2[13], c3, &step1[10], &step1[13]);
-
-    step1[4]  = vqaddq_s16(step2[4], step2[5]);
-    step1[5]  = vqsubq_s16(step2[4], step2[5]);
-    step1[6]  = vqsubq_s16(step2[7], step2[6]);
-    step1[7]  = vqaddq_s16(step2[7], step2[6]);
-    step1[8]  = step2[8];
-    step1[11] = step2[11];
-    step1[12] = step2[12];
-    step1[15] = step2[15];
-    step1[16] = vqaddq_s16(step2[16], step2[19]);
-    step1[17] = vqaddq_s16(step2[17], step2[18]);
-    step1[18] = vqsubq_s16(step2[17], step2[18]);
-    step1[19] = vqsubq_s16(step2[16], step2[19]);
-    step1[20] = vqsubq_s16(step2[23], step2[20]);
-    step1[21] = vqsubq_s16(step2[22], step2[21]);
-    step1[22] = vqaddq_s16(step2[22], step2[21]);
-    step1[23] = vqaddq_s16(step2[23], step2[20]);
-    step1[24] = vqaddq_s16(step2[24], step2[27]);
-    step1[25] = vqaddq_s16(step2[25], step2[26]);
-    step1[26] = vqsubq_s16(step2[25], step2[26]);
-    step1[27] = vqsubq_s16(step2[24], step2[27]);
-    step1[28] = vqsubq_s16(step2[31], step2[28]);
-    step1[29] = vqsubq_s16(step2[30], step2[29]);
-    step1[30] = vqaddq_s16(step2[30], step2[29]);
-    step1[31] = vqaddq_s16(step2[31], step2[28]);
-
-    // stage 6
-
-    btf_16_lane_0_1_neon(step1[6], step1[5], c1, &step2[6], &step2[5]);
-    btf_16_lane_2_3_neon(step1[29], step1[18], c1, &step2[29], &step2[18]);
-    btf_16_lane_2_3_neon(step1[28], step1[19], c1, &step2[28], &step2[19]);
-    btf_16_lane_3_2_neon(step1[20], step1[27], c3, &step2[20], &step2[27]);
-    btf_16_lane_3_2_neon(step1[21], step1[26], c3, &step2[21], &step2[26]);
-
-    step2[0]  = vqaddq_s16(step1[0], step1[3]);
-    step2[1]  = vqaddq_s16(step1[0], step1[2]);
-    step2[2]  = vqsubq_s16(step1[0], step1[2]);
-    step2[3]  = vqsubq_s16(step1[0], step1[3]);
-    step2[4]  = step1[4];
-    step2[7]  = step1[7];
-    step2[8]  = vqaddq_s16(step1[8], step1[11]);
-    step2[9]  = vqaddq_s16(step1[9], step1[10]);
-    step2[10] = vqsubq_s16(step1[9], step1[10]);
-    step2[11] = vqsubq_s16(step1[8], step1[11]);
-    step2[12] = vqsubq_s16(step1[15], step1[12]);
-    step2[13] = vqsubq_s16(step1[14], step1[13]);
-    step2[14] = vqaddq_s16(step1[14], step1[13]);
-    step2[15] = vqaddq_s16(step1[15], step1[12]);
-    step2[16] = step1[16];
-    step2[17] = step1[17];
-    step2[22] = step1[22];
-    step2[23] = step1[23];
-    step2[24] = step1[24];
-    step2[25] = step1[25];
-    step2[30] = step1[30];
-    step2[31] = step1[31];
-
-    // stage 7
-
-    btf_16_lane_0_1_neon(step2[13], step2[10], c1, &step1[13], &step1[10]);
-    btf_16_lane_0_1_neon(step2[12], step2[11], c1, &step1[12], &step1[11]);
-
-    step1[0]  = vqaddq_s16(step2[0], step2[7]);
-    step1[1]  = vqaddq_s16(step2[1], step2[6]);
-    step1[2]  = vqaddq_s16(step2[2], step2[5]);
-    step1[3]  = vqaddq_s16(step2[3], step2[4]);
-    step1[4]  = vqsubq_s16(step2[3], step2[4]);
-    step1[5]  = vqsubq_s16(step2[2], step2[5]);
-    step1[6]  = vqsubq_s16(step2[1], step2[6]);
-    step1[7]  = vqsubq_s16(step2[0], step2[7]);
-    step1[8]  = step2[8];
-    step1[9]  = step2[9];
-    step1[14] = step2[14];
-    step1[15] = step2[15];
-    step1[16] = vqaddq_s16(step2[16], step2[23]);
-    step1[17] = vqaddq_s16(step2[17], step2[22]);
-    step1[18] = vqaddq_s16(step2[18], step2[21]);
-    step1[19] = vqaddq_s16(step2[19], step2[20]);
-    step1[20] = vqsubq_s16(step2[19], step2[20]);
-    step1[21] = vqsubq_s16(step2[18], step2[21]);
-    step1[22] = vqsubq_s16(step2[17], step2[22]);
-    step1[23] = vqsubq_s16(step2[16], step2[23]);
-    step1[24] = vqsubq_s16(step2[31], step2[24]);
-    step1[25] = vqsubq_s16(step2[30], step2[25]);
-    step1[26] = vqsubq_s16(step2[29], step2[26]);
-    step1[27] = vqsubq_s16(step2[28], step2[27]);
-    step1[28] = vqaddq_s16(step2[27], step2[28]);
-    step1[29] = vqaddq_s16(step2[26], step2[29]);
-    step1[30] = vqaddq_s16(step2[25], step2[30]);
-    step1[31] = vqaddq_s16(step2[24], step2[31]);
-
-    // stage 8
-
-    btf_16_lane_0_1_neon(step1[27], step1[20], c1, &step2[27], &step2[20]);
-    btf_16_lane_0_1_neon(step1[26], step1[21], c1, &step2[26], &step2[21]);
-    btf_16_lane_0_1_neon(step1[25], step1[22], c1, &step2[25], &step2[22]);
-    btf_16_lane_0_1_neon(step1[24], step1[23], c1, &step2[24], &step2[23]);
-
-    step2[0]  = vqaddq_s16(step1[0], step1[15]);
-    step2[1]  = vqaddq_s16(step1[1], step1[14]);
-    step2[2]  = vqaddq_s16(step1[2], step1[13]);
-    step2[3]  = vqaddq_s16(step1[3], step1[12]);
-    step2[4]  = vqaddq_s16(step1[4], step1[11]);
-    step2[5]  = vqaddq_s16(step1[5], step1[10]);
-    step2[6]  = vqaddq_s16(step1[6], step1[9]);
-    step2[7]  = vqaddq_s16(step1[7], step1[8]);
-    step2[8]  = vqsubq_s16(step1[7], step1[8]);
-    step2[9]  = vqsubq_s16(step1[6], step1[9]);
-    step2[10] = vqsubq_s16(step1[5], step1[10]);
-    step2[11] = vqsubq_s16(step1[4], step1[11]);
-    step2[12] = vqsubq_s16(step1[3], step1[12]);
-    step2[13] = vqsubq_s16(step1[2], step1[13]);
-    step2[14] = vqsubq_s16(step1[1], step1[14]);
-    step2[15] = vqsubq_s16(step1[0], step1[15]);
-    step2[16] = step1[16];
-    step2[17] = step1[17];
-    step2[18] = step1[18];
-    step2[19] = step1[19];
-    step2[28] = step1[28];
-    step2[29] = step1[29];
-    step2[30] = step1[30];
-    step2[31] = step1[31];
-
-    // stage 9
-
-    out[0]  = vqaddq_s16(step2[0], step2[31]);
-    out[1]  = vqaddq_s16(step2[1], step2[30]);
-    out[2]  = vqaddq_s16(step2[2], step2[29]);
-    out[3]  = vqaddq_s16(step2[3], step2[28]);
-    out[4]  = vqaddq_s16(step2[4], step2[27]);
-    out[5]  = vqaddq_s16(step2[5], step2[26]);
-    out[6]  = vqaddq_s16(step2[6], step2[25]);
-    out[7]  = vqaddq_s16(step2[7], step2[24]);
-    out[8]  = vqaddq_s16(step2[8], step2[23]);
-    out[9]  = vqaddq_s16(step2[9], step2[22]);
-    out[10] = vqaddq_s16(step2[10], step2[21]);
-    out[11] = vqaddq_s16(step2[11], step2[20]);
-    out[12] = vqaddq_s16(step2[12], step2[19]);
-    out[13] = vqaddq_s16(step2[13], step2[18]);
-    out[14] = vqaddq_s16(step2[14], step2[17]);
-    out[15] = vqaddq_s16(step2[15], step2[16]);
-    out[16] = vqsubq_s16(step2[15], step2[16]);
-    out[17] = vqsubq_s16(step2[14], step2[17]);
-    out[18] = vqsubq_s16(step2[13], step2[18]);
-    out[19] = vqsubq_s16(step2[12], step2[19]);
-    out[20] = vqsubq_s16(step2[11], step2[20]);
-    out[21] = vqsubq_s16(step2[10], step2[21]);
-    out[22] = vqsubq_s16(step2[9], step2[22]);
-    out[23] = vqsubq_s16(step2[8], step2[23]);
-    out[24] = vqsubq_s16(step2[7], step2[24]);
-    out[25] = vqsubq_s16(step2[6], step2[25]);
-    out[26] = vqsubq_s16(step2[5], step2[26]);
-    out[27] = vqsubq_s16(step2[4], step2[27]);
-    out[28] = vqsubq_s16(step2[3], step2[28]);
-    out[29] = vqsubq_s16(step2[2], step2[29]);
-    out[30] = vqsubq_s16(step2[1], step2[30]);
-    out[31] = vqsubq_s16(step2[0], step2[31]);
-}
-
-static inline void idct64_stage9_neon(int16x8_t* step2, int16x8_t* step1, int8_t cos_bit) {
-    const int32_t*  cospi = cospi_arr(cos_bit);
-    const int16x4_t c3 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-
-    btf_16_lane_0_1_neon(step2[27], step2[20], c3, &step1[27], &step1[20]);
-    btf_16_lane_0_1_neon(step2[26], step2[21], c3, &step1[26], &step1[21]);
-    btf_16_lane_0_1_neon(step2[25], step2[22], c3, &step1[25], &step1[22]);
-    btf_16_lane_0_1_neon(step2[24], step2[23], c3, &step1[24], &step1[23]);
-
-    step1[0]  = vqaddq_s16(step2[0], step2[15]);
-    step1[1]  = vqaddq_s16(step2[1], step2[14]);
-    step1[2]  = vqaddq_s16(step2[2], step2[13]);
-    step1[3]  = vqaddq_s16(step2[3], step2[12]);
-    step1[4]  = vqaddq_s16(step2[4], step2[11]);
-    step1[5]  = vqaddq_s16(step2[5], step2[10]);
-    step1[6]  = vqaddq_s16(step2[6], step2[9]);
-    step1[7]  = vqaddq_s16(step2[7], step2[8]);
-    step1[8]  = vqsubq_s16(step2[7], step2[8]);
-    step1[9]  = vqsubq_s16(step2[6], step2[9]);
-    step1[10] = vqsubq_s16(step2[5], step2[10]);
-    step1[11] = vqsubq_s16(step2[4], step2[11]);
-    step1[12] = vqsubq_s16(step2[3], step2[12]);
-    step1[13] = vqsubq_s16(step2[2], step2[13]);
-    step1[14] = vqsubq_s16(step2[1], step2[14]);
-    step1[15] = vqsubq_s16(step2[0], step2[15]);
-    step1[16] = step2[16];
-    step1[17] = step2[17];
-    step1[18] = step2[18];
-    step1[19] = step2[19];
-    step1[28] = step2[28];
-    step1[29] = step2[29];
-    step1[30] = step2[30];
-    step1[31] = step2[31];
-    step1[32] = vqaddq_s16(step2[32], step2[47]);
-    step1[33] = vqaddq_s16(step2[33], step2[46]);
-    step1[34] = vqaddq_s16(step2[34], step2[45]);
-    step1[35] = vqaddq_s16(step2[35], step2[44]);
-    step1[36] = vqaddq_s16(step2[36], step2[43]);
-    step1[37] = vqaddq_s16(step2[37], step2[42]);
-    step1[38] = vqaddq_s16(step2[38], step2[41]);
-    step1[39] = vqaddq_s16(step2[39], step2[40]);
-    step1[40] = vqsubq_s16(step2[39], step2[40]);
-    step1[41] = vqsubq_s16(step2[38], step2[41]);
-    step1[42] = vqsubq_s16(step2[37], step2[42]);
-    step1[43] = vqsubq_s16(step2[36], step2[43]);
-    step1[44] = vqsubq_s16(step2[35], step2[44]);
-    step1[45] = vqsubq_s16(step2[34], step2[45]);
-    step1[46] = vqsubq_s16(step2[33], step2[46]);
-    step1[47] = vqsubq_s16(step2[32], step2[47]);
-    step1[48] = vqsubq_s16(step2[63], step2[48]);
-    step1[49] = vqsubq_s16(step2[62], step2[49]);
-    step1[50] = vqsubq_s16(step2[61], step2[50]);
-    step1[51] = vqsubq_s16(step2[60], step2[51]);
-    step1[52] = vqsubq_s16(step2[59], step2[52]);
-    step1[53] = vqsubq_s16(step2[58], step2[53]);
-    step1[54] = vqsubq_s16(step2[57], step2[54]);
-    step1[55] = vqsubq_s16(step2[56], step2[55]);
-    step1[56] = vqaddq_s16(step2[56], step2[55]);
-    step1[57] = vqaddq_s16(step2[57], step2[54]);
-    step1[58] = vqaddq_s16(step2[58], step2[53]);
-    step1[59] = vqaddq_s16(step2[59], step2[52]);
-    step1[60] = vqaddq_s16(step2[60], step2[51]);
-    step1[61] = vqaddq_s16(step2[61], step2[50]);
-    step1[62] = vqaddq_s16(step2[62], step2[49]);
-    step1[63] = vqaddq_s16(step2[63], step2[48]);
-}
-
-static inline void idct64_stage10_neon(int16x8_t* step1, int16x8_t* step2, int8_t cos_bit) {
-    const int32_t*  cospi = cospi_arr(cos_bit);
-    const int16x4_t c3 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-
-    btf_16_lane_0_1_neon(step1[55], step1[40], c3, &step2[55], &step2[40]);
-    btf_16_lane_0_1_neon(step1[54], step1[41], c3, &step2[54], &step2[41]);
-    btf_16_lane_0_1_neon(step1[53], step1[42], c3, &step2[53], &step2[42]);
-    btf_16_lane_0_1_neon(step1[52], step1[43], c3, &step2[52], &step2[43]);
-    btf_16_lane_0_1_neon(step1[51], step1[44], c3, &step2[51], &step2[44]);
-    btf_16_lane_0_1_neon(step1[50], step1[45], c3, &step2[50], &step2[45]);
-    btf_16_lane_0_1_neon(step1[49], step1[46], c3, &step2[49], &step2[46]);
-    btf_16_lane_0_1_neon(step1[48], step1[47], c3, &step2[48], &step2[47]);
-
-    step2[0]  = vqaddq_s16(step1[0], step1[31]);
-    step2[1]  = vqaddq_s16(step1[1], step1[30]);
-    step2[2]  = vqaddq_s16(step1[2], step1[29]);
-    step2[3]  = vqaddq_s16(step1[3], step1[28]);
-    step2[4]  = vqaddq_s16(step1[4], step1[27]);
-    step2[5]  = vqaddq_s16(step1[5], step1[26]);
-    step2[6]  = vqaddq_s16(step1[6], step1[25]);
-    step2[7]  = vqaddq_s16(step1[7], step1[24]);
-    step2[8]  = vqaddq_s16(step1[8], step1[23]);
-    step2[9]  = vqaddq_s16(step1[9], step1[22]);
-    step2[10] = vqaddq_s16(step1[10], step1[21]);
-    step2[11] = vqaddq_s16(step1[11], step1[20]);
-    step2[12] = vqaddq_s16(step1[12], step1[19]);
-    step2[13] = vqaddq_s16(step1[13], step1[18]);
-    step2[14] = vqaddq_s16(step1[14], step1[17]);
-    step2[15] = vqaddq_s16(step1[15], step1[16]);
-    step2[16] = vqsubq_s16(step1[15], step1[16]);
-    step2[17] = vqsubq_s16(step1[14], step1[17]);
-    step2[18] = vqsubq_s16(step1[13], step1[18]);
-    step2[19] = vqsubq_s16(step1[12], step1[19]);
-    step2[20] = vqsubq_s16(step1[11], step1[20]);
-    step2[21] = vqsubq_s16(step1[10], step1[21]);
-    step2[22] = vqsubq_s16(step1[9], step1[22]);
-    step2[23] = vqsubq_s16(step1[8], step1[23]);
-    step2[24] = vqsubq_s16(step1[7], step1[24]);
-    step2[25] = vqsubq_s16(step1[6], step1[25]);
-    step2[26] = vqsubq_s16(step1[5], step1[26]);
-    step2[27] = vqsubq_s16(step1[4], step1[27]);
-    step2[28] = vqsubq_s16(step1[3], step1[28]);
-    step2[29] = vqsubq_s16(step1[2], step1[29]);
-    step2[30] = vqsubq_s16(step1[1], step1[30]);
-    step2[31] = vqsubq_s16(step1[0], step1[31]);
-    step2[32] = step1[32];
-    step2[33] = step1[33];
-    step2[34] = step1[34];
-    step2[35] = step1[35];
-    step2[36] = step1[36];
-    step2[37] = step1[37];
-    step2[38] = step1[38];
-    step2[39] = step1[39];
-    step2[56] = step1[56];
-    step2[57] = step1[57];
-    step2[58] = step1[58];
-    step2[59] = step1[59];
-    step2[60] = step1[60];
-    step2[61] = step1[61];
-    step2[62] = step1[62];
-    step2[63] = step1[63];
-}
-
-static inline void idct64_low32_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t*  cospi = cospi_arr(cos_bit);
-    int16x8_t       step2[64], step1[64];
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[4], (int16_t)cospi[60], (int16_t)cospi[36], (int16_t)cospi[28]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[20], (int16_t)cospi[44], (int16_t)cospi[52], (int16_t)cospi[12]);
-    const int16x4_t c2 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c3 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-    const int16x4_t c4 = set_s16x4_neon(
-        (int16_t)(-cospi[4]), (int16_t)(-cospi[60]), (int16_t)(-cospi[36]), (int16_t)(-cospi[28]));
-    const int16x4_t c5 = set_s16x4_neon(
-        (int16_t)(-cospi[20]), (int16_t)(-cospi[44]), (int16_t)(-cospi[52]), (int16_t)(-cospi[12]));
-    const int16x4_t c6 = set_s16x4_neon(
-        (int16_t)(-cospi[8]), (int16_t)(-cospi[56]), (int16_t)(-cospi[40]), (int16_t)(-cospi[24]));
-    const int16x4_t c7 = set_s16x4_neon(
-        (int16_t)(-cospi[32]), (int16_t)(-cospi[32]), (int16_t)(-cospi[16]), (int16_t)(-cospi[48]));
-
-    // stage 1
-    // stage 2
-
-    step2[0]  = in[0];
-    step2[2]  = in[16];
-    step2[4]  = in[8];
-    step2[6]  = in[24];
-    step2[8]  = in[4];
-    step2[10] = in[20];
-    step2[12] = in[12];
-    step2[14] = in[28];
-    step2[16] = in[2];
-    step2[18] = in[18];
-    step2[20] = in[10];
-    step2[22] = in[26];
-    step2[24] = in[6];
-    step2[26] = in[22];
-    step2[28] = in[14];
-    step2[30] = in[30];
-
-    btf_16_neon(in[1], cospi[63], cospi[1], &step2[32], &step2[63]);
-    btf_16_neon(in[31], -cospi[33], cospi[31], &step2[33], &step2[62]);
-    btf_16_neon(in[17], cospi[47], cospi[17], &step2[34], &step2[61]);
-    btf_16_neon(in[15], -cospi[49], cospi[15], &step2[35], &step2[60]);
-    btf_16_neon(in[9], cospi[55], cospi[9], &step2[36], &step2[59]);
-    btf_16_neon(in[23], -cospi[41], cospi[23], &step2[37], &step2[58]);
-    btf_16_neon(in[25], cospi[39], cospi[25], &step2[38], &step2[57]);
-    btf_16_neon(in[7], -cospi[57], cospi[7], &step2[39], &step2[56]);
-    btf_16_neon(in[5], cospi[59], cospi[5], &step2[40], &step2[55]);
-    btf_16_neon(in[27], -cospi[37], cospi[27], &step2[41], &step2[54]);
-    btf_16_neon(in[21], cospi[43], cospi[21], &step2[42], &step2[53]);
-    btf_16_neon(in[11], -cospi[53], cospi[11], &step2[43], &step2[52]);
-    btf_16_neon(in[13], cospi[51], cospi[13], &step2[44], &step2[51]);
-    btf_16_neon(in[19], -cospi[45], cospi[19], &step2[45], &step2[50]);
-    btf_16_neon(in[29], cospi[35], cospi[29], &step2[46], &step2[49]);
-    btf_16_neon(in[3], -cospi[61], cospi[3], &step2[47], &step2[48]);
-
-    // stage 3
-
-    step1[0]  = step2[0];
-    step1[2]  = step2[2];
-    step1[4]  = step2[4];
-    step1[6]  = step2[6];
-    step1[8]  = step2[8];
-    step1[10] = step2[10];
-    step1[12] = step2[12];
-    step1[14] = step2[14];
-
-    btf_16_neon(step2[16], cospi[62], cospi[2], &step1[16], &step1[31]);
-    btf_16_neon(step2[30], -cospi[34], cospi[30], &step1[17], &step1[30]);
-    btf_16_neon(step2[18], cospi[46], cospi[18], &step1[18], &step1[29]);
-    btf_16_neon(step2[28], -cospi[50], cospi[14], &step1[19], &step1[28]);
-    btf_16_neon(step2[20], cospi[54], cospi[10], &step1[20], &step1[27]);
-    btf_16_neon(step2[26], -cospi[42], cospi[22], &step1[21], &step1[26]);
-    btf_16_neon(step2[22], cospi[38], cospi[26], &step1[22], &step1[25]);
-    btf_16_neon(step2[24], -cospi[58], cospi[6], &step1[23], &step1[24]);
-
-    step1[32] = vqaddq_s16(step2[32], step2[33]);
-    step1[33] = vqsubq_s16(step2[32], step2[33]);
-    step1[34] = vqsubq_s16(step2[35], step2[34]);
-    step1[35] = vqaddq_s16(step2[35], step2[34]);
-    step1[36] = vqaddq_s16(step2[36], step2[37]);
-    step1[37] = vqsubq_s16(step2[36], step2[37]);
-    step1[38] = vqsubq_s16(step2[39], step2[38]);
-    step1[39] = vqaddq_s16(step2[39], step2[38]);
-    step1[40] = vqaddq_s16(step2[40], step2[41]);
-    step1[41] = vqsubq_s16(step2[40], step2[41]);
-    step1[42] = vqsubq_s16(step2[43], step2[42]);
-    step1[43] = vqaddq_s16(step2[43], step2[42]);
-    step1[44] = vqaddq_s16(step2[44], step2[45]);
-    step1[45] = vqsubq_s16(step2[44], step2[45]);
-    step1[46] = vqsubq_s16(step2[47], step2[46]);
-    step1[47] = vqaddq_s16(step2[47], step2[46]);
-    step1[48] = vqaddq_s16(step2[48], step2[49]);
-    step1[49] = vqsubq_s16(step2[48], step2[49]);
-    step1[50] = vqsubq_s16(step2[51], step2[50]);
-    step1[51] = vqaddq_s16(step2[51], step2[50]);
-    step1[52] = vqaddq_s16(step2[52], step2[53]);
-    step1[53] = vqsubq_s16(step2[52], step2[53]);
-    step1[54] = vqsubq_s16(step2[55], step2[54]);
-    step1[55] = vqaddq_s16(step2[55], step2[54]);
-    step1[56] = vqaddq_s16(step2[56], step2[57]);
-    step1[57] = vqsubq_s16(step2[56], step2[57]);
-    step1[58] = vqsubq_s16(step2[59], step2[58]);
-    step1[59] = vqaddq_s16(step2[59], step2[58]);
-    step1[60] = vqaddq_s16(step2[60], step2[61]);
-    step1[61] = vqsubq_s16(step2[60], step2[61]);
-    step1[62] = vqsubq_s16(step2[63], step2[62]);
-    step1[63] = vqaddq_s16(step2[63], step2[62]);
-
-    // stage 4
-
-    step2[0] = step1[0];
-    step2[2] = step1[2];
-    step2[4] = step1[4];
-    step2[6] = step1[6];
-
-    btf_16_neon(step1[8], cospi[60], cospi[4], &step2[8], &step2[15]);
-    btf_16_neon(step1[14], -cospi[36], cospi[28], &step2[9], &step2[14]);
-    btf_16_neon(step1[10], cospi[44], cospi[20], &step2[10], &step2[13]);
-    btf_16_neon(step1[12], -cospi[52], cospi[12], &step2[11], &step2[12]);
-    btf_16_lane_0_1_neon(step1[62], step1[33], c0, &step2[62], &step2[33]);
-    btf_16_lane_1_0_neon(step1[34], step1[61], c4, &step2[34], &step2[61]);
-    btf_16_lane_2_3_neon(step1[58], step1[37], c0, &step2[58], &step2[37]);
-    btf_16_lane_3_2_neon(step1[38], step1[57], c4, &step2[38], &step2[57]);
-    btf_16_lane_0_1_neon(step1[54], step1[41], c1, &step2[54], &step2[41]);
-    btf_16_lane_1_0_neon(step1[42], step1[53], c5, &step2[42], &step2[53]);
-    btf_16_lane_2_3_neon(step1[50], step1[45], c1, &step2[50], &step2[45]);
-    btf_16_lane_3_2_neon(step1[46], step1[49], c5, &step2[46], &step2[49]);
-
-    step2[16] = vqaddq_s16(step1[16], step1[17]);
-    step2[17] = vqsubq_s16(step1[16], step1[17]);
-    step2[18] = vqsubq_s16(step1[19], step1[18]);
-    step2[19] = vqaddq_s16(step1[19], step1[18]);
-    step2[20] = vqaddq_s16(step1[20], step1[21]);
-    step2[21] = vqsubq_s16(step1[20], step1[21]);
-    step2[22] = vqsubq_s16(step1[23], step1[22]);
-    step2[23] = vqaddq_s16(step1[23], step1[22]);
-    step2[24] = vqaddq_s16(step1[24], step1[25]);
-    step2[25] = vqsubq_s16(step1[24], step1[25]);
-    step2[26] = vqsubq_s16(step1[27], step1[26]);
-    step2[27] = vqaddq_s16(step1[27], step1[26]);
-    step2[28] = vqaddq_s16(step1[28], step1[29]);
-    step2[29] = vqsubq_s16(step1[28], step1[29]);
-    step2[30] = vqsubq_s16(step1[31], step1[30]);
-    step2[31] = vqaddq_s16(step1[31], step1[30]);
-    step2[32] = step1[32];
-    step2[35] = step1[35];
-    step2[36] = step1[36];
-    step2[39] = step1[39];
-    step2[40] = step1[40];
-    step2[43] = step1[43];
-    step2[44] = step1[44];
-    step2[47] = step1[47];
-    step2[48] = step1[48];
-    step2[51] = step1[51];
-    step2[52] = step1[52];
-    step2[55] = step1[55];
-    step2[56] = step1[56];
-    step2[59] = step1[59];
-    step2[60] = step1[60];
-    step2[63] = step1[63];
-
-    // stage 5
-
-    step1[0] = step2[0];
-    step1[2] = step2[2];
-
-    btf_16_neon(step2[4], cospi[56], cospi[8], &step1[4], &step1[7]);
-    btf_16_neon(step2[6], -cospi[40], cospi[24], &step1[5], &step1[6]);
-    btf_16_lane_0_1_neon(step2[30], step2[17], c2, &step1[30], &step1[17]);
-    btf_16_lane_1_0_neon(step2[18], step2[29], c6, &step1[18], &step1[29]);
-    btf_16_lane_2_3_neon(step2[26], step2[21], c2, &step1[26], &step1[21]);
-    btf_16_lane_3_2_neon(step2[22], step2[25], c6, &step1[22], &step1[25]);
-
-    step1[8]  = vqaddq_s16(step2[8], step2[9]);
-    step1[9]  = vqsubq_s16(step2[8], step2[9]);
-    step1[10] = vqsubq_s16(step2[11], step2[10]);
-    step1[11] = vqaddq_s16(step2[11], step2[10]);
-    step1[12] = vqaddq_s16(step2[12], step2[13]);
-    step1[13] = vqsubq_s16(step2[12], step2[13]);
-    step1[14] = vqsubq_s16(step2[15], step2[14]);
-    step1[15] = vqaddq_s16(step2[15], step2[14]);
-    step1[16] = step2[16];
-    step1[19] = step2[19];
-    step1[20] = step2[20];
-    step1[23] = step2[23];
-    step1[24] = step2[24];
-    step1[27] = step2[27];
-    step1[28] = step2[28];
-    step1[31] = step2[31];
-    step1[32] = vqaddq_s16(step2[32], step2[35]);
-    step1[33] = vqaddq_s16(step2[33], step2[34]);
-    step1[34] = vqsubq_s16(step2[33], step2[34]);
-    step1[35] = vqsubq_s16(step2[32], step2[35]);
-    step1[36] = vqsubq_s16(step2[39], step2[36]);
-    step1[37] = vqsubq_s16(step2[38], step2[37]);
-    step1[38] = vqaddq_s16(step2[38], step2[37]);
-    step1[39] = vqaddq_s16(step2[39], step2[36]);
-    step1[40] = vqaddq_s16(step2[40], step2[43]);
-    step1[41] = vqaddq_s16(step2[41], step2[42]);
-    step1[42] = vqsubq_s16(step2[41], step2[42]);
-    step1[43] = vqsubq_s16(step2[40], step2[43]);
-    step1[44] = vqsubq_s16(step2[47], step2[44]);
-    step1[45] = vqsubq_s16(step2[46], step2[45]);
-    step1[46] = vqaddq_s16(step2[46], step2[45]);
-    step1[47] = vqaddq_s16(step2[47], step2[44]);
-    step1[48] = vqaddq_s16(step2[48], step2[51]);
-    step1[49] = vqaddq_s16(step2[49], step2[50]);
-    step1[50] = vqsubq_s16(step2[49], step2[50]);
-    step1[51] = vqsubq_s16(step2[48], step2[51]);
-    step1[52] = vqsubq_s16(step2[55], step2[52]);
-    step1[53] = vqsubq_s16(step2[54], step2[53]);
-    step1[54] = vqaddq_s16(step2[54], step2[53]);
-    step1[55] = vqaddq_s16(step2[55], step2[52]);
-    step1[56] = vqaddq_s16(step2[56], step2[59]);
-    step1[57] = vqaddq_s16(step2[57], step2[58]);
-    step1[58] = vqsubq_s16(step2[57], step2[58]);
-    step1[59] = vqsubq_s16(step2[56], step2[59]);
-    step1[60] = vqsubq_s16(step2[63], step2[60]);
-    step1[61] = vqsubq_s16(step2[62], step2[61]);
-    step1[62] = vqaddq_s16(step2[62], step2[61]);
-    step1[63] = vqaddq_s16(step2[63], step2[60]);
-
-    // stage 6
-
-    btf_16_neon(step1[0], cospi[32], cospi[32], &step2[0], &step2[1]);
-    btf_16_neon(step1[2], cospi[48], cospi[16], &step2[2], &step2[3]);
-    btf_16_lane_2_3_neon(step1[14], step1[9], c3, &step2[14], &step2[9]);
-    btf_16_lane_3_2_neon(step1[10], step1[13], c7, &step2[10], &step2[13]);
-    btf_16_lane_0_1_neon(step1[61], step1[34], c2, &step2[61], &step2[34]);
-    btf_16_lane_0_1_neon(step1[60], step1[35], c2, &step2[60], &step2[35]);
-    btf_16_lane_1_0_neon(step1[36], step1[59], c6, &step2[36], &step2[59]);
-    btf_16_lane_1_0_neon(step1[37], step1[58], c6, &step2[37], &step2[58]);
-    btf_16_lane_2_3_neon(step1[53], step1[42], c2, &step2[53], &step2[42]);
-    btf_16_lane_2_3_neon(step1[52], step1[43], c2, &step2[52], &step2[43]);
-    btf_16_lane_3_2_neon(step1[44], step1[51], c6, &step2[44], &step2[51]);
-    btf_16_lane_3_2_neon(step1[45], step1[50], c6, &step2[45], &step2[50]);
-
-    step2[4]  = vqaddq_s16(step1[4], step1[5]);
-    step2[5]  = vqsubq_s16(step1[4], step1[5]);
-    step2[6]  = vqsubq_s16(step1[7], step1[6]);
-    step2[7]  = vqaddq_s16(step1[7], step1[6]);
-    step2[8]  = step1[8];
-    step2[11] = step1[11];
-    step2[12] = step1[12];
-    step2[15] = step1[15];
-    step2[16] = vqaddq_s16(step1[16], step1[19]);
-    step2[17] = vqaddq_s16(step1[17], step1[18]);
-    step2[18] = vqsubq_s16(step1[17], step1[18]);
-    step2[19] = vqsubq_s16(step1[16], step1[19]);
-    step2[20] = vqsubq_s16(step1[23], step1[20]);
-    step2[21] = vqsubq_s16(step1[22], step1[21]);
-    step2[22] = vqaddq_s16(step1[22], step1[21]);
-    step2[23] = vqaddq_s16(step1[23], step1[20]);
-    step2[24] = vqaddq_s16(step1[24], step1[27]);
-    step2[25] = vqaddq_s16(step1[25], step1[26]);
-    step2[26] = vqsubq_s16(step1[25], step1[26]);
-    step2[27] = vqsubq_s16(step1[24], step1[27]);
-    step2[28] = vqsubq_s16(step1[31], step1[28]);
-    step2[29] = vqsubq_s16(step1[30], step1[29]);
-    step2[30] = vqaddq_s16(step1[30], step1[29]);
-    step2[31] = vqaddq_s16(step1[31], step1[28]);
-    step2[32] = step1[32];
-    step2[33] = step1[33];
-    step2[38] = step1[38];
-    step2[39] = step1[39];
-    step2[40] = step1[40];
-    step2[41] = step1[41];
-    step2[46] = step1[46];
-    step2[47] = step1[47];
-    step2[48] = step1[48];
-    step2[49] = step1[49];
-    step2[54] = step1[54];
-    step2[55] = step1[55];
-    step2[56] = step1[56];
-    step2[57] = step1[57];
-    step2[62] = step1[62];
-    step2[63] = step1[63];
-
-    // stage 7
-
-    btf_16_lane_0_1_neon(step2[6], step2[5], c3, &step1[6], &step1[5]);
-    btf_16_lane_2_3_neon(step2[29], step2[18], c3, &step1[29], &step1[18]);
-    btf_16_lane_2_3_neon(step2[28], step2[19], c3, &step1[28], &step1[19]);
-    btf_16_lane_3_2_neon(step2[20], step2[27], c7, &step1[20], &step1[27]);
-    btf_16_lane_3_2_neon(step2[21], step2[26], c7, &step1[21], &step1[26]);
-
-    step1[0]  = vqaddq_s16(step2[0], step2[3]);
-    step1[1]  = vqaddq_s16(step2[1], step2[2]);
-    step1[2]  = vqsubq_s16(step2[1], step2[2]);
-    step1[3]  = vqsubq_s16(step2[0], step2[3]);
-    step1[4]  = step2[4];
-    step1[7]  = step2[7];
-    step1[8]  = vqaddq_s16(step2[8], step2[11]);
-    step1[9]  = vqaddq_s16(step2[9], step2[10]);
-    step1[10] = vqsubq_s16(step2[9], step2[10]);
-    step1[11] = vqsubq_s16(step2[8], step2[11]);
-    step1[12] = vqsubq_s16(step2[15], step2[12]);
-    step1[13] = vqsubq_s16(step2[14], step2[13]);
-    step1[14] = vqaddq_s16(step2[14], step2[13]);
-    step1[15] = vqaddq_s16(step2[15], step2[12]);
-    step1[16] = step2[16];
-    step1[17] = step2[17];
-    step1[22] = step2[22];
-    step1[23] = step2[23];
-    step1[24] = step2[24];
-    step1[25] = step2[25];
-    step1[30] = step2[30];
-    step1[31] = step2[31];
-    step1[32] = vqaddq_s16(step2[32], step2[39]);
-    step1[33] = vqaddq_s16(step2[33], step2[38]);
-    step1[34] = vqaddq_s16(step2[34], step2[37]);
-    step1[35] = vqaddq_s16(step2[35], step2[36]);
-    step1[36] = vqsubq_s16(step2[35], step2[36]);
-    step1[37] = vqsubq_s16(step2[34], step2[37]);
-    step1[38] = vqsubq_s16(step2[33], step2[38]);
-    step1[39] = vqsubq_s16(step2[32], step2[39]);
-    step1[40] = vqsubq_s16(step2[47], step2[40]);
-    step1[41] = vqsubq_s16(step2[46], step2[41]);
-    step1[42] = vqsubq_s16(step2[45], step2[42]);
-    step1[43] = vqsubq_s16(step2[44], step2[43]);
-    step1[44] = vqaddq_s16(step2[43], step2[44]);
-    step1[45] = vqaddq_s16(step2[42], step2[45]);
-    step1[46] = vqaddq_s16(step2[41], step2[46]);
-    step1[47] = vqaddq_s16(step2[40], step2[47]);
-    step1[48] = vqaddq_s16(step2[48], step2[55]);
-    step1[49] = vqaddq_s16(step2[49], step2[54]);
-    step1[50] = vqaddq_s16(step2[50], step2[53]);
-    step1[51] = vqaddq_s16(step2[51], step2[52]);
-    step1[52] = vqsubq_s16(step2[51], step2[52]);
-    step1[53] = vqsubq_s16(step2[50], step2[53]);
-    step1[54] = vqsubq_s16(step2[49], step2[54]);
-    step1[55] = vqsubq_s16(step2[48], step2[55]);
-    step1[56] = vqsubq_s16(step2[63], step2[56]);
-    step1[57] = vqsubq_s16(step2[62], step2[57]);
-    step1[58] = vqsubq_s16(step2[61], step2[58]);
-    step1[59] = vqsubq_s16(step2[60], step2[59]);
-    step1[60] = vqaddq_s16(step2[59], step2[60]);
-    step1[61] = vqaddq_s16(step2[58], step2[61]);
-    step1[62] = vqaddq_s16(step2[57], step2[62]);
-    step1[63] = vqaddq_s16(step2[56], step2[63]);
-
-    // stage 8
-
-    btf_16_lane_0_1_neon(step1[13], step1[10], c3, &step2[13], &step2[10]);
-    btf_16_lane_0_1_neon(step1[12], step1[11], c3, &step2[12], &step2[11]);
-    btf_16_lane_2_3_neon(step1[59], step1[36], c3, &step2[59], &step2[36]);
-    btf_16_lane_2_3_neon(step1[58], step1[37], c3, &step2[58], &step2[37]);
-    btf_16_lane_2_3_neon(step1[57], step1[38], c3, &step2[57], &step2[38]);
-    btf_16_lane_2_3_neon(step1[56], step1[39], c3, &step2[56], &step2[39]);
-    btf_16_lane_3_2_neon(step1[40], step1[55], c7, &step2[40], &step2[55]);
-    btf_16_lane_3_2_neon(step1[41], step1[54], c7, &step2[41], &step2[54]);
-    btf_16_lane_3_2_neon(step1[42], step1[53], c7, &step2[42], &step2[53]);
-    btf_16_lane_3_2_neon(step1[43], step1[52], c7, &step2[43], &step2[52]);
-
-    step2[0]  = vqaddq_s16(step1[0], step1[7]);
-    step2[1]  = vqaddq_s16(step1[1], step1[6]);
-    step2[2]  = vqaddq_s16(step1[2], step1[5]);
-    step2[3]  = vqaddq_s16(step1[3], step1[4]);
-    step2[4]  = vqsubq_s16(step1[3], step1[4]);
-    step2[5]  = vqsubq_s16(step1[2], step1[5]);
-    step2[6]  = vqsubq_s16(step1[1], step1[6]);
-    step2[7]  = vqsubq_s16(step1[0], step1[7]);
-    step2[8]  = step1[8];
-    step2[9]  = step1[9];
-    step2[14] = step1[14];
-    step2[15] = step1[15];
-    step2[16] = vqaddq_s16(step1[16], step1[23]);
-    step2[17] = vqaddq_s16(step1[17], step1[22]);
-    step2[18] = vqaddq_s16(step1[18], step1[21]);
-    step2[19] = vqaddq_s16(step1[19], step1[20]);
-    step2[20] = vqsubq_s16(step1[19], step1[20]);
-    step2[21] = vqsubq_s16(step1[18], step1[21]);
-    step2[22] = vqsubq_s16(step1[17], step1[22]);
-    step2[23] = vqsubq_s16(step1[16], step1[23]);
-    step2[24] = vqsubq_s16(step1[31], step1[24]);
-    step2[25] = vqsubq_s16(step1[30], step1[25]);
-    step2[26] = vqsubq_s16(step1[29], step1[26]);
-    step2[27] = vqsubq_s16(step1[28], step1[27]);
-    step2[28] = vqaddq_s16(step1[28], step1[27]);
-    step2[29] = vqaddq_s16(step1[29], step1[26]);
-    step2[30] = vqaddq_s16(step1[30], step1[25]);
-    step2[31] = vqaddq_s16(step1[31], step1[24]);
-    step2[32] = step1[32];
-    step2[33] = step1[33];
-    step2[34] = step1[34];
-    step2[35] = step1[35];
-    step2[44] = step1[44];
-    step2[45] = step1[45];
-    step2[46] = step1[46];
-    step2[47] = step1[47];
-    step2[48] = step1[48];
-    step2[49] = step1[49];
-    step2[50] = step1[50];
-    step2[51] = step1[51];
-    step2[60] = step1[60];
-    step2[61] = step1[61];
-    step2[62] = step1[62];
-    step2[63] = step1[63];
-
-    // stage 9
-    idct64_stage9_neon(step2, step1, cos_bit);
-
-    // stage 10
-    idct64_stage10_neon(step1, step2, cos_bit);
-
-    // stage 11
-
-    out[0]  = vqaddq_s16(step2[0], step2[63]);
-    out[1]  = vqaddq_s16(step2[1], step2[62]);
-    out[2]  = vqaddq_s16(step2[2], step2[61]);
-    out[3]  = vqaddq_s16(step2[3], step2[60]);
-    out[4]  = vqaddq_s16(step2[4], step2[59]);
-    out[5]  = vqaddq_s16(step2[5], step2[58]);
-    out[6]  = vqaddq_s16(step2[6], step2[57]);
-    out[7]  = vqaddq_s16(step2[7], step2[56]);
-    out[8]  = vqaddq_s16(step2[8], step2[55]);
-    out[9]  = vqaddq_s16(step2[9], step2[54]);
-    out[10] = vqaddq_s16(step2[10], step2[53]);
-    out[11] = vqaddq_s16(step2[11], step2[52]);
-    out[12] = vqaddq_s16(step2[12], step2[51]);
-    out[13] = vqaddq_s16(step2[13], step2[50]);
-    out[14] = vqaddq_s16(step2[14], step2[49]);
-    out[15] = vqaddq_s16(step2[15], step2[48]);
-    out[16] = vqaddq_s16(step2[16], step2[47]);
-    out[17] = vqaddq_s16(step2[17], step2[46]);
-    out[18] = vqaddq_s16(step2[18], step2[45]);
-    out[19] = vqaddq_s16(step2[19], step2[44]);
-    out[20] = vqaddq_s16(step2[20], step2[43]);
-    out[21] = vqaddq_s16(step2[21], step2[42]);
-    out[22] = vqaddq_s16(step2[22], step2[41]);
-    out[23] = vqaddq_s16(step2[23], step2[40]);
-    out[24] = vqaddq_s16(step2[24], step2[39]);
-    out[25] = vqaddq_s16(step2[25], step2[38]);
-    out[26] = vqaddq_s16(step2[26], step2[37]);
-    out[27] = vqaddq_s16(step2[27], step2[36]);
-    out[28] = vqaddq_s16(step2[28], step2[35]);
-    out[29] = vqaddq_s16(step2[29], step2[34]);
-    out[30] = vqaddq_s16(step2[30], step2[33]);
-    out[31] = vqaddq_s16(step2[31], step2[32]);
-    out[32] = vqsubq_s16(step2[31], step2[32]);
-    out[33] = vqsubq_s16(step2[30], step2[33]);
-    out[34] = vqsubq_s16(step2[29], step2[34]);
-    out[35] = vqsubq_s16(step2[28], step2[35]);
-    out[36] = vqsubq_s16(step2[27], step2[36]);
-    out[37] = vqsubq_s16(step2[26], step2[37]);
-    out[38] = vqsubq_s16(step2[25], step2[38]);
-    out[39] = vqsubq_s16(step2[24], step2[39]);
-    out[40] = vqsubq_s16(step2[23], step2[40]);
-    out[41] = vqsubq_s16(step2[22], step2[41]);
-    out[42] = vqsubq_s16(step2[21], step2[42]);
-    out[43] = vqsubq_s16(step2[20], step2[43]);
-    out[44] = vqsubq_s16(step2[19], step2[44]);
-    out[45] = vqsubq_s16(step2[18], step2[45]);
-    out[46] = vqsubq_s16(step2[17], step2[46]);
-    out[47] = vqsubq_s16(step2[16], step2[47]);
-    out[48] = vqsubq_s16(step2[15], step2[48]);
-    out[49] = vqsubq_s16(step2[14], step2[49]);
-    out[50] = vqsubq_s16(step2[13], step2[50]);
-    out[51] = vqsubq_s16(step2[12], step2[51]);
-    out[52] = vqsubq_s16(step2[11], step2[52]);
-    out[53] = vqsubq_s16(step2[10], step2[53]);
-    out[54] = vqsubq_s16(step2[9], step2[54]);
-    out[55] = vqsubq_s16(step2[8], step2[55]);
-    out[56] = vqsubq_s16(step2[7], step2[56]);
-    out[57] = vqsubq_s16(step2[6], step2[57]);
-    out[58] = vqsubq_s16(step2[5], step2[58]);
-    out[59] = vqsubq_s16(step2[4], step2[59]);
-    out[60] = vqsubq_s16(step2[3], step2[60]);
-    out[61] = vqsubq_s16(step2[2], step2[61]);
-    out[62] = vqsubq_s16(step2[1], step2[62]);
-    out[63] = vqsubq_s16(step2[0], step2[63]);
-}
-
-static inline void idct64_low1_neon(int16x8_t* input, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
-    int16x8_t      step1;
-    int32x4_t      t32[2];
-
-    // stage 1
-    // stage 2
-    // stage 3
-    // stage 4
-    // stage 5
-    // stage 6
-
-    t32[0] = vmull_n_s16(vget_low_s16(input[0]), cospi[32]);
-    t32[1] = vmull_n_s16(vget_high_s16(input[0]), cospi[32]);
-
-    step1 = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
-    // stage 7
-    // stage 8
-    // stage 9
-    // stage 10
-    // stage 11
-    out[0]  = step1;
-    out[1]  = step1;
-    out[2]  = step1;
-    out[3]  = step1;
-    out[4]  = step1;
-    out[5]  = step1;
-    out[6]  = step1;
-    out[7]  = step1;
-    out[8]  = step1;
-    out[9]  = step1;
-    out[10] = step1;
-    out[11] = step1;
-    out[12] = step1;
-    out[13] = step1;
-    out[14] = step1;
-    out[15] = step1;
-    out[16] = step1;
-    out[17] = step1;
-    out[18] = step1;
-    out[19] = step1;
-    out[20] = step1;
-    out[21] = step1;
-    out[22] = step1;
-    out[23] = step1;
-    out[24] = step1;
-    out[25] = step1;
-    out[26] = step1;
-    out[27] = step1;
-    out[28] = step1;
-    out[29] = step1;
-    out[30] = step1;
-    out[31] = step1;
-    out[32] = step1;
-    out[33] = step1;
-    out[34] = step1;
-    out[35] = step1;
-    out[36] = step1;
-    out[37] = step1;
-    out[38] = step1;
-    out[39] = step1;
-    out[40] = step1;
-    out[41] = step1;
-    out[42] = step1;
-    out[43] = step1;
-    out[44] = step1;
-    out[45] = step1;
-    out[46] = step1;
-    out[47] = step1;
-    out[48] = step1;
-    out[49] = step1;
-    out[50] = step1;
-    out[51] = step1;
-    out[52] = step1;
-    out[53] = step1;
-    out[54] = step1;
-    out[55] = step1;
-    out[56] = step1;
-    out[57] = step1;
-    out[58] = step1;
-    out[59] = step1;
-    out[60] = step1;
-    out[61] = step1;
-    out[62] = step1;
-    out[63] = step1;
-}
-
-static inline void idct64_low8_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
-    int16x8_t      step2[64], step1[64];
-
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[4], (int16_t)cospi[60], (int16_t)cospi[36], (int16_t)cospi[28]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[20], (int16_t)cospi[44], (int16_t)cospi[52], (int16_t)cospi[12]);
-    const int16x4_t c2 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c3 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-    const int16x4_t c4 = set_s16x4_neon(
-        (int16_t)(-cospi[36]), (int16_t)(-cospi[28]), (int16_t)(-cospi[52]), (int16_t)(-cospi[12]));
-    const int16x4_t c5 = set_s16x4_neon(
-        (int16_t)(-cospi[8]), (int16_t)(-cospi[56]), (int16_t)(-cospi[40]), (int16_t)(-cospi[24]));
-    const int16x4_t c6 = set_s16x4_neon(
-        (int16_t)(-cospi[32]), (int16_t)(-cospi[32]), (int16_t)(-cospi[16]), (int16_t)(-cospi[48]));
-
-    // stage 1
-    // stage 2
-
-    step2[0]  = in[0];
-    step2[8]  = in[4];
-    step2[16] = in[2];
-    step2[24] = in[6];
-
-    btf_16_neon(in[1], cospi[63], cospi[1], &step2[32], &step2[63]);
-    btf_16_neon(in[7], -cospi[57], cospi[7], &step2[39], &step2[56]);
-    btf_16_neon(in[5], cospi[59], cospi[5], &step2[40], &step2[55]);
-    btf_16_neon(in[3], -cospi[61], cospi[3], &step2[47], &step2[48]);
-
-    // stage 3
-
-    step1[0] = step2[0];
-    step1[8] = step2[8];
-
-    btf_16_neon(step2[16], cospi[62], cospi[2], &step1[16], &step1[31]);
-    btf_16_neon(step2[24], -cospi[58], cospi[6], &step1[23], &step1[24]);
-
-    step1[32] = step2[32];
-    step1[33] = step2[32];
-    step1[38] = step2[39];
-    step1[39] = step2[39];
-    step1[40] = step2[40];
-    step1[41] = step2[40];
-    step1[46] = step2[47];
-    step1[47] = step2[47];
-    step1[48] = step2[48];
-    step1[49] = step2[48];
-    step1[54] = step2[55];
-    step1[55] = step2[55];
-    step1[56] = step2[56];
-    step1[57] = step2[56];
-    step1[62] = step2[63];
-    step1[63] = step2[63];
-
-    // stage 4
-
-    step2[0] = step1[0];
-
-    btf_16_neon(step1[8], cospi[60], cospi[4], &step2[8], &step2[15]);
-    btf_16_lane_0_1_neon(step1[62], step1[33], c0, &step2[62], &step2[33]);
-    btf_16_lane_1_0_neon(step1[38], step1[57], c4, &step2[38], &step2[57]);
-    btf_16_lane_0_1_neon(step1[54], step1[41], c1, &step2[54], &step2[41]);
-    btf_16_lane_3_2_neon(step1[46], step1[49], c4, &step2[46], &step2[49]);
-
-    step2[16] = step1[16];
-    step2[17] = step1[16];
-    step2[22] = step1[23];
-    step2[23] = step1[23];
-    step2[24] = step1[24];
-    step2[25] = step1[24];
-    step2[30] = step1[31];
-    step2[31] = step1[31];
-    step2[32] = step1[32];
-    step2[39] = step1[39];
-    step2[40] = step1[40];
-    step2[47] = step1[47];
-    step2[48] = step1[48];
-    step2[55] = step1[55];
-    step2[56] = step1[56];
-    step2[63] = step1[63];
-
-    // stage 5
-
-    step1[0] = step2[0];
-
-    btf_16_lane_0_1_neon(step2[30], step2[17], c2, &step1[30], &step1[17]);
-    btf_16_lane_3_2_neon(step2[22], step2[25], c5, &step1[22], &step1[25]);
-
-    step1[8]  = step2[8];
-    step1[9]  = step2[8];
-    step1[14] = step2[15];
-    step1[15] = step2[15];
-
-    step1[16] = step2[16];
-    step1[23] = step2[23];
-    step1[24] = step2[24];
-    step1[31] = step2[31];
-    step1[32] = step2[32];
-    step1[33] = step2[33];
-    step1[34] = step2[33];
-    step1[35] = step2[32];
-    step1[36] = step2[39];
-    step1[37] = step2[38];
-    step1[38] = step2[38];
-    step1[39] = step2[39];
-    step1[40] = step2[40];
-    step1[41] = step2[41];
-    step1[42] = step2[41];
-    step1[43] = step2[40];
-    step1[44] = step2[47];
-    step1[45] = step2[46];
-    step1[46] = step2[46];
-    step1[47] = step2[47];
-    step1[48] = step2[48];
-    step1[49] = step2[49];
-    step1[50] = step2[49];
-    step1[51] = step2[48];
-    step1[52] = step2[55];
-    step1[53] = step2[54];
-    step1[54] = step2[54];
-    step1[55] = step2[55];
-    step1[56] = step2[56];
-    step1[57] = step2[57];
-    step1[58] = step2[57];
-    step1[59] = step2[56];
-    step1[60] = step2[63];
-    step1[61] = step2[62];
-    step1[62] = step2[62];
-    step1[63] = step2[63];
-
-    // stage 6
-
-    btf_16_neon(step1[0], cospi[32], cospi[32], &step2[0], &step2[1]);
-    btf_16_lane_2_3_neon(step1[14], step1[9], c3, &step2[14], &step2[9]);
-    btf_16_lane_0_1_neon(step1[61], step1[34], c2, &step2[61], &step2[34]);
-    btf_16_lane_0_1_neon(step1[60], step1[35], c2, &step2[60], &step2[35]);
-    btf_16_lane_1_0_neon(step1[36], step1[59], c5, &step2[36], &step2[59]);
-    btf_16_lane_1_0_neon(step1[37], step1[58], c5, &step2[37], &step2[58]);
-    btf_16_lane_2_3_neon(step1[53], step1[42], c2, &step2[53], &step2[42]);
-    btf_16_lane_2_3_neon(step1[52], step1[43], c2, &step2[52], &step2[43]);
-    btf_16_lane_3_2_neon(step1[44], step1[51], c5, &step2[44], &step2[51]);
-    btf_16_lane_3_2_neon(step1[45], step1[50], c5, &step2[45], &step2[50]);
-
-    step2[8]  = step1[8];
-    step2[15] = step1[15];
-    step2[16] = step1[16];
-    step2[17] = step1[17];
-    step2[18] = step1[17];
-    step2[19] = step1[16];
-    step2[20] = step1[23];
-    step2[21] = step1[22];
-    step2[22] = step1[22];
-    step2[23] = step1[23];
-    step2[24] = step1[24];
-    step2[25] = step1[25];
-    step2[26] = step1[25];
-    step2[27] = step1[24];
-    step2[28] = step1[31];
-    step2[29] = step1[30];
-    step2[30] = step1[30];
-    step2[31] = step1[31];
-    step2[32] = step1[32];
-    step2[33] = step1[33];
-    step2[38] = step1[38];
-    step2[39] = step1[39];
-    step2[40] = step1[40];
-    step2[41] = step1[41];
-    step2[46] = step1[46];
-    step2[47] = step1[47];
-    step2[48] = step1[48];
-    step2[49] = step1[49];
-    step2[54] = step1[54];
-    step2[55] = step1[55];
-    step2[56] = step1[56];
-    step2[57] = step1[57];
-    step2[62] = step1[62];
-    step2[63] = step1[63];
-
-    // stage 7
-
-    btf_16_lane_2_3_neon(step2[29], step2[18], c3, &step1[29], &step1[18]);
-    btf_16_lane_2_3_neon(step2[28], step2[19], c3, &step1[28], &step1[19]);
-    btf_16_lane_3_2_neon(step2[20], step2[27], c6, &step1[20], &step1[27]);
-    btf_16_lane_3_2_neon(step2[21], step2[26], c6, &step1[21], &step1[26]);
-
-    step1[0]  = step2[0];
-    step1[1]  = step2[1];
-    step1[2]  = step2[1];
-    step1[3]  = step2[0];
-    step1[8]  = step2[8];
-    step1[9]  = step2[9];
-    step1[10] = step2[9];
-    step1[11] = step2[8];
-    step1[12] = step2[15];
-    step1[13] = step2[14];
-    step1[14] = step2[14];
-    step1[15] = step2[15];
-    step1[16] = step2[16];
-    step1[17] = step2[17];
-    step1[22] = step2[22];
-    step1[23] = step2[23];
-    step1[24] = step2[24];
-    step1[25] = step2[25];
-    step1[30] = step2[30];
-    step1[31] = step2[31];
-    step1[32] = vqaddq_s16(step2[32], step2[39]);
-    step1[33] = vqaddq_s16(step2[33], step2[38]);
-    step1[34] = vqaddq_s16(step2[34], step2[37]);
-    step1[35] = vqaddq_s16(step2[35], step2[36]);
-    step1[36] = vqsubq_s16(step2[35], step2[36]);
-    step1[37] = vqsubq_s16(step2[34], step2[37]);
-    step1[38] = vqsubq_s16(step2[33], step2[38]);
-    step1[39] = vqsubq_s16(step2[32], step2[39]);
-    step1[40] = vqsubq_s16(step2[47], step2[40]);
-    step1[41] = vqsubq_s16(step2[46], step2[41]);
-    step1[42] = vqsubq_s16(step2[45], step2[42]);
-    step1[43] = vqsubq_s16(step2[44], step2[43]);
-    step1[44] = vqaddq_s16(step2[43], step2[44]);
-    step1[45] = vqaddq_s16(step2[42], step2[45]);
-    step1[46] = vqaddq_s16(step2[41], step2[46]);
-    step1[47] = vqaddq_s16(step2[40], step2[47]);
-    step1[48] = vqaddq_s16(step2[48], step2[55]);
-    step1[49] = vqaddq_s16(step2[49], step2[54]);
-    step1[50] = vqaddq_s16(step2[50], step2[53]);
-    step1[51] = vqaddq_s16(step2[51], step2[52]);
-    step1[52] = vqsubq_s16(step2[51], step2[52]);
-    step1[53] = vqsubq_s16(step2[50], step2[53]);
-    step1[54] = vqsubq_s16(step2[49], step2[54]);
-    step1[55] = vqsubq_s16(step2[48], step2[55]);
-    step1[56] = vqsubq_s16(step2[63], step2[56]);
-    step1[57] = vqsubq_s16(step2[62], step2[57]);
-    step1[58] = vqsubq_s16(step2[61], step2[58]);
-    step1[59] = vqsubq_s16(step2[60], step2[59]);
-    step1[60] = vqaddq_s16(step2[59], step2[60]);
-    step1[61] = vqaddq_s16(step2[58], step2[61]);
-    step1[62] = vqaddq_s16(step2[57], step2[62]);
-    step1[63] = vqaddq_s16(step2[56], step2[63]);
-
-    // stage 8
-
-    btf_16_lane_0_1_neon(step1[13], step1[10], c3, &step2[13], &step2[10]);
-    btf_16_lane_0_1_neon(step1[12], step1[11], c3, &step2[12], &step2[11]);
-    btf_16_lane_2_3_neon(step1[59], step1[36], c3, &step2[59], &step2[36]);
-    btf_16_lane_2_3_neon(step1[58], step1[37], c3, &step2[58], &step2[37]);
-    btf_16_lane_2_3_neon(step1[57], step1[38], c3, &step2[57], &step2[38]);
-    btf_16_lane_2_3_neon(step1[56], step1[39], c3, &step2[56], &step2[39]);
-    btf_16_lane_3_2_neon(step1[40], step1[55], c6, &step2[40], &step2[55]);
-    btf_16_lane_3_2_neon(step1[41], step1[54], c6, &step2[41], &step2[54]);
-    btf_16_lane_3_2_neon(step1[42], step1[53], c6, &step2[42], &step2[53]);
-    btf_16_lane_3_2_neon(step1[43], step1[52], c6, &step2[43], &step2[52]);
-
-    step2[0]  = step1[0];
-    step2[1]  = step1[1];
-    step2[2]  = step1[2];
-    step2[3]  = step1[3];
-    step2[4]  = step1[3];
-    step2[5]  = step1[2];
-    step2[6]  = step1[1];
-    step2[7]  = step1[0];
-    step2[8]  = step1[8];
-    step2[9]  = step1[9];
-    step2[14] = step1[14];
-    step2[15] = step1[15];
-    step2[16] = vqaddq_s16(step1[16], step1[23]);
-    step2[17] = vqaddq_s16(step1[17], step1[22]);
-    step2[18] = vqaddq_s16(step1[18], step1[21]);
-    step2[19] = vqaddq_s16(step1[19], step1[20]);
-    step2[20] = vqsubq_s16(step1[19], step1[20]);
-    step2[21] = vqsubq_s16(step1[18], step1[21]);
-    step2[22] = vqsubq_s16(step1[17], step1[22]);
-    step2[23] = vqsubq_s16(step1[16], step1[23]);
-    step2[24] = vqsubq_s16(step1[31], step1[24]);
-    step2[25] = vqsubq_s16(step1[30], step1[25]);
-    step2[26] = vqsubq_s16(step1[29], step1[26]);
-    step2[27] = vqsubq_s16(step1[28], step1[27]);
-    step2[28] = vqaddq_s16(step1[28], step1[27]);
-    step2[29] = vqaddq_s16(step1[29], step1[26]);
-    step2[30] = vqaddq_s16(step1[30], step1[25]);
-    step2[31] = vqaddq_s16(step1[31], step1[24]);
-    step2[32] = step1[32];
-    step2[33] = step1[33];
-    step2[34] = step1[34];
-    step2[35] = step1[35];
-    step2[44] = step1[44];
-    step2[45] = step1[45];
-    step2[46] = step1[46];
-    step2[47] = step1[47];
-    step2[48] = step1[48];
-    step2[49] = step1[49];
-    step2[50] = step1[50];
-    step2[51] = step1[51];
-    step2[60] = step1[60];
-    step2[61] = step1[61];
-    step2[62] = step1[62];
-    step2[63] = step1[63];
-
-    // stage 9
-    idct64_stage9_neon(step2, step1, cos_bit);
-
-    // stage 10
-    idct64_stage10_neon(step1, step2, cos_bit);
-
-    // stage 11
-
-    out[0]  = vqaddq_s16(step2[0], step2[63]);
-    out[1]  = vqaddq_s16(step2[1], step2[62]);
-    out[2]  = vqaddq_s16(step2[2], step2[61]);
-    out[3]  = vqaddq_s16(step2[3], step2[60]);
-    out[4]  = vqaddq_s16(step2[4], step2[59]);
-    out[5]  = vqaddq_s16(step2[5], step2[58]);
-    out[6]  = vqaddq_s16(step2[6], step2[57]);
-    out[7]  = vqaddq_s16(step2[7], step2[56]);
-    out[8]  = vqaddq_s16(step2[8], step2[55]);
-    out[9]  = vqaddq_s16(step2[9], step2[54]);
-    out[10] = vqaddq_s16(step2[10], step2[53]);
-    out[11] = vqaddq_s16(step2[11], step2[52]);
-    out[12] = vqaddq_s16(step2[12], step2[51]);
-    out[13] = vqaddq_s16(step2[13], step2[50]);
-    out[14] = vqaddq_s16(step2[14], step2[49]);
-    out[15] = vqaddq_s16(step2[15], step2[48]);
-    out[16] = vqaddq_s16(step2[16], step2[47]);
-    out[17] = vqaddq_s16(step2[17], step2[46]);
-    out[18] = vqaddq_s16(step2[18], step2[45]);
-    out[19] = vqaddq_s16(step2[19], step2[44]);
-    out[20] = vqaddq_s16(step2[20], step2[43]);
-    out[21] = vqaddq_s16(step2[21], step2[42]);
-    out[22] = vqaddq_s16(step2[22], step2[41]);
-    out[23] = vqaddq_s16(step2[23], step2[40]);
-    out[24] = vqaddq_s16(step2[24], step2[39]);
-    out[25] = vqaddq_s16(step2[25], step2[38]);
-    out[26] = vqaddq_s16(step2[26], step2[37]);
-    out[27] = vqaddq_s16(step2[27], step2[36]);
-    out[28] = vqaddq_s16(step2[28], step2[35]);
-    out[29] = vqaddq_s16(step2[29], step2[34]);
-    out[30] = vqaddq_s16(step2[30], step2[33]);
-    out[31] = vqaddq_s16(step2[31], step2[32]);
-    out[32] = vqsubq_s16(step2[31], step2[32]);
-    out[33] = vqsubq_s16(step2[30], step2[33]);
-    out[34] = vqsubq_s16(step2[29], step2[34]);
-    out[35] = vqsubq_s16(step2[28], step2[35]);
-    out[36] = vqsubq_s16(step2[27], step2[36]);
-    out[37] = vqsubq_s16(step2[26], step2[37]);
-    out[38] = vqsubq_s16(step2[25], step2[38]);
-    out[39] = vqsubq_s16(step2[24], step2[39]);
-    out[40] = vqsubq_s16(step2[23], step2[40]);
-    out[41] = vqsubq_s16(step2[22], step2[41]);
-    out[42] = vqsubq_s16(step2[21], step2[42]);
-    out[43] = vqsubq_s16(step2[20], step2[43]);
-    out[44] = vqsubq_s16(step2[19], step2[44]);
-    out[45] = vqsubq_s16(step2[18], step2[45]);
-    out[46] = vqsubq_s16(step2[17], step2[46]);
-    out[47] = vqsubq_s16(step2[16], step2[47]);
-    out[48] = vqsubq_s16(step2[15], step2[48]);
-    out[49] = vqsubq_s16(step2[14], step2[49]);
-    out[50] = vqsubq_s16(step2[13], step2[50]);
-    out[51] = vqsubq_s16(step2[12], step2[51]);
-    out[52] = vqsubq_s16(step2[11], step2[52]);
-    out[53] = vqsubq_s16(step2[10], step2[53]);
-    out[54] = vqsubq_s16(step2[9], step2[54]);
-    out[55] = vqsubq_s16(step2[8], step2[55]);
-    out[56] = vqsubq_s16(step2[7], step2[56]);
-    out[57] = vqsubq_s16(step2[6], step2[57]);
-    out[58] = vqsubq_s16(step2[5], step2[58]);
-    out[59] = vqsubq_s16(step2[4], step2[59]);
-    out[60] = vqsubq_s16(step2[3], step2[60]);
-    out[61] = vqsubq_s16(step2[2], step2[61]);
-    out[62] = vqsubq_s16(step2[1], step2[62]);
-    out[63] = vqsubq_s16(step2[0], step2[63]);
-}
-
-static inline void idct64_low16_neon(int16x8_t* in, int16x8_t* out, int8_t cos_bit) {
-    const int32_t* cospi = cospi_arr(cos_bit);
-    int16x8_t      step2[64], step1[64];
-
-    const int16x4_t c0 = set_s16x4_neon((int16_t)cospi[4], (int16_t)cospi[60], (int16_t)cospi[36], (int16_t)cospi[28]);
-    const int16x4_t c1 = set_s16x4_neon((int16_t)cospi[20], (int16_t)cospi[44], (int16_t)cospi[52], (int16_t)cospi[12]);
-    const int16x4_t c2 = set_s16x4_neon((int16_t)cospi[8], (int16_t)cospi[56], (int16_t)cospi[40], (int16_t)cospi[24]);
-    const int16x4_t c3 = set_s16x4_neon((int16_t)cospi[32], (int16_t)cospi[32], (int16_t)cospi[16], (int16_t)cospi[48]);
-    const int16x4_t c4 = set_s16x4_neon(
-        (int16_t)(-cospi[4]), (int16_t)(-cospi[60]), (int16_t)(-cospi[36]), (int16_t)(-cospi[28]));
-    const int16x4_t c5 = set_s16x4_neon(
-        (int16_t)(-cospi[20]), (int16_t)(-cospi[44]), (int16_t)(-cospi[52]), (int16_t)(-cospi[12]));
-    const int16x4_t c6 = set_s16x4_neon(
-        (int16_t)(-cospi[8]), (int16_t)(-cospi[56]), (int16_t)(-cospi[40]), (int16_t)(-cospi[24]));
-    const int16x4_t c7 = set_s16x4_neon(
-        (int16_t)(-cospi[32]), (int16_t)(-cospi[32]), (int16_t)(-cospi[16]), (int16_t)(-cospi[48]));
-
-    // stage 1
-    // stage 2
-
-    step2[0]  = in[0];
-    step2[4]  = in[8];
-    step2[8]  = in[4];
-    step2[12] = in[12];
-    step2[16] = in[2];
-    step2[20] = in[10];
-    step2[24] = in[6];
-    step2[28] = in[14];
-
-    btf_16_neon(in[1], cospi[63], cospi[1], &step2[32], &step2[63]);
-    btf_16_neon(in[15], -cospi[49], cospi[15], &step2[35], &step2[60]);
-    btf_16_neon(in[9], cospi[55], cospi[9], &step2[36], &step2[59]);
-    btf_16_neon(in[7], -cospi[57], cospi[7], &step2[39], &step2[56]);
-    btf_16_neon(in[5], cospi[59], cospi[5], &step2[40], &step2[55]);
-    btf_16_neon(in[11], -cospi[53], cospi[11], &step2[43], &step2[52]);
-    btf_16_neon(in[13], cospi[51], cospi[13], &step2[44], &step2[51]);
-    btf_16_neon(in[3], -cospi[61], cospi[3], &step2[47], &step2[48]);
-
-    // stage 3
-
-    step1[0]  = step2[0];
-    step1[4]  = step2[4];
-    step1[8]  = step2[8];
-    step1[12] = step2[12];
-
-    btf_16_neon(step2[16], cospi[62], cospi[2], &step1[16], &step1[31]);
-    btf_16_neon(step2[20], cospi[54], cospi[10], &step1[20], &step1[27]);
-    btf_16_neon(step2[24], -cospi[58], cospi[6], &step1[23], &step1[24]);
-    btf_16_neon(step2[28], -cospi[50], cospi[14], &step1[19], &step1[28]);
-
-    step1[32] = step2[32];
-    step1[33] = step2[32];
-    step1[34] = step2[35];
-    step1[35] = step2[35];
-    step1[36] = step2[36];
-    step1[37] = step2[36];
-    step1[38] = step2[39];
-    step1[39] = step2[39];
-    step1[40] = step2[40];
-    step1[41] = step2[40];
-    step1[42] = step2[43];
-    step1[43] = step2[43];
-    step1[44] = step2[44];
-    step1[45] = step2[44];
-    step1[46] = step2[47];
-    step1[47] = step2[47];
-    step1[48] = step2[48];
-    step1[49] = step2[48];
-    step1[50] = step2[51];
-    step1[51] = step2[51];
-    step1[52] = step2[52];
-    step1[53] = step2[52];
-    step1[54] = step2[55];
-    step1[55] = step2[55];
-    step1[56] = step2[56];
-    step1[57] = step2[56];
-    step1[58] = step2[59];
-    step1[59] = step2[59];
-    step1[60] = step2[60];
-    step1[61] = step2[60];
-    step1[62] = step2[63];
-    step1[63] = step2[63];
-
-    // stage 4
-
-    step2[0] = step1[0];
-    step2[4] = step1[4];
-
-    btf_16_neon(step1[8], cospi[60], cospi[4], &step2[8], &step2[15]);
-    btf_16_neon(step1[12], -cospi[52], cospi[12], &step2[11], &step2[12]);
-    btf_16_lane_0_1_neon(step1[62], step1[33], c0, &step2[62], &step2[33]);
-    btf_16_lane_1_0_neon(step1[34], step1[61], c4, &step2[34], &step2[61]);
-    btf_16_lane_2_3_neon(step1[58], step1[37], c0, &step2[58], &step2[37]);
-    btf_16_lane_3_2_neon(step1[38], step1[57], c4, &step2[38], &step2[57]);
-    btf_16_lane_0_1_neon(step1[54], step1[41], c1, &step2[54], &step2[41]);
-    btf_16_lane_1_0_neon(step1[42], step1[53], c5, &step2[42], &step2[53]);
-    btf_16_lane_2_3_neon(step1[50], step1[45], c1, &step2[50], &step2[45]);
-    btf_16_lane_3_2_neon(step1[46], step1[49], c5, &step2[46], &step2[49]);
-
-    step2[16] = step1[16];
-    step2[17] = step1[16];
-    step2[18] = step1[19];
-    step2[19] = step1[19];
-    step2[20] = step1[20];
-    step2[21] = step1[20];
-    step2[22] = step1[23];
-    step2[23] = step1[23];
-    step2[24] = step1[24];
-    step2[25] = step1[24];
-    step2[26] = step1[27];
-    step2[27] = step1[27];
-    step2[28] = step1[28];
-    step2[29] = step1[28];
-    step2[30] = step1[31];
-    step2[31] = step1[31];
-    step2[32] = step1[32];
-    step2[35] = step1[35];
-    step2[36] = step1[36];
-    step2[39] = step1[39];
-    step2[40] = step1[40];
-    step2[43] = step1[43];
-    step2[44] = step1[44];
-    step2[47] = step1[47];
-    step2[48] = step1[48];
-    step2[51] = step1[51];
-    step2[52] = step1[52];
-    step2[55] = step1[55];
-    step2[56] = step1[56];
-    step2[59] = step1[59];
-    step2[60] = step1[60];
-    step2[63] = step1[63];
-
-    // stage 5
-
-    step1[0] = step2[0];
-
-    btf_16_neon(step2[4], cospi[56], cospi[8], &step1[4], &step1[7]);
-    btf_16_lane_0_1_neon(step2[30], step2[17], c2, &step1[30], &step1[17]);
-    btf_16_lane_1_0_neon(step2[18], step2[29], c6, &step1[18], &step1[29]);
-    btf_16_lane_2_3_neon(step2[26], step2[21], c2, &step1[26], &step1[21]);
-    btf_16_lane_3_2_neon(step2[22], step2[25], c6, &step1[22], &step1[25]);
-
-    step1[8]  = step2[8];
-    step1[9]  = step2[8];
-    step1[10] = step2[11];
-    step1[11] = step2[11];
-    step1[12] = step2[12];
-    step1[13] = step2[12];
-    step1[14] = step2[15];
-    step1[15] = step2[15];
-    step1[16] = step2[16];
-    step1[19] = step2[19];
-    step1[20] = step2[20];
-    step1[23] = step2[23];
-    step1[24] = step2[24];
-    step1[27] = step2[27];
-    step1[28] = step2[28];
-    step1[31] = step2[31];
-    step1[32] = vqaddq_s16(step2[32], step2[35]);
-    step1[33] = vqaddq_s16(step2[33], step2[34]);
-    step1[34] = vqsubq_s16(step2[33], step2[34]);
-    step1[35] = vqsubq_s16(step2[32], step2[35]);
-    step1[36] = vqsubq_s16(step2[39], step2[36]);
-    step1[37] = vqsubq_s16(step2[38], step2[37]);
-    step1[38] = vqaddq_s16(step2[38], step2[37]);
-    step1[39] = vqaddq_s16(step2[39], step2[36]);
-    step1[40] = vqaddq_s16(step2[40], step2[43]);
-    step1[41] = vqaddq_s16(step2[41], step2[42]);
-    step1[42] = vqsubq_s16(step2[41], step2[42]);
-    step1[43] = vqsubq_s16(step2[40], step2[43]);
-    step1[44] = vqsubq_s16(step2[47], step2[44]);
-    step1[45] = vqsubq_s16(step2[46], step2[45]);
-    step1[46] = vqaddq_s16(step2[46], step2[45]);
-    step1[47] = vqaddq_s16(step2[47], step2[44]);
-    step1[48] = vqaddq_s16(step2[48], step2[51]);
-    step1[49] = vqaddq_s16(step2[49], step2[50]);
-    step1[50] = vqsubq_s16(step2[49], step2[50]);
-    step1[51] = vqsubq_s16(step2[48], step2[51]);
-    step1[52] = vqsubq_s16(step2[55], step2[52]);
-    step1[53] = vqsubq_s16(step2[54], step2[53]);
-    step1[54] = vqaddq_s16(step2[54], step2[53]);
-    step1[55] = vqaddq_s16(step2[55], step2[52]);
-    step1[56] = vqaddq_s16(step2[56], step2[59]);
-    step1[57] = vqaddq_s16(step2[57], step2[58]);
-    step1[58] = vqsubq_s16(step2[57], step2[58]);
-    step1[59] = vqsubq_s16(step2[56], step2[59]);
-    step1[60] = vqsubq_s16(step2[63], step2[60]);
-    step1[61] = vqsubq_s16(step2[62], step2[61]);
-    step1[62] = vqaddq_s16(step2[62], step2[61]);
-    step1[63] = vqaddq_s16(step2[63], step2[60]);
-
-    // stage 6
-
-    btf_16_neon(step1[0], cospi[32], cospi[32], &step2[0], &step2[1]);
-    btf_16_lane_2_3_neon(step1[14], step1[9], c3, &step2[14], &step2[9]);
-    btf_16_lane_3_2_neon(step1[10], step1[13], c7, &step2[10], &step2[13]);
-    btf_16_lane_0_1_neon(step1[61], step1[34], c2, &step2[61], &step2[34]);
-    btf_16_lane_0_1_neon(step1[60], step1[35], c2, &step2[60], &step2[35]);
-    btf_16_lane_1_0_neon(step1[36], step1[59], c6, &step2[36], &step2[59]);
-    btf_16_lane_1_0_neon(step1[37], step1[58], c6, &step2[37], &step2[58]);
-    btf_16_lane_2_3_neon(step1[53], step1[42], c2, &step2[53], &step2[42]);
-    btf_16_lane_2_3_neon(step1[52], step1[43], c2, &step2[52], &step2[43]);
-    btf_16_lane_3_2_neon(step1[44], step1[51], c6, &step2[44], &step2[51]);
-    btf_16_lane_3_2_neon(step1[45], step1[50], c6, &step2[45], &step2[50]);
-
-    step2[4]  = step1[4];
-    step2[5]  = step1[4];
-    step2[6]  = step1[7];
-    step2[7]  = step1[7];
-    step2[8]  = step1[8];
-    step2[11] = step1[11];
-    step2[12] = step1[12];
-    step2[15] = step1[15];
-    step2[16] = vqaddq_s16(step1[16], step1[19]);
-    step2[17] = vqaddq_s16(step1[17], step1[18]);
-    step2[18] = vqsubq_s16(step1[17], step1[18]);
-    step2[19] = vqsubq_s16(step1[16], step1[19]);
-    step2[20] = vqsubq_s16(step1[23], step1[20]);
-    step2[21] = vqsubq_s16(step1[22], step1[21]);
-    step2[22] = vqaddq_s16(step1[22], step1[21]);
-    step2[23] = vqaddq_s16(step1[23], step1[20]);
-    step2[24] = vqaddq_s16(step1[24], step1[27]);
-    step2[25] = vqaddq_s16(step1[25], step1[26]);
-    step2[26] = vqsubq_s16(step1[25], step1[26]);
-    step2[27] = vqsubq_s16(step1[24], step1[27]);
-    step2[28] = vqsubq_s16(step1[31], step1[28]);
-    step2[29] = vqsubq_s16(step1[30], step1[29]);
-    step2[30] = vqaddq_s16(step1[30], step1[29]);
-    step2[31] = vqaddq_s16(step1[31], step1[28]);
-    step2[32] = step1[32];
-    step2[33] = step1[33];
-    step2[38] = step1[38];
-    step2[39] = step1[39];
-    step2[40] = step1[40];
-    step2[41] = step1[41];
-    step2[46] = step1[46];
-    step2[47] = step1[47];
-    step2[48] = step1[48];
-    step2[49] = step1[49];
-    step2[54] = step1[54];
-    step2[55] = step1[55];
-    step2[56] = step1[56];
-    step2[57] = step1[57];
-    step2[62] = step1[62];
-    step2[63] = step1[63];
-
-    // stage 7
-
-    btf_16_lane_0_1_neon(step2[6], step2[5], c3, &step1[6], &step1[5]);
-    btf_16_lane_2_3_neon(step2[29], step2[18], c3, &step1[29], &step1[18]);
-    btf_16_lane_2_3_neon(step2[28], step2[19], c3, &step1[28], &step1[19]);
-    btf_16_lane_3_2_neon(step2[20], step2[27], c7, &step1[20], &step1[27]);
-    btf_16_lane_3_2_neon(step2[21], step2[26], c7, &step1[21], &step1[26]);
-
-    step1[0]  = step2[0];
-    step1[1]  = step2[1];
-    step1[2]  = step2[1];
-    step1[3]  = step2[0];
-    step1[4]  = step2[4];
-    step1[7]  = step2[7];
-    step1[8]  = vqaddq_s16(step2[8], step2[11]);
-    step1[9]  = vqaddq_s16(step2[9], step2[10]);
-    step1[10] = vqsubq_s16(step2[9], step2[10]);
-    step1[11] = vqsubq_s16(step2[8], step2[11]);
-    step1[12] = vqsubq_s16(step2[15], step2[12]);
-    step1[13] = vqsubq_s16(step2[14], step2[13]);
-    step1[14] = vqaddq_s16(step2[14], step2[13]);
-    step1[15] = vqaddq_s16(step2[15], step2[12]);
-    step1[16] = step2[16];
-    step1[17] = step2[17];
-    step1[22] = step2[22];
-    step1[23] = step2[23];
-    step1[24] = step2[24];
-    step1[25] = step2[25];
-    step1[30] = step2[30];
-    step1[31] = step2[31];
-    step1[32] = vqaddq_s16(step2[32], step2[39]);
-    step1[33] = vqaddq_s16(step2[33], step2[38]);
-    step1[34] = vqaddq_s16(step2[34], step2[37]);
-    step1[35] = vqaddq_s16(step2[35], step2[36]);
-    step1[36] = vqsubq_s16(step2[35], step2[36]);
-    step1[37] = vqsubq_s16(step2[34], step2[37]);
-    step1[38] = vqsubq_s16(step2[33], step2[38]);
-    step1[39] = vqsubq_s16(step2[32], step2[39]);
-    step1[40] = vqsubq_s16(step2[47], step2[40]);
-    step1[41] = vqsubq_s16(step2[46], step2[41]);
-    step1[42] = vqsubq_s16(step2[45], step2[42]);
-    step1[43] = vqsubq_s16(step2[44], step2[43]);
-    step1[44] = vqaddq_s16(step2[43], step2[44]);
-    step1[45] = vqaddq_s16(step2[42], step2[45]);
-    step1[46] = vqaddq_s16(step2[41], step2[46]);
-    step1[47] = vqaddq_s16(step2[40], step2[47]);
-    step1[48] = vqaddq_s16(step2[48], step2[55]);
-    step1[49] = vqaddq_s16(step2[49], step2[54]);
-    step1[50] = vqaddq_s16(step2[50], step2[53]);
-    step1[51] = vqaddq_s16(step2[51], step2[52]);
-    step1[52] = vqsubq_s16(step2[51], step2[52]);
-    step1[53] = vqsubq_s16(step2[50], step2[53]);
-    step1[54] = vqsubq_s16(step2[49], step2[54]);
-    step1[55] = vqsubq_s16(step2[48], step2[55]);
-    step1[56] = vqsubq_s16(step2[63], step2[56]);
-    step1[57] = vqsubq_s16(step2[62], step2[57]);
-    step1[58] = vqsubq_s16(step2[61], step2[58]);
-    step1[59] = vqsubq_s16(step2[60], step2[59]);
-    step1[60] = vqaddq_s16(step2[59], step2[60]);
-    step1[61] = vqaddq_s16(step2[58], step2[61]);
-    step1[62] = vqaddq_s16(step2[57], step2[62]);
-    step1[63] = vqaddq_s16(step2[56], step2[63]);
-
-    // stage 8
-
-    btf_16_lane_0_1_neon(step1[13], step1[10], c3, &step2[13], &step2[10]);
-    btf_16_lane_0_1_neon(step1[12], step1[11], c3, &step2[12], &step2[11]);
-    btf_16_lane_2_3_neon(step1[59], step1[36], c3, &step2[59], &step2[36]);
-    btf_16_lane_2_3_neon(step1[58], step1[37], c3, &step2[58], &step2[37]);
-    btf_16_lane_2_3_neon(step1[57], step1[38], c3, &step2[57], &step2[38]);
-    btf_16_lane_2_3_neon(step1[56], step1[39], c3, &step2[56], &step2[39]);
-    btf_16_lane_3_2_neon(step1[40], step1[55], c7, &step2[40], &step2[55]);
-    btf_16_lane_3_2_neon(step1[41], step1[54], c7, &step2[41], &step2[54]);
-    btf_16_lane_3_2_neon(step1[42], step1[53], c7, &step2[42], &step2[53]);
-    btf_16_lane_3_2_neon(step1[43], step1[52], c7, &step2[43], &step2[52]);
-
-    step2[0]  = vqaddq_s16(step1[0], step1[7]);
-    step2[1]  = vqaddq_s16(step1[1], step1[6]);
-    step2[2]  = vqaddq_s16(step1[2], step1[5]);
-    step2[3]  = vqaddq_s16(step1[3], step1[4]);
-    step2[4]  = vqsubq_s16(step1[3], step1[4]);
-    step2[5]  = vqsubq_s16(step1[2], step1[5]);
-    step2[6]  = vqsubq_s16(step1[1], step1[6]);
-    step2[7]  = vqsubq_s16(step1[0], step1[7]);
-    step2[8]  = step1[8];
-    step2[9]  = step1[9];
-    step2[14] = step1[14];
-    step2[15] = step1[15];
-    step2[16] = vqaddq_s16(step1[16], step1[23]);
-    step2[17] = vqaddq_s16(step1[17], step1[22]);
-    step2[18] = vqaddq_s16(step1[18], step1[21]);
-    step2[19] = vqaddq_s16(step1[19], step1[20]);
-    step2[20] = vqsubq_s16(step1[19], step1[20]);
-    step2[21] = vqsubq_s16(step1[18], step1[21]);
-    step2[22] = vqsubq_s16(step1[17], step1[22]);
-    step2[23] = vqsubq_s16(step1[16], step1[23]);
-    step2[24] = vqsubq_s16(step1[31], step1[24]);
-    step2[25] = vqsubq_s16(step1[30], step1[25]);
-    step2[26] = vqsubq_s16(step1[29], step1[26]);
-    step2[27] = vqsubq_s16(step1[28], step1[27]);
-    step2[28] = vqaddq_s16(step1[28], step1[27]);
-    step2[29] = vqaddq_s16(step1[29], step1[26]);
-    step2[30] = vqaddq_s16(step1[30], step1[25]);
-    step2[31] = vqaddq_s16(step1[31], step1[24]);
-    step2[32] = step1[32];
-    step2[33] = step1[33];
-    step2[34] = step1[34];
-    step2[35] = step1[35];
-    step2[44] = step1[44];
-    step2[45] = step1[45];
-    step2[46] = step1[46];
-    step2[47] = step1[47];
-    step2[48] = step1[48];
-    step2[49] = step1[49];
-    step2[50] = step1[50];
-    step2[51] = step1[51];
-    step2[60] = step1[60];
-    step2[61] = step1[61];
-    step2[62] = step1[62];
-    step2[63] = step1[63];
-
-    // stage 9
-    idct64_stage9_neon(step2, step1, cos_bit);
-
-    // stage 10
-    idct64_stage10_neon(step1, step2, cos_bit);
-
-    // stage 11
-
-    out[0]  = vqaddq_s16(step2[0], step2[63]);
-    out[1]  = vqaddq_s16(step2[1], step2[62]);
-    out[2]  = vqaddq_s16(step2[2], step2[61]);
-    out[3]  = vqaddq_s16(step2[3], step2[60]);
-    out[4]  = vqaddq_s16(step2[4], step2[59]);
-    out[5]  = vqaddq_s16(step2[5], step2[58]);
-    out[6]  = vqaddq_s16(step2[6], step2[57]);
-    out[7]  = vqaddq_s16(step2[7], step2[56]);
-    out[8]  = vqaddq_s16(step2[8], step2[55]);
-    out[9]  = vqaddq_s16(step2[9], step2[54]);
-    out[10] = vqaddq_s16(step2[10], step2[53]);
-    out[11] = vqaddq_s16(step2[11], step2[52]);
-    out[12] = vqaddq_s16(step2[12], step2[51]);
-    out[13] = vqaddq_s16(step2[13], step2[50]);
-    out[14] = vqaddq_s16(step2[14], step2[49]);
-    out[15] = vqaddq_s16(step2[15], step2[48]);
-    out[16] = vqaddq_s16(step2[16], step2[47]);
-    out[17] = vqaddq_s16(step2[17], step2[46]);
-    out[18] = vqaddq_s16(step2[18], step2[45]);
-    out[19] = vqaddq_s16(step2[19], step2[44]);
-    out[20] = vqaddq_s16(step2[20], step2[43]);
-    out[21] = vqaddq_s16(step2[21], step2[42]);
-    out[22] = vqaddq_s16(step2[22], step2[41]);
-    out[23] = vqaddq_s16(step2[23], step2[40]);
-    out[24] = vqaddq_s16(step2[24], step2[39]);
-    out[25] = vqaddq_s16(step2[25], step2[38]);
-    out[26] = vqaddq_s16(step2[26], step2[37]);
-    out[27] = vqaddq_s16(step2[27], step2[36]);
-    out[28] = vqaddq_s16(step2[28], step2[35]);
-    out[29] = vqaddq_s16(step2[29], step2[34]);
-    out[30] = vqaddq_s16(step2[30], step2[33]);
-    out[31] = vqaddq_s16(step2[31], step2[32]);
-    out[32] = vqsubq_s16(step2[31], step2[32]);
-    out[33] = vqsubq_s16(step2[30], step2[33]);
-    out[34] = vqsubq_s16(step2[29], step2[34]);
-    out[35] = vqsubq_s16(step2[28], step2[35]);
-    out[36] = vqsubq_s16(step2[27], step2[36]);
-    out[37] = vqsubq_s16(step2[26], step2[37]);
-    out[38] = vqsubq_s16(step2[25], step2[38]);
-    out[39] = vqsubq_s16(step2[24], step2[39]);
-    out[40] = vqsubq_s16(step2[23], step2[40]);
-    out[41] = vqsubq_s16(step2[22], step2[41]);
-    out[42] = vqsubq_s16(step2[21], step2[42]);
-    out[43] = vqsubq_s16(step2[20], step2[43]);
-    out[44] = vqsubq_s16(step2[19], step2[44]);
-    out[45] = vqsubq_s16(step2[18], step2[45]);
-    out[46] = vqsubq_s16(step2[17], step2[46]);
-    out[47] = vqsubq_s16(step2[16], step2[47]);
-    out[48] = vqsubq_s16(step2[15], step2[48]);
-    out[49] = vqsubq_s16(step2[14], step2[49]);
-    out[50] = vqsubq_s16(step2[13], step2[50]);
-    out[51] = vqsubq_s16(step2[12], step2[51]);
-    out[52] = vqsubq_s16(step2[11], step2[52]);
-    out[53] = vqsubq_s16(step2[10], step2[53]);
-    out[54] = vqsubq_s16(step2[9], step2[54]);
-    out[55] = vqsubq_s16(step2[8], step2[55]);
-    out[56] = vqsubq_s16(step2[7], step2[56]);
-    out[57] = vqsubq_s16(step2[6], step2[57]);
-    out[58] = vqsubq_s16(step2[5], step2[58]);
-    out[59] = vqsubq_s16(step2[4], step2[59]);
-    out[60] = vqsubq_s16(step2[3], step2[60]);
-    out[61] = vqsubq_s16(step2[2], step2[61]);
-    out[62] = vqsubq_s16(step2[1], step2[62]);
-    out[63] = vqsubq_s16(step2[0], step2[63]);
-}
-
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-static void narrow_idct_rows(int16x8_t* in, int16x8_t* out, unsigned size, unsigned band) {
-    switch (size) {
-    case 16:
-        if (band <= 8) {
-            idct16_low8_neon(in, out, INV_COS_BIT);
-        } else {
-            idct16_neon(in, out, INV_COS_BIT);
-        }
-        break;
-    case 32:
-        if (band <= 8) {
-            idct32_low8_neon(in, out, INV_COS_BIT);
-        } else {
-            idct32_low16_neon(in, out, INV_COS_BIT);
-        }
-        break;
-    case 64:
-        if (band <= 8) {
-            idct64_low8_neon(in, out, INV_COS_BIT);
-        } else {
-            idct64_low16_neon(in, out, INV_COS_BIT);
-        }
-        break;
-    default:
-        assert(0);
-    }
-}
-
-// These limits cover every sign pattern in the full nonzero square, not
-// just the triangular default scan. Conservative Q12 stage bounds (including
-// rounding) are at most 30332 in pass one and 30082 in pass two. Products fit
-// int32_t, so both passes can use eight int16_t lanes without losing precision.
-// All three sizes use the same intermediate >>2 and final >>4 rounding.
-int svt_av1_highbd_inv_txfm_try_narrow_neon(const int32_t* input, const uint16_t* pred, int sp, uint16_t* dest, int dp,
-                                            TxSize tx_size, unsigned band) {
-    assert(tx_size >= TX_16X16 && tx_size <= TX_64X64);
-    assert(band == 4 || band == 8 || band == 16);
-    const unsigned size         = tx_size_wide[tx_size];
-    const unsigned coded_stride = AOMMIN(size, 32);
-    const unsigned limit        = band == 4 ? 8191 : band == 8 ? 2047 : size == 16 ? 1023 : 511;
-    int16x8_t      rows[16 * 64 / 8], in[16], out[64];
-    // The sparse kernels read only 8 or 16 inputs. Each transpose supplies
-    // eight initialized vectors, including zero padding for band == 4.
-    // Verify each loaded row group before any narrow arithmetic. A later
-    // rejection discards temporary rows; destination pixels are untouched.
-    for (unsigned y = 0; y < band; y += 8) {
-        uint32x4_t bits0 = vdupq_n_u32(0), bits1 = bits0;
-        for (unsigned x = 0; x < band; x += 8) {
-            int16x8_t tile[8];
-            for (unsigned r = 0; r < 8; ++r) {
-                int32x4_t lo = vdupq_n_s32(0), hi = lo;
-                if (y + r < band) {
-                    lo = vld1q_s32(input + (y + r) * coded_stride + x);
-                    if (x + 4 < band) {
-                        hi = vld1q_s32(input + (y + r) * coded_stride + x + 4);
-                    }
-                }
-                bits0   = vorrq_u32(bits0, vreinterpretq_u32_s32(vabsq_s32(lo)));
-                bits1   = vorrq_u32(bits1, vreinterpretq_u32_s32(vabsq_s32(hi)));
-                tile[r] = vcombine_s16(vmovn_s32(lo), vmovn_s32(hi));
-            }
-            transpose_arrays_s16_8x8(tile, in + x);
-        }
-        if (vmaxvq_u32(vorrq_u32(bits0, bits1)) > limit) {
-            return 0;
-        }
-        narrow_idct_rows(in, out, size, band);
-        for (unsigned x = 0; x < size; ++x) {
-            rows[y * size / 8 + x] = vrshrq_n_s16(out[x], 2);
-        }
-    }
-    for (unsigned x = 0; x < size; x += 8) {
-        for (unsigned y = 0; y < band; y += 8) {
-            transpose_arrays_s16_8x8(rows + y * size / 8 + x, in + y);
-        }
-        narrow_idct_rows(in, out, size, band);
-        for (unsigned y = 0; y < size; ++y) {
-            // Final shift bounds residuals to +/-2048, so adding 10-bit
-            // prediction cannot overflow int16_t before clipping.
-            int16x8_t sum = vaddq_s16(vreinterpretq_s16_u16(vld1q_u16(pred + y * sp + x)), vrshrq_n_s16(out[y], 4));
-            sum           = vmaxq_s16(sum, vdupq_n_s16(0));
-            sum           = vminq_s16(sum, vdupq_n_s16(1023));
-            vst1q_u16(dest + y * dp + x, vreinterpretq_u16_s16(sum));
-        }
-    }
-    return 1;
-}
-#endif
 
 // Functions for blocks with eob at DC and within
 // topleft 8x8, 16x16, 32x32 corner
-static const transform_neon lowbd_txfm_all_1d_zeros_w_arr[TX_SIZES][ITX_TYPES_1D][4] = {
+static const InvTransformNeon lowbd_txfm_all_1d_zeros_w_arr[TX_SIZES][ITX_TYPES_1D][4] = {
     {
         {NULL, NULL, NULL, NULL},
         {NULL, NULL, NULL, NULL},
@@ -4413,8 +1273,8 @@ static inline void lowbd_inv_txfm2d_add_v_identity_neon(const int32_t* input, ui
     const int32_t rect_type               = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
     const int32_t fun_idx_x               = lowbd_txfm_all_1d_zeros_idx[eobx];
     lowbd_inv_txfm2d_memset_neon(&b[0], (txfm_size_col * (txfm_size_row) >> 3), 0);
-    int32_t              temp_b   = 0;
-    const transform_neon row_txfm = lowbd_txfm_all_1d_zeros_w_arr[txw_idx][hitx_1d_tab[tx_type]][fun_idx_x];
+    int32_t                temp_b   = 0;
+    const InvTransformNeon row_txfm = lowbd_txfm_all_1d_zeros_w_arr[txw_idx][hitx_1d_tab[tx_type]][fun_idx_x];
 
     assert(row_txfm != NULL);
 
@@ -4431,7 +1291,7 @@ static inline void lowbd_inv_txfm2d_add_v_identity_neon(const int32_t* input, ui
         if (abs(rect_type) == 1) {
             round_shift_for_rect(cur_a, cur_a, input_stride);
         }
-        row_txfm(cur_a, cur_a, INV_COS_BIT);
+        row_txfm(cur_a, cur_a);
         av1_round_shift_array_16_neon(cur_a, txfm_size_col, -shift[0]);
         if (lr_flip == 1) {
             for (int32_t j = 0; j < buf_size_w_div8; ++j) {
@@ -4478,8 +1338,8 @@ static inline void lowbd_inv_txfm2d_add_h_identity_neon(const int32_t* input, ui
     const int32_t rect_type               = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
     const int32_t fun_idx_y               = lowbd_txfm_all_1d_zeros_idx[eoby];
     lowbd_inv_txfm2d_memset_neon(&a[0], (txfm_size_col * (txfm_size_row) >> 3), 0);
-    int32_t              temp_b   = 0;
-    const transform_neon col_txfm = lowbd_txfm_all_1d_zeros_w_arr[txh_idx][vitx_1d_tab[tx_type]][fun_idx_y];
+    int32_t                temp_b   = 0;
+    const InvTransformNeon col_txfm = lowbd_txfm_all_1d_zeros_w_arr[txh_idx][vitx_1d_tab[tx_type]][fun_idx_y];
 
     assert(col_txfm != NULL);
 
@@ -4503,7 +1363,7 @@ static inline void lowbd_inv_txfm2d_add_h_identity_neon(const int32_t* input, ui
         temp_b += 8;
     }
     for (int32_t j = 0; j < buf_size_w_div8; ++j) {
-        col_txfm(&b[j * txfm_size_row], &b[j * txfm_size_row], INV_COS_BIT);
+        col_txfm(&b[j * txfm_size_row], &b[j * txfm_size_row]);
         av1_round_shift_array_16_neon(&b[j * txfm_size_row], txfm_size_row, -shift[1]);
     }
     if (txfm_size_col >= 16) {
@@ -4542,8 +1402,8 @@ static inline void lowbd_inv_txfm2d_add_no_identity_neon(const int32_t* input, u
     const int32_t fun_idx_y               = lowbd_txfm_all_1d_zeros_idx[eoby];
     int32_t       temp_b                  = 0;
 
-    const transform_neon row_txfm = lowbd_txfm_all_1d_zeros_w_arr[txw_idx][hitx_1d_tab[tx_type]][fun_idx_x];
-    const transform_neon col_txfm = lowbd_txfm_all_1d_zeros_w_arr[txh_idx][vitx_1d_tab[tx_type]][fun_idx_y];
+    const InvTransformNeon row_txfm = lowbd_txfm_all_1d_zeros_w_arr[txw_idx][hitx_1d_tab[tx_type]][fun_idx_x];
+    const InvTransformNeon col_txfm = lowbd_txfm_all_1d_zeros_w_arr[txh_idx][vitx_1d_tab[tx_type]][fun_idx_y];
 
     assert(col_txfm != NULL);
     assert(row_txfm != NULL);
@@ -4562,7 +1422,7 @@ static inline void lowbd_inv_txfm2d_add_no_identity_neon(const int32_t* input, u
         if (abs(rect_type) == 1) {
             round_shift_for_rect(cur_a, cur_a, input_stride);
         }
-        row_txfm(cur_a, cur_a, INV_COS_BIT);
+        row_txfm(cur_a, cur_a);
         av1_round_shift_array_16_neon(cur_a, txfm_size_col, -shift[0]);
         if (lr_flip == 1) {
             for (int32_t j = 0; j < buf_size_w_div8; ++j) {
@@ -4578,7 +1438,7 @@ static inline void lowbd_inv_txfm2d_add_no_identity_neon(const int32_t* input, u
         }
     }
     for (int32_t j = 0; j < buf_size_w_div8; ++j) {
-        col_txfm(&b[j * txfm_size_row], &b[j * txfm_size_row], INV_COS_BIT);
+        col_txfm(&b[j * txfm_size_row], &b[j * txfm_size_row]);
         av1_round_shift_array_16_neon(&b[j * txfm_size_row], txfm_size_row, -shift[1]);
     }
 
@@ -4596,6 +1456,93 @@ static inline void lowbd_inv_txfm2d_add_no_identity_neon(const int32_t* input, u
         lowbd_add_flip_buffer_8xn_neon(b, output_r, stride_r, output_w, stride_w, ud_flip, txfm_size_row);
     }
 }
+
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH
+int svt_av1_highbd_inv_txfm_try_narrow_neon(const int32_t* input, const uint16_t* pred, int sp, uint16_t* dest, int dp,
+                                            TxType tx_type, TxSize tx_size, int eob) {
+    const int w = tx_size_wide[tx_size];
+    const int h = tx_size_high[tx_size];
+    if (w < 8 || h < 8 || (tx_type != DCT_DCT && (w > 16 || h > 16))) {
+        return 0;
+    }
+
+    int eobx, eoby;
+    get_eobx_eoby_scan_default(&eobx, &eoby, tx_size, eob);
+    const int               fx          = lowbd_txfm_all_1d_zeros_idx[eobx];
+    const int               fy          = lowbd_txfm_all_1d_zeros_idx[eoby];
+    const InvTransformNeon* row_kernels = lowbd_txfm_all_1d_zeros_w_arr[get_txw_idx(tx_size)][hitx_1d_tab[tx_type]];
+    const InvTransformNeon  top_txfm    = row_kernels[fx];
+    const InvTransformNeon  col_txfm    = lowbd_txfm_all_1d_zeros_w_arr[get_txh_idx(tx_size)][vitx_1d_tab[tx_type]][fy];
+    if (!top_txfm || !col_txfm) {
+        return 0;
+    }
+    const int stride   = AOMMIN(32, w);
+    const int rows     = (eoby + 8) & ~7;
+    const int top_cols = (eobx + 8) & ~7;
+    const int rect     = abs(get_rect_tx_log_ratio(w, h)) == 1;
+    const int shift    = -svt_aom_inv_txfm_shift_ls[tx_size][0];
+    assert(shift >= 1 && shift <= 2 && svt_aom_inv_txfm_shift_ls[tx_size][1] == -4);
+    int ud_flip, lr_flip;
+    get_flip_cfg(tx_type, &ud_flip, &lr_flip);
+    // Each 1D stage is bounded by the sum of the input magnitudes plus 63 for rounding.
+    // See test/benchmarking/verify_inverse_bounds.py.
+    int16x8_t columns[32 * 8], out[64];
+    unsigned  total = 0;
+    for (int i = 0; i < rows; i += 8) {
+        // Up through diagonal 15, rows 8..15 use at most eight columns.
+        const int              cols     = i == 8 && top_cols == 16 && eob <= 136 ? 8 : top_cols;
+        const InvTransformNeon row_txfm = cols == top_cols ? top_txfm : row_kernels[1];
+        int16x8_t              in[32];
+        uint32x4_t             magnitude[2] = {vdupq_n_u32(0), vdupq_n_u32(0)};
+        for (int j = 0; j < cols; j += 8) {
+            int16x8_t tile[8];
+            for (int y = 0; y < 8; y++) {
+                const int32_t*  row = input + (i + y) * stride + j;
+                const int16x8_t v   = vqmovn_high_s32(vqmovn_s32(vld1q_s32(row)), vld1q_s32(row + 4));
+                tile[y]             = v;
+                // A saturated input alone exceeds the bound. Count abs(INT16_MIN) as 32768.
+                magnitude[y & 1] = vpadalq_u16(magnitude[y & 1], vreinterpretq_u16_s16(vabsq_s16(v)));
+            }
+            transpose_arrays_s16_8x8(tile, in + j);
+        }
+        const unsigned group = vaddvq_u32(vaddq_u32(magnitude[0], magnitude[1]));
+        if (group > 32704) {
+            return 0;
+        }
+        total += group;
+        if (rect) {
+            round_shift_for_rect(in, in, cols);
+        }
+        row_txfm(in, out);
+        av1_round_shift_array_16_neon(out, w, shift);
+        for (int j = 0; j < w; j += 8) {
+            if (lr_flip) {
+                flip_buf_ud_neon(out + j, 8);
+            }
+            const int col = lr_flip ? w - j - 8 : j;
+            transpose_arrays_s16_8x8(out + j, columns + (col >> 3) * rows + i);
+        }
+    }
+    // At most 32 coded rows and a shift of at least 1 give a bound of
+    // 30000 + 32 * (63 / 2 + 0.5) + 63 = 31087 for the column transform.
+    if (total > (30000u << shift)) {
+        return 0;
+    }
+    for (int j = 0; j < w; j += 8) {
+        col_txfm(columns + (j >> 3) * rows, out);
+        for (int i = 0; i < h; i++) {
+            const int       y = ud_flip ? h - 1 - i : i;
+            const int16x8_t p = vreinterpretq_s16_u16(vld1q_u16(pred + i * sp + j));
+            // The final shift leaves room to add the 10-bit prediction.
+            const int16x8_t sum     = vrsraq_n_s16(p, out[y], 4);
+            const int16x8_t clipped = vminq_s16(vmaxq_s16(sum, vdupq_n_s16(0)), vdupq_n_s16(1023));
+            vst1q_u16(dest + i * dp + j, vreinterpretq_u16_s16(clipped));
+        }
+    }
+    return 1;
+}
+
+#endif
 
 void svt_dav1d_inv_txfm_add_neon(const TranLow* dqcoeff, uint8_t* dst_r, int32_t stride_r, uint8_t* dst_w,
                                  int32_t stride_w, const TxfmParam* txfm_param) {
