@@ -9414,9 +9414,6 @@ static void md_encode_block_internal(PictureControlSet* pcs, ModeDecisionContext
         if (ctx->updated_enable_pme) {
             pme_search(pcs, ctx, input_pic);
         }
-        if (ctx->inter_intra_comp_ctrls.enabled && svt_aom_is_interintra_allowed_bsize(ctx->blk_geom->bsize)) {
-            svt_aom_precompute_intra_pred_for_inter_intra(pcs, ctx);
-        }
     }
     uint32_t fast_candidate_total_count;
     ctx->md_stage = MD_STAGE_0;

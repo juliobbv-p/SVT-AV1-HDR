@@ -89,6 +89,19 @@ void svt_aom_sobel_partition_build_c(SobelPartitionMap* map, const uint8_t* src,
 RTCD_EXTERN void (*svt_aom_sobel_partition_build)(SobelPartitionMap* map, const uint8_t* src, ptrdiff_t stride,
                                                  int frame_width, int frame_height, int x, int y, int size);
 
+void svt_aom_interintra_sse_c(const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride,
+                              uint8_t* const* intra, uint8_t* const* masks, int w, int h, bool highbd, uint64_t* sse);
+RTCD_EXTERN void (*svt_aom_interintra_sse)(const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride,
+                                           uint8_t* const* intra, uint8_t* const* masks, int w, int h, bool highbd,
+                                           uint64_t* sse);
+
+void svt_aom_interintra_wedge_sse_c(const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride,
+                                    const uint8_t* intra, uint8_t* const* masks, int w, int h, bool highbd,
+                                    uint64_t* sse);
+RTCD_EXTERN void (*svt_aom_interintra_wedge_sse)(const uint8_t* src, int src_stride, const uint8_t* inter,
+                                                 int inter_stride, const uint8_t* intra, uint8_t* const* masks, int w,
+                                                 int h, bool highbd, uint64_t* sse);
+
 int64_t svt_aom_sse_c(const uint8_t *a, int a_stride, const uint8_t *b, int b_stride, int width, int height);
 RTCD_EXTERN int64_t(*svt_aom_sse)(const uint8_t *a, int a_stride, const uint8_t *b, int b_stride, int width, int height);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
@@ -1651,6 +1664,12 @@ void svt_aom_apply_filtering_central_highbd_neon(struct MeContext *me_ctx, EbPic
 int svt_aom_satd_neon(const TranLow *coeff, int length);
 void svt_copy_mi_map_grid_neon(MbModeInfo** mi_grid_ptr, uint32_t mi_stride, uint8_t num_rows, uint8_t num_cols);
 
+void svt_aom_interintra_sse_neon(const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride,
+                                 uint8_t* const* intra, uint8_t* const* masks, int w, int h, bool highbd,
+                                 uint64_t* sse);
+void svt_aom_interintra_wedge_sse_neon(const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride,
+                                       const uint8_t* intra, uint8_t* const* masks, int w, int h, bool highbd,
+                                       uint64_t* sse);
 int64_t svt_aom_sse_neon(const uint8_t *src, int src_stride, const uint8_t *ref, int ref_stride, int width, int height);
 int64_t svt_aom_sse_neon_dotprod(const uint8_t *src, int src_stride, const uint8_t *ref, int ref_stride, int width, int height);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH

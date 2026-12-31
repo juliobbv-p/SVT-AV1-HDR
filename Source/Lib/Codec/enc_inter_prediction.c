@@ -383,40 +383,23 @@ int8_t svt_av1_wedge_sign_from_residuals_c(const int16_t* ds, const uint8_t* m, 
     return acc > limit;
 }
 
-static void pick_wedge(PictureControlSet* pcs, ModeDecisionContext* ctx, const BlockSize bsize, const uint8_t* const p0,
+static void pick_wedge(PictureControlSet* pcs, ModeDecisionContext* ctx, const BlockSize bsize,
                        const int16_t* const residual1, const int16_t* const diff10, int8_t* const best_wedge_sign,
                        int8_t* const best_wedge_index) {
-    uint8_t  hbd_md      = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) == EB_DUAL_BIT_MD ? EB_8_BIT_MD
-                                                                               : SVT_EFFECTIVE_HBD_MD(ctx->hbd_md);
-    uint32_t full_lambda = hbd_md ? ctx->full_lambda_md[EB_10_BIT_MD] : ctx->full_lambda_md[EB_8_BIT_MD];
-    EbPictureBufferDesc* src_pic = hbd_md ? pcs->input_frame16bit : pcs->ppcs->enhanced_pic;
-    const int            bw      = block_size_wide[bsize];
-    const int            bh      = block_size_high[bsize];
-    const int            N       = bw * bh;
+    uint8_t   hbd_md      = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) == EB_DUAL_BIT_MD ? EB_8_BIT_MD
+                                                                                : SVT_EFFECTIVE_HBD_MD(ctx->hbd_md);
+    uint32_t  full_lambda = hbd_md ? ctx->full_lambda_md[EB_10_BIT_MD] : ctx->full_lambda_md[EB_8_BIT_MD];
+    const int bw          = block_size_wide[bsize];
+    const int bh          = block_size_high[bsize];
+    const int N           = bw * bh;
     assert(N >= 64);
-    int       rate;
-    int64_t   dist;
-    int64_t   best_rd     = INT64_MAX;
-    int8_t    wedge_types = (1 << svt_aom_get_wedge_bits_lookup(bsize));
-    const int bd_round    = 0;
-    DECLARE_ALIGNED(32, int16_t, residual0[MAX_SB_SQUARE]); // src - pred0
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-    if (hbd_md) {
-        uint16_t* src_buf_hbd = (uint16_t*)src_pic->y_buffer + (ctx->blk_org_x) + (ctx->blk_org_y) * src_pic->y_stride;
-        svt_aom_highbd_subtract_block(bh,
-                                      bw,
-                                      residual0,
-                                      bw,
-                                      (uint8_t*)src_buf_hbd /*src->buf*/,
-                                      src_pic->y_stride /*src->stride*/,
-                                      (uint8_t*)p0,
-                                      bw,
-                                      EB_TEN_BIT);
-    } else
-#endif
-    {
-        uint8_t* src_buf = src_pic->y_buffer + (ctx->blk_org_x) + (ctx->blk_org_y) * src_pic->y_stride;
-        svt_aom_subtract_block(bh, bw, residual0, bw, src_buf /*src->buf*/, src_pic->y_stride /*src->stride*/, p0, bw);
+    int     rate;
+    int64_t dist;
+    int64_t best_rd     = INT64_MAX;
+    int8_t  wedge_types = (1 << svt_aom_get_wedge_params_bits(bsize));
+    DECLARE_ALIGNED(32, int16_t, residual0[MAX_SB_SQUARE]);
+    for (int i = 0; i < N; i++) {
+        residual0[i] = residual1[i] + diff10[i];
     }
     int64_t sign_limit = ((int64_t)svt_aom_sum_squares_i16(residual0, N) -
                           (int64_t)svt_aom_sum_squares_i16(residual1, N)) *
@@ -430,9 +413,8 @@ static void pick_wedge(PictureControlSet* pcs, ModeDecisionContext* ctx, const B
 
         int8_t wedge_sign = svt_av1_wedge_sign_from_residuals(ds, mask, N, sign_limit);
 
-        mask         = svt_aom_get_contiguous_soft_mask(wedge_index, wedge_sign, bsize);
-        uint64_t sse = svt_av1_wedge_sse_from_residuals(residual1, diff10, mask, N);
-        sse          = ROUND_POWER_OF_TWO(sse, bd_round);
+        mask               = svt_aom_get_contiguous_soft_mask(wedge_index, wedge_sign, bsize);
+        const uint64_t sse = svt_av1_wedge_sse_from_residuals(residual1, diff10, mask, N);
 
         int64_t rd = sse;
         if (ctx->inter_comp_ctrls.use_rate) {
@@ -448,65 +430,22 @@ static void pick_wedge(PictureControlSet* pcs, ModeDecisionContext* ctx, const B
     }
 }
 
-// Choose the best wedge index the specified sign
-int64_t pick_wedge_fixed_sign(PictureControlSet* pcs, ModeDecisionContext* ctx, const BlockSize bsize,
-                              const int16_t* const residual1, const int16_t* const diff10, const int8_t wedge_sign,
-                              int8_t* const best_wedge_index) {
-    //const MACROBLOCKD *const xd = &x->e_mbd;
-
-    uint32_t  full_lambda = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? ctx->full_lambda_md[EB_10_BIT_MD]
-                                                              : ctx->full_lambda_md[EB_8_BIT_MD];
-    const int bw          = block_size_wide[bsize];
-    const int bh          = block_size_high[bsize];
-    const int N           = bw * bh;
-    assert(N >= 64);
-    int     rate;
-    int64_t dist;
-    int64_t best_rd     = INT64_MAX;
-    int8_t  wedge_types = (1 << svt_aom_get_wedge_bits_lookup(bsize));
-    //const int hbd = 0;// is_cur_buf_hbd(xd);
-    const int bd_round = 0;
-    for (int8_t wedge_index = 0; wedge_index < wedge_types; ++wedge_index) {
-        const uint8_t* mask = svt_aom_get_contiguous_soft_mask(wedge_index, wedge_sign, bsize);
-        uint64_t       sse  = svt_av1_wedge_sse_from_residuals(residual1, diff10, mask, N);
-        sse                 = ROUND_POWER_OF_TWO(sse, bd_round);
-        int64_t rd          = sse;
-        if (ctx->inter_intra_comp_ctrls.use_rd_model) {
-            model_rd_with_curvfit(pcs, bsize, sse, N, &rate, &dist, ctx, full_lambda);
-            rate += ctx->md_rate_est_ctx->wedge_idx_fac_bits[bsize][wedge_index];
-            rd = RDCOST(full_lambda, rate, dist);
-        }
-        if (rd < best_rd) {
-            *best_wedge_index = wedge_index;
-            best_rd           = rd;
-        }
+// At 8 or 10 bits the scaled difference is at most 15, so the larger weight is at most 53.
+void svt_aom_diffwtd_masks(uint8_t* masks, const int16_t* diff, int n, bool highbd) {
+    const int shift = DIFF_FACTOR_LOG2 + (highbd ? 2 : 0);
+    for (int i = 0; i < n; ++i) {
+        const int m  = 38 + (abs(diff[i]) >> shift);
+        masks[i]     = m;
+        masks[n + i] = AOM_BLEND_A64_MAX_ALPHA - m;
     }
-    return best_rd; //- RDCOST(x->rdmult, x->wedge_idx_cost[bsize][*best_wedge_index], 0);
-}
-
-static void pick_interinter_wedge(PictureControlSet* pcs, ModeDecisionContext* ctx,
-                                  InterInterCompoundData* interinter_comp, const BlockSize bsize,
-                                  const uint8_t* const p0, const int16_t* const residual1,
-                                  const int16_t* const diff10) {
-    int8_t wedge_index = -1;
-    int8_t wedge_sign  = 0;
-
-    assert(is_interinter_compound_used(COMPOUND_WEDGE, bsize));
-    //TODO: OMK+CHKN to check on FIX_RATE_E_WEDGE
-
-    pick_wedge(pcs, ctx, bsize, p0, residual1, diff10, &wedge_sign, &wedge_index);
-    interinter_comp->wedge_sign  = wedge_sign;
-    interinter_comp->wedge_index = wedge_index;
 }
 
 static void pick_interinter_seg(PictureControlSet* pcs, ModeDecisionContext* ctx,
-                                InterInterCompoundData* interinter_comp, const BlockSize bsize, const uint8_t* const p0,
-                                const uint8_t* const p1, const int16_t* const residual1, const int16_t* const diff10) {
-    uint8_t           hbd_md = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) == EB_DUAL_BIT_MD ? EB_8_BIT_MD
-                                                                                   : SVT_EFFECTIVE_HBD_MD(ctx->hbd_md);
+                                InterInterCompoundData* interinter_comp, const BlockSize bsize,
+                                const int16_t* const residual1, const int16_t* const diff10) {
+    const uint8_t     depth       = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md);
+    const uint8_t     hbd_md      = depth == EB_DUAL_BIT_MD ? EB_8_BIT_MD : depth;
     uint32_t          full_lambda = hbd_md ? ctx->full_lambda_md[EB_10_BIT_MD] : ctx->full_lambda_md[EB_8_BIT_MD];
-    const int         bw          = block_size_wide[bsize];
-    const int         bh          = block_size_high[bsize];
     const int         N           = 1 << eb_num_pels_log2_lookup[bsize];
     int               rate;
     int64_t           dist;
@@ -514,23 +453,14 @@ static void pick_interinter_seg(PictureControlSet* pcs, ModeDecisionContext* ctx
     int64_t           best_rd        = INT64_MAX;
     DIFFWTD_MASK_TYPE best_mask_type = 0;
 
-    const int bd_round = 0;
-    // try each mask type and its inverse
+    DECLARE_ALIGNED(16, uint8_t, mask[DIFFWTD_MASK_TYPES * MAX_SB_SQUARE]);
+    svt_aom_diffwtd_masks(mask, diff10, N, hbd_md);
     for (cur_mask_type = 0; cur_mask_type < DIFFWTD_MASK_TYPES; cur_mask_type++) {
-        DECLARE_ALIGNED(16, uint8_t, temp_mask[2 * MAX_SB_SQUARE]);
-        // build mask and inverse
-        if (hbd_md) {
-            svt_av1_build_compound_diffwtd_mask_highbd(temp_mask, cur_mask_type, p0, bw, p1, bw, bh, bw, EB_TEN_BIT);
-        } else {
-            svt_av1_build_compound_diffwtd_mask(temp_mask, cur_mask_type, p0, bw, p1, bw, bh, bw);
-        }
-
-        // compute rd for mask
-        const uint64_t sse = svt_av1_wedge_sse_from_residuals(residual1, diff10, temp_mask, N);
+        const uint64_t sse = svt_av1_wedge_sse_from_residuals(residual1, diff10, mask + cur_mask_type * N, N);
         int64_t        rd0;
 
         if (ctx->inter_comp_ctrls.use_rate) {
-            model_rd_with_curvfit(pcs, bsize, ROUND_POWER_OF_TWO(sse, bd_round), N, &rate, &dist, ctx, full_lambda);
+            model_rd_with_curvfit(pcs, bsize, sse, N, &rate, &dist, ctx, full_lambda);
 
             rd0 = RDCOST(full_lambda, rate, dist);
         } else {
@@ -545,20 +475,6 @@ static void pick_interinter_seg(PictureControlSet* pcs, ModeDecisionContext* ctx
     interinter_comp->mask_type = best_mask_type;
 }
 
-static void pick_interinter_mask(PictureControlSet* pcs, ModeDecisionContext* ctx,
-                                 InterInterCompoundData* interinter_comp, const BlockSize bsize,
-                                 const uint8_t* const p0, const uint8_t* const p1, const int16_t* const residual1,
-                                 const int16_t* const diff10) {
-    if (interinter_comp->type == COMPOUND_WEDGE) {
-        pick_interinter_wedge(pcs, ctx, interinter_comp, bsize, p0, residual1, diff10);
-    } else if (interinter_comp->type == COMPOUND_DIFFWTD) {
-        pick_interinter_seg(pcs, ctx, interinter_comp, bsize, p0, p1, residual1, diff10);
-    } else {
-        assert(0);
-    }
-}
-
-//
 int64_t svt_aom_highbd_sse_c(const uint8_t* a8, int a_stride, const uint8_t* b8, int b_stride, int width, int height) {
     int       y, x;
     int64_t   sse = 0;
@@ -588,56 +504,104 @@ int64_t svt_aom_sse_c(const uint8_t* a, int a_stride, const uint8_t* b, int b_st
     return sse;
 }
 
-void model_rd_for_sb_with_curvfit(PictureControlSet* pcs, ModeDecisionContext* ctx, BlockSize bsize, int bw, int bh,
-                                  uint8_t* src_buf, uint32_t src_stride, uint8_t* pred_buf, uint32_t pred_stride,
-                                  int plane_from, int plane_to, int mi_row, int mi_col, int* out_rate_sum,
-                                  int64_t* out_dist_sum, int* plane_rate, int64_t* plane_sse, int64_t* plane_dist) {
-    (void)mi_row;
-    (void)mi_col;
-    // Note our transform coeffs are 8 times an orthogonal transform.
-    // Hence quantizer step is also 8 times. To get effective quantizer
-    // we need to divide by 8 before sending to modeling function.
-    const int bd_round = 0;
-
-    uint32_t full_lambda = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? ctx->full_lambda_md[EB_10_BIT_MD]
-                                                             : ctx->full_lambda_md[EB_8_BIT_MD];
-
-    int64_t rate_sum = 0;
-    int64_t dist_sum = 0;
-
-    for (int plane = plane_from; plane <= plane_to; ++plane) {
-        int32_t         subsampling = plane == 0 ? 0 : ctx->subsampling_x;
-        const BlockSize plane_bsize = get_plane_block_size(bsize, subsampling, subsampling);
-        int64_t         dist, sse;
-        int             rate;
+void svt_aom_interintra_sse_c(const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride,
+                              uint8_t* const* intra, uint8_t* const* masks, int w, int h, bool highbd, uint64_t* sse) {
+    DECLARE_ALIGNED(16, uint8_t, pred[2 * MAX_INTERINTRA_SB_SQUARE]);
+    for (int mode = 0; mode < INTERINTRA_MODES; mode++) {
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
-        if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
-            sse = svt_aom_highbd_sse(src_buf, src_stride, pred_buf, pred_stride, bw, bh);
-        } else
+        if (highbd) {
+            svt_aom_highbd_blend_a64_mask(
+                pred, w, intra[mode], w, inter, inter_stride, masks[mode], w, w, h, 0, 0, EB_TEN_BIT);
+            sse[mode] = svt_aom_highbd_sse(src, src_stride, pred, w, w, h);
+            continue;
+        }
+#else
+        (void)highbd;
 #endif
-        {
-            sse = svt_aom_sse(src_buf, src_stride, pred_buf, pred_stride, bw, bh);
-        }
+        svt_aom_blend_a64_mask(pred, w, intra[mode], w, inter, inter_stride, masks[mode], w, w, h, 0, 0);
+        sse[mode] = svt_aom_sse(src, src_stride, pred, w, w, h);
+    }
+}
 
-        sse = ROUND_POWER_OF_TWO(sse, bd_round);
-        model_rd_with_curvfit(pcs, plane_bsize, sse, bw * bh, &rate, &dist, ctx, full_lambda);
+void svt_aom_interintra_wedge_sse_c(const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride,
+                                    const uint8_t* intra, uint8_t* const* masks, int w, int h, bool highbd,
+                                    uint64_t* sse) {
+    DECLARE_ALIGNED(32, int16_t, res[MAX_INTERINTRA_SB_SQUARE]);
+    DECLARE_ALIGNED(32, int16_t, diff[MAX_INTERINTRA_SB_SQUARE]);
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH
+    if (highbd) {
+        svt_aom_highbd_subtract_block(h, w, res, w, src, src_stride, inter, inter_stride, EB_TEN_BIT);
+        svt_aom_highbd_subtract_block(h, w, diff, w, inter, inter_stride, intra, w, EB_TEN_BIT);
+    } else
+#else
+    (void)highbd;
+#endif
+    {
+        svt_aom_subtract_block(h, w, res, w, src, src_stride, inter, inter_stride);
+        svt_aom_subtract_block(h, w, diff, w, inter, inter_stride, intra, w);
+    }
+    for (int k = 0; k < MAX_WEDGE_TYPES; k++) {
+        sse[k] = svt_av1_wedge_sse_from_residuals(res, diff, masks[k], w * h);
+    }
+}
 
-        rate_sum += rate;
-        dist_sum += dist;
-
-        if (plane_rate) {
-            plane_rate[plane] = rate;
+static int64_t pick_interintra_mode(PictureControlSet* pcs, ModeDecisionContext* ctx, const uint64_t* sse,
+                                    const int32_t* mode_bits, int count, int* best_mode) {
+    const BlockSize bsize   = ctx->blk_geom->bsize;
+    const uint32_t  lambda  = ctx->full_lambda_md[SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_10_BIT_MD : EB_8_BIT_MD];
+    int64_t         best_rd = INT64_MAX;
+    *best_mode              = 0;
+    for (int j = 0; j < count; ++j) {
+        int64_t rd = sse[j];
+        if (ctx->inter_intra_comp_ctrls.use_rd_model) {
+            int     rate;
+            int64_t dist;
+            model_rd_with_curvfit(
+                pcs, bsize, rd, ctx->blk_geom->bwidth * ctx->blk_geom->bheight, &rate, &dist, ctx, lambda);
+            rd = RDCOST(lambda, rate + mode_bits[j], dist);
         }
-        if (plane_sse) {
-            plane_sse[plane] = sse;
-        }
-        if (plane_dist) {
-            plane_dist[plane] = dist;
+        if (rd < best_rd) {
+            best_rd    = rd;
+            *best_mode = j;
         }
     }
+    return best_rd;
+}
 
-    *out_rate_sum = (int)rate_sum;
-    *out_dist_sum = dist_sum;
+void svt_aom_pick_interintra(PictureControlSet* pcs, struct ModeDecisionContext* ctx, BlockModeInfo* mi,
+                             const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride) {
+    const BlockSize bsize  = ctx->blk_geom->bsize;
+    const int       w      = ctx->blk_geom->bwidth;
+    const int       h      = ctx->blk_geom->bheight;
+    const bool      highbd = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md);
+    const int       group  = eb_size_group_lookup[bsize];
+    uint64_t        sse[MAX_WEDGE_TYPES];
+    int             best;
+    svt_aom_interintra_sse(
+        src, src_stride, inter, inter_stride, ctx->intrapred_buf, svt_aom_get_ii_masks(bsize), w, h, highbd, sse);
+    const int64_t smooth_rd = pick_interintra_mode(
+        pcs, ctx, sse, ctx->md_rate_est_ctx->inter_intra_mode_fac_bits[group], INTERINTRA_MODES, &best);
+    mi->interintra_mode      = (InterIntraMode)best;
+    const int wedge_mode     = ctx->shape == PART_N ? ctx->inter_intra_comp_ctrls.wedge_mode_sq
+                                                    : ctx->inter_intra_comp_ctrls.wedge_mode_nsq;
+    mi->use_wedge_interintra = 0;
+    if (wedge_mode) {
+        // Inter-intra always uses wedge sign 0.
+        svt_aom_interintra_wedge_sse(src,
+                                     src_stride,
+                                     inter,
+                                     inter_stride,
+                                     ctx->intrapred_buf[best],
+                                     svt_aom_get_ii_wedge_masks(bsize),
+                                     w,
+                                     h,
+                                     highbd,
+                                     sse);
+        const int64_t wedge_rd = pick_interintra_mode(
+            pcs, ctx, sse, ctx->md_rate_est_ctx->wedge_idx_fac_bits[bsize], MAX_WEDGE_TYPES, &best);
+        mi->interintra_wedge_index = (int8_t)best;
+        mi->use_wedge_interintra   = wedge_mode == 1 || wedge_rd < smooth_rd;
+    }
 }
 
 struct build_prediction_ctxt {
@@ -3207,187 +3171,115 @@ EbErrorType svt_aom_inter_prediction(SequenceControlSet* scs, PictureControlSet*
 }
 
 #if CONFIG_ENABLE_INTER_COMPOUND
-bool svt_aom_calc_pred_masked_compound(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidate* cand) {
-    SequenceControlSet* scs = pcs->scs;
-    uint8_t hbd_md          = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) == EB_DUAL_BIT_MD ? EB_8_BIT_MD
-                                                                                  : SVT_EFFECTIVE_HBD_MD(ctx->hbd_md);
-    EbPictureBufferDesc* src_pic = hbd_md ? pcs->input_frame16bit : pcs->ppcs->enhanced_pic;
-    uint32_t             bwidth  = ctx->blk_geom->bwidth;
-    uint32_t             bheight = ctx->blk_geom->bheight;
-    EbPictureBufferDesc  pred_desc;
+static const uint8_t* masked_compound_ref(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidate* cand,
+                                          int r, bool hbd, uint32_t* stride) {
+    CompoundPredictionStore* store = &ctx->cmp_store[r];
+    const MvReferenceFrame   rf    = cand->block_mi.ref_frame[r];
+    const Mv                 mv    = cand->block_mi.mv[r];
+    const bool simple = cand->block_mi.mode != GLOBAL_GLOBALMV && cand->block_mi.motion_mode == SIMPLE_TRANSLATION;
+    *stride           = ctx->blk_geom->bwidth;
+    if (simple && store->ref == rf && store->mv.as_int == mv.as_int) {
+        return store->buffer;
+    }
+
+    // Global motion must use the selected reference's warp parameters.
+    ModeDecisionCandidate single;
+    single.block_mi                    = cand->block_mi;
+    single.block_mi.mv[0]              = mv;
+    single.block_mi.ref_frame[0]       = rf;
+    single.block_mi.ref_frame[1]       = NONE_FRAME;
+    single.block_mi.mode               = cand->block_mi.mode == GLOBAL_GLOBALMV ? GLOBALMV : NEWMV;
+    single.block_mi.is_interintra_used = 0;
+    single.block_mi.interp_filters     = 0;
+    single.wm_params_l0                = r ? cand->wm_params_l1 : cand->wm_params_l0;
+    if (hbd && simple) {
+        const uint16_t* pixels = svt_aom_fast_luma_ref(pcs, ctx, &single, stride);
+        if (pixels) {
+            return (const uint8_t*)pixels;
+        }
+    }
+    store->ref = simple ? rf : NONE_FRAME;
+    store->mv  = mv;
+    EbPictureBufferDesc pred_desc;
     pred_desc.border   = 0;
-    pred_desc.y_stride = bwidth;
+    pred_desc.y_stride = *stride;
+    pred_desc.y_buffer = store->buffer;
+    svt_aom_inter_prediction(pcs->scs,
+                             pcs,
+                             &single.block_mi,
+                             &single.wm_params_l0,
+                             NULL,
+                             ctx->blk_ptr,
+                             ctx->blk_geom->bsize,
+                             ctx->shape,
+                             false,
+                             false,
+                             ctx,
+                             NULL,
+                             NULL,
+                             NULL,
+                             svt_aom_get_ref_pic_buffer(pcs, rf),
+                             NULL,
+                             ctx->blk_org_x,
+                             ctx->blk_org_y,
+                             &pred_desc,
+                             0,
+                             0,
+                             PICTURE_BUFFER_DESC_LUMA_MASK,
+                             hbd ? EB_TEN_BIT : EB_EIGHT_BIT,
+                             0);
+    return store->buffer;
+}
 
-    const Mv             mv_0      = {.as_int = cand->block_mi.mv[0].as_int};
-    const Mv             mv_1      = {.as_int = cand->block_mi.mv[1].as_int};
-    EbPictureBufferDesc* ref_pic_0 = svt_aom_get_ref_pic_buffer(pcs, cand->block_mi.ref_frame[0]);
-    EbPictureBufferDesc* ref_pic_1 = svt_aom_get_ref_pic_buffer(pcs, cand->block_mi.ref_frame[1]);
+bool svt_aom_calc_pred_masked_compound(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidate* cand,
+                                       bool need_masks) {
+    const bool     hbd = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) == EB_10_BIT_MD;
+    const int      w = ctx->blk_geom->bwidth, h = ctx->blk_geom->bheight;
+    uint32_t       s0, s1;
+    const uint8_t* p0 = masked_compound_ref(pcs, ctx, cand, 0, hbd, &s0);
+    const uint8_t* p1 = masked_compound_ref(pcs, ctx, cand, 1, hbd, &s1);
 
-    bool found_l0 = false;
-    for (int bufi = 0; bufi < ctx->cmp_store.pred0_cnt; bufi++) {
-        if (mv_0.as_int == ctx->cmp_store.pred0_mv[bufi].as_int) {
-            found_l0   = true;
-            ctx->pred0 = ctx->cmp_store.pred0_buf[bufi];
-            break;
+    const uint32_t threshold = w * h * ctx->inter_comp_ctrls.pred0_to_pred1_mult;
+    if (threshold) {
+        const uint32_t sad = hbd ? sad_16b_kernel((uint16_t*)p0, s0, (uint16_t*)p1, s1, h, w)
+                                 : svt_nxm_sad_kernel(p0, s0, p1, s1, h, w);
+        if (sad < threshold) {
+            return true;
         }
     }
-
-    if (!found_l0) {
-        svt_aom_assert_err(ctx->cmp_store.pred0_cnt < 4, "compound store full \n");
-        ctx->cmp_store.pred0_mv[ctx->cmp_store.pred0_cnt].as_int = mv_0.as_int;
-        ctx->pred0                                               = ctx->cmp_store.pred0_buf[ctx->cmp_store.pred0_cnt++];
+    if (!need_masks) {
+        return false;
     }
-
-    pred_desc.y_buffer = ctx->pred0;
-
-    //we call the regular inter prediction path here(no compound)
-    if (!found_l0) {
-        // Generate unipred prediction for the first ref. Therefore, copy settings from candidate and force
-        // it to be a unipred candidate.
-        BlockModeInfo block_mi      = cand->block_mi;
-        block_mi.ref_frame[1]       = NONE_FRAME;
-        block_mi.mode               = cand->block_mi.mode == GLOBAL_GLOBALMV ? GLOBALMV : NEWMV;
-        block_mi.is_interintra_used = 0;
-        block_mi.interp_filters     = 0;
-        svt_aom_inter_prediction(scs,
-                                 pcs,
-                                 &block_mi,
-                                 &cand->wm_params_l0,
-                                 NULL,
-                                 ctx->blk_ptr,
-                                 ctx->blk_geom->bsize,
-                                 ctx->shape,
-                                 false, //use_precomputed_obmc
-                                 false, //use_precomputed_ii
-                                 ctx,
-                                 NULL,
-                                 NULL,
-                                 NULL,
-                                 ref_pic_0,
-                                 NULL, // Doing unipred prediction for first ref
-                                 ctx->blk_org_x,
-                                 ctx->blk_org_y,
-                                 &pred_desc, //output
-                                 0, //output org_x,
-                                 0, //output org_y,
-                                 PICTURE_BUFFER_DESC_LUMA_MASK,
-                                 hbd_md ? EB_TEN_BIT : EB_EIGHT_BIT,
-                                 0); // is_16bit_pipeline
-    }
-
-    bool found_l1 = false;
-    for (int bufi = 0; bufi < ctx->cmp_store.pred1_cnt; bufi++) {
-        if (mv_1.as_int == ctx->cmp_store.pred1_mv[bufi].as_int) {
-            found_l1   = true;
-            ctx->pred1 = ctx->cmp_store.pred1_buf[bufi];
-            break;
-        }
-    }
-
-    if (!found_l1) {
-        svt_aom_assert_err(ctx->cmp_store.pred1_cnt < 4, "compound store full \n");
-        ctx->cmp_store.pred1_mv[ctx->cmp_store.pred1_cnt].as_int = mv_1.as_int;
-        ctx->pred1                                               = ctx->cmp_store.pred1_buf[ctx->cmp_store.pred1_cnt++];
-    }
-
-    //ref1 prediction
-    pred_desc.y_buffer = ctx->pred1;
-
-    //we call the regular inter prediction path here(no compound)
-    if (!found_l1) {
-        // Generate unipred prediction for the second ref. Therefore, copy settings from candidate and force
-        // it to be a unipred candidate. Overwrite the ref frame and MV so that the prediction is for the
-        // second ref.
-        BlockModeInfo block_mi      = cand->block_mi;
-        block_mi.mv[0]              = block_mi.mv[1];
-        block_mi.ref_frame[0]       = block_mi.ref_frame[1];
-        block_mi.ref_frame[1]       = NONE_FRAME;
-        block_mi.mode               = cand->block_mi.mode == GLOBAL_GLOBALMV ? GLOBALMV : NEWMV;
-        block_mi.is_interintra_used = 0;
-        block_mi.interp_filters     = 0;
-        svt_aom_inter_prediction(scs,
-                                 pcs,
-                                 &block_mi,
-                                 &cand->wm_params_l1,
-                                 NULL,
-                                 ctx->blk_ptr,
-                                 ctx->blk_geom->bsize,
-                                 ctx->shape,
-                                 false, //use_precomputed_obmc
-                                 false, //use_precomputed_ii
-                                 ctx,
-                                 NULL,
-                                 NULL,
-                                 NULL,
-                                 ref_pic_1,
-                                 NULL, // Doing unipred prediction for second ref
-                                 ctx->blk_org_x,
-                                 ctx->blk_org_y,
-                                 &pred_desc, //output
-                                 0, //output org_x,
-                                 0, //output org_y,
-                                 PICTURE_BUFFER_DESC_LUMA_MASK,
-                                 hbd_md ? EB_TEN_BIT : EB_EIGHT_BIT,
-                                 0); // is_16bit_pipeline
-    }
-
-    bool     exit_compound_prep  = false;
-    uint32_t pred0_to_pred1_dist = 0;
-
-    if (hbd_md) {
-        pred0_to_pred1_dist = sad_16b_kernel(
-            (uint16_t*)ctx->pred0, bwidth, (uint16_t*)ctx->pred1, bwidth, bheight, bwidth);
-    } else {
-        pred0_to_pred1_dist = svt_nxm_sad_kernel(ctx->pred0, bwidth, ctx->pred1, bwidth, bheight, bwidth);
-    }
-
-    if (pred0_to_pred1_dist < (bheight * bwidth * ctx->inter_comp_ctrls.pred0_to_pred1_mult)) {
-        exit_compound_prep = true;
-        return exit_compound_prep;
-    }
-
+    EbPictureBufferDesc* src_pic = hbd ? pcs->input_frame16bit : pcs->ppcs->enhanced_pic;
+    const uint32_t       offset  = ctx->blk_org_x + ctx->blk_org_y * src_pic->y_stride;
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
-    if (hbd_md) {
-        uint16_t* src_buf_hbd = (uint16_t*)src_pic->y_buffer + (ctx->blk_org_x) + (ctx->blk_org_y) * src_pic->y_stride;
-        svt_aom_highbd_subtract_block(bheight,
-                                      bwidth,
-                                      ctx->residual1,
-                                      bwidth,
-                                      (uint8_t*)src_buf_hbd,
-                                      src_pic->y_stride,
-                                      (uint8_t*)ctx->pred1,
-                                      bwidth,
-                                      EB_TEN_BIT);
-        svt_aom_highbd_subtract_block(bheight,
-                                      bwidth,
-                                      ctx->diff10,
-                                      bwidth,
-                                      (uint8_t*)ctx->pred1,
-                                      bwidth,
-                                      (uint8_t*)ctx->pred0,
-                                      bwidth,
-                                      EB_TEN_BIT);
+    if (hbd) {
+        const uint8_t* src = src_pic->y_buffer + offset * sizeof(uint16_t);
+        svt_aom_highbd_subtract_block(h, w, ctx->residual1, w, src, src_pic->y_stride, p1, s1, EB_TEN_BIT);
+        svt_aom_highbd_subtract_block(h, w, ctx->diff10, w, p1, s1, p0, s0, EB_TEN_BIT);
     } else
 #endif
     {
-        uint8_t* src_buf = src_pic->y_buffer + (ctx->blk_org_x) + (ctx->blk_org_y) * src_pic->y_stride;
-        svt_aom_subtract_block(bheight, bwidth, ctx->residual1, bwidth, src_buf, src_pic->y_stride, ctx->pred1, bwidth);
-        svt_aom_subtract_block(bheight, bwidth, ctx->diff10, bwidth, ctx->pred1, bwidth, ctx->pred0, bwidth);
+        svt_aom_subtract_block(h, w, ctx->residual1, w, src_pic->y_buffer + offset, src_pic->y_stride, p1, s1);
+        svt_aom_subtract_block(h, w, ctx->diff10, w, p1, s1, p0, s0);
     }
-
-    return exit_compound_prep;
+    return false;
 }
 #endif // CONFIG_ENABLE_INTER_COMPOUND
 
 void svt_aom_search_compound_diff_wedge(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidate* cand) {
-    pick_interinter_mask(pcs,
-                         ctx,
-                         &cand->block_mi.interinter_comp,
-                         ctx->blk_geom->bsize,
-                         ctx->pred0,
-                         ctx->pred1,
-                         ctx->residual1,
-                         ctx->diff10);
+    InterInterCompoundData* comp  = &cand->block_mi.interinter_comp;
+    const BlockSize         bsize = ctx->blk_geom->bsize;
+    if (comp->type == COMPOUND_WEDGE) {
+        assert(is_interinter_compound_used(COMPOUND_WEDGE, bsize));
+        int8_t index = -1, sign = 0;
+        pick_wedge(pcs, ctx, bsize, ctx->residual1, ctx->diff10, &sign, &index);
+        comp->wedge_sign  = sign;
+        comp->wedge_index = index;
+    } else {
+        assert(comp->type == COMPOUND_DIFFWTD);
+        pick_interinter_seg(pcs, ctx, comp, bsize, ctx->residual1, ctx->diff10);
+    }
 }
 
 /*
@@ -3529,6 +3421,98 @@ const uint16_t* svt_aom_fast_luma_ref(PictureControlSet* pcs, ModeDecisionContex
 #endif
 }
 
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+// Inter-intra blends rounded pixels. Masked compound rounds after blending.
+static bool cached_blend(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* bf,
+                         const EbPictureBufferDesc* ref0, const EbPictureBufferDesc* ref1) {
+    const BlockModeInfo* mi = &bf->cand->block_mi;
+    const BlockGeom*     g  = ctx->blk_geom;
+    const int            w = g->bwidth, h = g->bheight;
+    EbPictureBufferDesc* dst = bf->pred;
+    if (!ref0 || !ref0->ref16 || !is_translation(pcs, ctx, bf->cand)) {
+        return false;
+    }
+    if (mi->is_interintra_used && ctx->ii_ready && !has_second_ref(mi)) {
+        uint32_t        stride;
+        const uint16_t* pixels = translated_luma(ctx, mi, ref0, &stride);
+        if (!pixels) {
+            return false;
+        }
+        svt_aom_combine_interintra_highbd(mi->interintra_mode,
+                                          mi->use_wedge_interintra,
+                                          mi->interintra_wedge_index,
+                                          INTERINTRA_WEDGE_SIGN,
+                                          g->bsize,
+                                          g->bsize,
+                                          dst->y_buffer,
+                                          dst->y_stride,
+                                          (const uint8_t*)pixels,
+                                          stride,
+                                          ctx->intrapred_buf[mi->interintra_mode],
+                                          w,
+                                          EB_TEN_BIT);
+        return true;
+    }
+    if (!has_second_ref(mi) || !svt_aom_is_masked_compound_type(mi->interinter_comp.type) || !ref1 || !ref1->ref16) {
+        return false;
+    }
+    int             stride[2];
+    const uint16_t* pred[2];
+    ConvolveParams  params = get_conv_params_no_round(0, ctx->tmp_conv_buf, w, 1, EB_TEN_BIT);
+    for (int r = 0; r < 2; r++) {
+        pred[r] = pred_cmp_intermediate(ctx, mi, r, &stride[r]);
+        if (!pred[r]) {
+            const EbPictureBufferDesc* ref = r ? ref1 : ref0;
+            SubpelParams               sp;
+            int32_t                    x, y;
+            compute_subpel_params(pcs->scs,
+                                  ctx->blk_org_y,
+                                  ctx->blk_org_x,
+                                  mi->mv[r],
+                                  &pcs->scs->sf_identity,
+                                  ref->width,
+                                  ref->height,
+                                  w,
+                                  h,
+                                  ctx->blk_ptr->av1xd,
+                                  0,
+                                  0,
+                                  &sp,
+                                  &y,
+                                  &x);
+            params.dst = ctx->tmp_conv_buf + r * w * h;
+            svt_aom_inter_predictor_light_pd1_packed((const uint16_t*)ref->ref16->y_buffer + x + y * ref->y_stride,
+                                                     ref->y_stride,
+                                                     (uint16_t*)dst->y_buffer,
+                                                     dst->y_stride,
+                                                     w,
+                                                     h,
+                                                     mi->interp_filters,
+                                                     &sp,
+                                                     &params);
+            pred[r]   = params.dst;
+            stride[r] = w;
+        }
+    }
+    finish_masked_prediction(dst->y_buffer,
+                             dst->y_stride,
+                             pred[0],
+                             stride[0],
+                             pred[1],
+                             stride[1],
+                             &mi->interinter_comp,
+                             ctx->seg_mask_buf,
+                             g->bsize,
+                             h,
+                             w,
+                             &params,
+                             EB_TEN_BIT,
+                             true,
+                             PLANE_Y);
+    return true;
+}
+#endif
+
 EbErrorType svt_aom_inter_pu_prediction_av1(uint8_t hbd_md, ModeDecisionContext* ctx, PictureControlSet* pcs,
                                             ModeDecisionCandidateBuffer* cand_bf) {
     SVT_FOLD_HBD_MD(hbd_md);
@@ -3564,6 +3548,15 @@ EbErrorType svt_aom_inter_pu_prediction_av1(uint8_t hbd_md, ModeDecisionContext*
     if (component_mask & PICTURE_BUFFER_DESC_LUMA_MASK) {
         cand_bf->dct_dct_key = 0;
     }
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    if (ctx->pred_cmp_cache.active && hbd_md && ctx->md_stage == MD_STAGE_0 && !ctx->need_hbd_comp_mds3 &&
+        component_mask == PICTURE_BUFFER_DESC_LUMA_MASK &&
+        (cand->block_mi.is_interintra_used ||
+         (is_compound && svt_aom_is_masked_compound_type(cand->block_mi.interinter_comp.type))) &&
+        cached_blend(pcs, ctx, cand_bf, ref_pic_list0, ref_pic_list1)) {
+        return EB_ErrorNone;
+    }
+#endif
     if (is_plain_prediction(pcs, ctx, cand, hbd_md, ref_pic_list0, ref_pic_list1) &&
         (component_mask == PICTURE_BUFFER_DESC_LUMA_MASK ||
          (ctx->blk_geom->bwidth > 4 && ctx->blk_geom->bheight > 4 && ctx->blk_geom->bwidth_uv <= 64 &&

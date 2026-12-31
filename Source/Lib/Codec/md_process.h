@@ -855,18 +855,11 @@ typedef struct FilterIntraCtrls {
     FilterIntraMode max_filter_intra_mode;
 } FilterIntraCtrls;
 
+// Cache one translation per reference direction for this block.
 typedef struct CompoundPredictionStore {
-    //avoid doing Unipred prediction for redundant MV
-    //example: NRST_NRST:  (0,0) (1,2)
-    //         NEAR_NEAR:  (1,0) (1,2)
-    //pred1 for NEAR_NEAR could be retrived from  NRST_NRST
-    uint8_t  pred0_cnt; //actual size for available predictions
-    uint8_t* pred0_buf[4]; //stores prediction for up to 4 different MVs (NEAREST + 3 NEAR)
-    Mv       pred0_mv[4]; //MVs for availble predictions
-
-    uint8_t  pred1_cnt;
-    uint8_t* pred1_buf[4];
-    Mv       pred1_mv[4];
+    uint8_t*         buffer;
+    Mv               mv;
+    MvReferenceFrame ref;
 } CompoundPredictionStore;
 
 static const Part sobel_encoder_shape[SOBEL_SPLIT] = {
@@ -1179,10 +1172,8 @@ typedef struct ModeDecisionContext {
     uint8_t  hbd_pack_done;
     uint16_t tile_index;
     // Store buffers for inter-inter compound search
-    CompoundPredictionStore cmp_store;
+    CompoundPredictionStore cmp_store[2];
 
-    uint8_t*  pred0;
-    uint8_t*  pred1;
     int16_t*  residual1;
     int16_t*  diff10;
     MdStage   md_stage;
@@ -1208,6 +1199,7 @@ typedef struct ModeDecisionContext {
     bool mds_do_chroma;
     // Store intra prediction for inter-intra
     uint8_t** intrapred_buf;
+    bool      ii_ready;
     // Store OBMC pre-computed data
     uint8_t*  obmc_buff_0;
     uint8_t*  obmc_buff_1;

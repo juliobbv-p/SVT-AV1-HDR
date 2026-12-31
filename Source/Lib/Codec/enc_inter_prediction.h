@@ -42,11 +42,13 @@ EbErrorType svt_aom_inter_prediction(SequenceControlSet* scs, PictureControlSet*
                                      uint16_t ref_origin_x, uint16_t ref_origin_y, EbPictureBufferDesc* pred_pic,
                                      uint16_t dst_origin_x, uint16_t dst_origin_y, uint32_t component_mask,
                                      uint8_t bit_depth, uint8_t is_16bit_pipeline);
-void        svt_aom_search_compound_diff_wedge(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
-                                               ModeDecisionCandidate* cand);
+// Output is DIFFWTD_38 followed by DIFFWTD_38_INV, each with n weights.
+void svt_aom_diffwtd_masks(uint8_t* masks, const int16_t* diff, int n, bool highbd);
+void svt_aom_search_compound_diff_wedge(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
+                                        ModeDecisionCandidate* cand);
 #if CONFIG_ENABLE_INTER_COMPOUND
 bool svt_aom_calc_pred_masked_compound(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
-                                       ModeDecisionCandidate* cand);
+                                       ModeDecisionCandidate* cand, bool need_masks);
 #endif
 
 void        svt_aom_inter_pu_prediction_av1_pd0(struct ModeDecisionContext* ctx, PictureControlSet* pcs,
@@ -65,16 +67,9 @@ void svt_aom_pred_cmp_cache_end(struct ModeDecisionContext* ctx);
 EbErrorType svt_aom_inter_pu_prediction_av1(uint8_t hbd_md, struct ModeDecisionContext* ctx, PictureControlSet* pcs,
                                             ModeDecisionCandidateBuffer* cand_bf);
 
-void    svt_aom_precompute_obmc_data(PictureControlSet* pcs, struct ModeDecisionContext* ctx, uint32_t component_mask);
-int64_t pick_wedge_fixed_sign(PictureControlSet* pcs, struct ModeDecisionContext* ctx, const BlockSize bsize,
-                              const int16_t* const residual1, const int16_t* const diff10, const int8_t wedge_sign,
-                              int8_t* const best_wedge_index);
-
-void model_rd_for_sb_with_curvfit(PictureControlSet* pcs, struct ModeDecisionContext* ctx, BlockSize bsize, int bw,
-                                  int bh, uint8_t* src_buf, uint32_t src_stride, uint8_t* pred_buf,
-                                  uint32_t pred_stride, int plane_from, int plane_to, int mi_row, int mi_col,
-                                  int* out_rate_sum, int64_t* out_dist_sum, int* plane_rate, int64_t* plane_sse,
-                                  int64_t* plane_dist);
+void svt_aom_precompute_obmc_data(PictureControlSet* pcs, struct ModeDecisionContext* ctx, uint32_t component_mask);
+void svt_aom_pick_interintra(PictureControlSet* pcs, struct ModeDecisionContext* ctx, BlockModeInfo* mi,
+                             const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride);
 const uint8_t* svt_av1_get_obmc_mask(int length);
 
 void model_rd_from_sse(BlockSize bsize, int16_t quantizer, uint8_t bit_depth, uint64_t sse, uint32_t* rate,

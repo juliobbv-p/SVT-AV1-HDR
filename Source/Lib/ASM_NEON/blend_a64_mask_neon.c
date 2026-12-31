@@ -12,7 +12,9 @@
 #include <arm_neon.h>
 #include <assert.h>
 
+#include "aom_dsp_rtcd.h"
 #include "blend_a64_mask_neon.h"
+#include "common_dsp_rtcd.h"
 #include "common_dsp_rtcd.h"
 #include "definitions.h"
 #include "mem_neon.h"
@@ -661,5 +663,126 @@ void svt_aom_blend_a64_mask_neon(uint8_t* dst, uint32_t dst_stride, const uint8_
                 h -= 2;
             } while (h != 0);
         }
+    }
+}
+
+static AOM_FORCE_INLINE uint16x8_t ii_pixels(const uint8_t* buf, int idx, bool highbd) {
+    return highbd ? vld1q_u16((const uint16_t*)buf + idx) : vmovl_u8(vld1_u8(buf + idx));
+}
+
+static AOM_FORCE_INLINE void blend_interintra_sse(const uint8_t* src, int src_stride, const uint8_t* inter,
+                                                  int inter_stride, uint8_t* const intra[INTERINTRA_MODES],
+                                                  uint8_t* const masks[INTERINTRA_MODES], int w, int h, bool highbd,
+                                                  uint64_t sse[INTERINTRA_MODES]) {
+    // A 32x32 block of 10-bit differences has SSE <= 1024 * 1023^2 < INT32_MAX.
+    assert(w >= 8 && w <= 32 && !(w & 7) && h <= 32);
+    int32x4_t acc[INTERINTRA_MODES] = {0}, hi[INTERINTRA_MODES] = {0};
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x += 8) {
+            const int        p     = y * w + x;
+            const uint16x8_t input = ii_pixels(src, y * src_stride + x, highbd);
+            const uint16x8_t ref   = ii_pixels(inter, y * inter_stride + x, highbd);
+            const uint16x8_t base  = vshlq_n_u16(ref, AOM_BLEND_A64_ROUND_BITS);
+            for (int mode = 0; mode < INTERINTRA_MODES; ++mode) {
+                const uint16x8_t pred = ii_pixels(intra[mode], p, highbd);
+                uint16x8_t       blend;
+                if (mode == II_DC_PRED) {
+                    blend = vrhaddq_u16(pred, ref);
+                } else {
+                    const uint16x8_t m = vmovl_u8(vld1_u8(masks[mode] + p));
+                    // The weighted sum fits in 16 bits at 10-bit depth, even if the intermediate difference wraps.
+                    blend = vrshrq_n_u16(vmlaq_u16(base, m, vsubq_u16(pred, ref)), AOM_BLEND_A64_ROUND_BITS);
+                }
+                const int16x8_t d = vreinterpretq_s16_u16(vsubq_u16(input, blend));
+                acc[mode]         = vmlal_s16(acc[mode], vget_low_s16(d), vget_low_s16(d));
+                hi[mode]          = vmlal_high_s16(hi[mode], d, d);
+            }
+        }
+    }
+    for (int mode = 0; mode < INTERINTRA_MODES; mode++) {
+        sse[mode] = vaddvq_s32(vaddq_s32(acc[mode], hi[mode]));
+    }
+}
+
+void svt_aom_interintra_sse_neon(const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride,
+                                 uint8_t* const* intra, uint8_t* const* masks, int w, int h, bool highbd,
+                                 uint64_t* sse) {
+    if (highbd) {
+        blend_interintra_sse(src, src_stride, inter, inter_stride, intra, masks, w, h, true, sse);
+    } else {
+        blend_interintra_sse(src, src_stride, inter, inter_stride, intra, masks, w, h, false, sse);
+    }
+}
+
+static AOM_FORCE_INLINE int wedge_diff(const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride,
+                                       const uint8_t* intra, int w, int h, bool highbd, int16_t* res, int16_t* diff) {
+    uint16x8_t hi0 = vdupq_n_u16(0), hi1 = hi0;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x += 8) {
+            const int       p = y * w + x;
+            const int16x8_t s = vreinterpretq_s16_u16(ii_pixels(src, y * src_stride + x, highbd));
+            const int16x8_t i = vreinterpretq_s16_u16(ii_pixels(inter, y * inter_stride + x, highbd));
+            const int16x8_t a = vreinterpretq_s16_u16(ii_pixels(intra, p, highbd));
+            hi0               = vmaxq_u16(hi0, vreinterpretq_u16_s16(vabdq_s16(s, i)));
+            hi1               = vmaxq_u16(hi1, vreinterpretq_u16_s16(vabdq_s16(s, a)));
+            vst1q_s16(res + p, vsubq_s16(s, i));
+            vst1q_s16(diff + p, vsubq_s16(i, a));
+        }
+    }
+    return vmaxvq_u16(vmaxq_u16(hi0, hi1));
+}
+
+static AOM_FORCE_INLINE void wedge_scores(const int16_t* res, const int16_t* diff, int n, uint8_t* const* masks,
+                                          uint64_t sse[MAX_WEDGE_TYPES], bool small) {
+    uint64x2_t wide[MAX_WEDGE_TYPES]   = {0};
+    int32x4_t  narrow[MAX_WEDGE_TYPES] = {0};
+    for (int p = 0; p < n; p += 8) {
+        const int16x8_t r = vshlq_n_s16(vld1q_s16(res + p), WEDGE_WEIGHT_BITS);
+        const int16x8_t d = vld1q_s16(diff + p);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+        for (int k = 0; k < MAX_WEDGE_TYPES; k++) {
+            const int16x8_t m    = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(masks[k] + p)));
+            const int16x8_t t    = vmlaq_s16(r, d, m);
+            int32x4_t       part = small ? narrow[k] : vdupq_n_s32(0);
+            part                 = vmlal_s16(part, vget_low_s16(t), vget_low_s16(t));
+            part                 = vmlal_high_s16(part, t, t);
+            if (small) {
+                narrow[k] = part;
+            } else {
+                wide[k] = vpadalq_u32(wide[k], vreinterpretq_u32_s32(part));
+            }
+        }
+    }
+    for (int k = 0; k < MAX_WEDGE_TYPES; k++) {
+        const uint64_t sum = small ? vaddlvq_u32(vreinterpretq_u32_s32(narrow[k])) : vaddvq_u64(wide[k]);
+        sse[k]             = ROUND_POWER_OF_TWO(sum, 2 * WEDGE_WEIGHT_BITS);
+    }
+}
+
+void svt_aom_interintra_wedge_sse_neon(const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride,
+                                       const uint8_t* intra, uint8_t* const* masks, int w, int h, bool highbd,
+                                       uint64_t* sse) {
+    DECLARE_ALIGNED(32, int16_t, res[MAX_WEDGE_SQUARE]);
+    DECLARE_ALIGNED(32, int16_t, diff[MAX_WEDGE_SQUARE]);
+    const int n = w * h;
+    assert(w >= 8 && w <= 32 && !(w & 7) && h >= 8 && h <= 32);
+    // The weighted residual lies between the two endpoint residuals scaled by 64.
+    // Use the saturating kernel if either magnitude exceeds 511.
+    const int peak = highbd ? wedge_diff(src, src_stride, inter, inter_stride, intra, w, h, true, res, diff)
+                            : wedge_diff(src, src_stride, inter, inter_stride, intra, w, h, false, res, diff);
+    if (peak > 511) {
+        for (int k = 0; k < MAX_WEDGE_TYPES; k++) {
+            sse[k] = svt_av1_wedge_sse_from_residuals_neon(res, diff, masks[k], n);
+        }
+        return;
+    }
+
+    // Each lane holds n/4 terms of at most (64 * peak)^2. Widen the sum as unsigned.
+    if (peak * peak * n < (1 << 22)) {
+        wedge_scores(res, diff, n, masks, sse, true);
+    } else {
+        wedge_scores(res, diff, n, masks, sse, false);
     }
 }

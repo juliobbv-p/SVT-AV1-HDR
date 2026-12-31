@@ -64,38 +64,11 @@ typedef struct PadBlock {
 #define INTERINTRA_WEDGE_SIGN 0
 #define MAX_INTERINTRA_SB_SQUARE 32 * 32
 
-typedef uint8_t* WedgeMasksType[MAX_WEDGE_TYPES];
-
-// Angles are with respect to horizontal anti-clockwise
-typedef enum WedgeDirectionType {
-    WEDGE_HORIZONTAL = 0,
-    WEDGE_VERTICAL   = 1,
-    WEDGE_OBLIQUE27  = 2,
-    WEDGE_OBLIQUE63  = 3,
-    WEDGE_OBLIQUE117 = 4,
-    WEDGE_OBLIQUE153 = 5,
-    WEDGE_DIRECTIONS
-} WedgeDirectionType;
-
 static const InterpFilterParams av1_interp_filter_params_list[SWITCHABLE_FILTERS + 1] = {
     {(const int16_t*)sub_pel_filters_8, SUBPEL_TAPS, SUBPEL_SHIFTS, EIGHTTAP_REGULAR},
     {(const int16_t*)sub_pel_filters_8smooth, SUBPEL_TAPS, SUBPEL_SHIFTS, EIGHTTAP_SMOOTH},
     {(const int16_t*)sub_pel_filters_8sharp, SUBPEL_TAPS, SUBPEL_SHIFTS, MULTITAP_SHARP},
     {(const int16_t*)bilinear_filters, SUBPEL_TAPS, SUBPEL_SHIFTS, BILINEAR}};
-
-// 3-tuple: {direction, x_offset, y_offset}
-typedef struct WedgeCodeType {
-    WedgeDirectionType direction;
-    int32_t            x_offset;
-    int32_t            y_offset;
-} WedgeCodeType;
-
-typedef struct WedgeParamsType {
-    int32_t              bits;
-    const WedgeCodeType* codebook;
-    uint8_t*             signflip;
-    WedgeMasksType*      masks;
-} WedgeParamsType;
 
 void svt_inter_predictor_pd0(const uint8_t* src, int32_t src_stride, uint8_t* dst, int32_t dst_stride, int32_t w,
                              int32_t h, SubpelParams* subpel_params, ConvolveParams* conv_params);
@@ -213,7 +186,9 @@ extern AomConvolveFn svt_aom_convolve[/*sub_x*/ 2][/*sub_y*/ 2][/*bi*/ 2];
 
 int svt_aom_is_interintra_wedge_used(BlockSize bsize);
 
-int32_t svt_aom_get_wedge_bits_lookup(BlockSize bsize);
+uint8_t* const* svt_aom_get_ii_masks(BlockSize bsize);
+
+uint8_t* const* svt_aom_get_ii_wedge_masks(BlockSize bsize);
 
 const uint8_t* svt_aom_get_contiguous_soft_mask(int wedge_index, int wedge_sign, BlockSize bsize);
 

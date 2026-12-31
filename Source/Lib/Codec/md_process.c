@@ -104,12 +104,9 @@ static void mode_decision_context_dctor(EbPtr p) {
         EB_FREE_ARRAY(obj->rate_est_table);
     }
 
-    for (int i = 0; i < NEAREST_NEAR_MV_CNT; i++) {
-        if (obj->cmp_store.pred0_buf[i]) {
-            EB_FREE(obj->cmp_store.pred0_buf[i]);
-        }
-        if (obj->cmp_store.pred1_buf[i]) {
-            EB_FREE(obj->cmp_store.pred1_buf[i]);
+    for (int r = 0; r < 2; ++r) {
+        if (obj->cmp_store[r].buffer) {
+            EB_FREE(obj->cmp_store[r].buffer);
         }
     }
     if (obj->residual1) {
@@ -358,10 +355,8 @@ EbErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequenc
     // Allocate buffer for inter-inter compound prediction
     if (get_inter_compound_level(enc_mode)) {
         const uint8_t bits = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) > EB_8_BIT_MD ? 2 : 1;
-        for (int i = 0; i < NEAREST_NEAR_MV_CNT; i++) {
-            EB_MALLOC(ctx->cmp_store.pred0_buf[i], sb_size * sb_size * bits * sizeof(uint8_t));
-            EB_MALLOC(ctx->cmp_store.pred1_buf[i], sb_size * sb_size * bits * sizeof(uint8_t));
-        }
+        EB_MALLOC(ctx->cmp_store[0].buffer, sb_size * sb_size * bits);
+        EB_MALLOC(ctx->cmp_store[1].buffer, sb_size * sb_size * bits);
         EB_MALLOC(ctx->residual1, sb_size * sb_size * sizeof(ctx->residual1[0]));
         EB_MALLOC(ctx->diff10, sb_size * sb_size * sizeof(ctx->diff10[0]));
     }

@@ -234,203 +234,69 @@ uint8_t svt_aom_get_max_drl_index(uint8_t refmvCnt, PredictionMode mode) {
 
 #define MV_COST_WEIGHT 108
 
-static int64_t pick_interintra_wedge(PictureControlSet* pcs, ModeDecisionContext* ctx, const BlockSize bsize,
-                                     const uint8_t* const p0, const uint8_t* const p1, uint8_t* src_buf,
-                                     uint32_t src_stride, int8_t* wedge_index_out) {
-    assert(svt_aom_is_interintra_wedge_used(bsize));
-    // assert(cpi->common.seq_params.enable_interintra_compound);
-
-    const int bw = block_size_wide[bsize];
-    const int bh = block_size_high[bsize];
-    DECLARE_ALIGNED(32, int16_t, residual1[MAX_INTERINTRA_SB_SQUARE]); // src - pred1
-    DECLARE_ALIGNED(32, int16_t, diff10[MAX_INTERINTRA_SB_SQUARE]); // pred1 - pred0
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-    if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
-        svt_aom_highbd_subtract_block(bh, bw, residual1, bw, src_buf, src_stride, p1, bw, EB_TEN_BIT);
-        svt_aom_highbd_subtract_block(bh, bw, diff10, bw, p1, bw, p0, bw, EB_TEN_BIT);
-
-    } else
-#endif
-    {
-        svt_aom_subtract_block(bh, bw, residual1, bw, src_buf, src_stride, p1, bw);
-        svt_aom_subtract_block(bh, bw, diff10, bw, p1, bw, p0, bw);
-    }
-
-    int8_t  wedge_index = -1;
-    int64_t rd          = pick_wedge_fixed_sign(pcs, ctx, bsize, residual1, diff10, 0, &wedge_index);
-    *wedge_index_out    = wedge_index;
-
-    return rd;
-}
-
 static void inter_intra_search(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidate* cand) {
-    SequenceControlSet* scs = pcs->scs;
     DECLARE_ALIGNED(16, uint8_t, tmp_buf[2 * MAX_INTERINTRA_SB_SQUARE]);
-    DECLARE_ALIGNED(16, uint8_t, ii_pred_buf[2 * MAX_INTERINTRA_SB_SQUARE]);
-    // get inter pred for ref0
-    EbPictureBufferDesc* src_pic = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? pcs->input_frame16bit : pcs->ppcs->enhanced_pic;
-    uint16_t* src_buf_hbd = (uint16_t*)src_pic->y_buffer + (ctx->blk_org_x) + (ctx->blk_org_y) * src_pic->y_stride;
-    uint8_t*  src_buf     = src_pic->y_buffer + (ctx->blk_org_x) + (ctx->blk_org_y) * src_pic->y_stride;
+    const bool           highbd  = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md);
+    EbPictureBufferDesc* src_pic = highbd ? pcs->input_frame16bit : pcs->ppcs->enhanced_pic;
+    uint8_t*      src_buf   = src_pic->y_buffer + ((ctx->blk_org_x + ctx->blk_org_y * src_pic->y_stride) << highbd);
+    const uint8_t bit_depth = highbd ? EB_TEN_BIT : EB_EIGHT_BIT;
 
-    uint8_t  bit_depth   = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT;
-    uint32_t full_lambda = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? ctx->full_lambda_md[EB_10_BIT_MD]
-                                                             : ctx->full_lambda_md[EB_8_BIT_MD];
-
-    uint32_t            bwidth  = ctx->blk_geom->bwidth;
-    uint32_t            bheight = ctx->blk_geom->bheight;
-    EbPictureBufferDesc pred_desc;
-    pred_desc.border   = 0;
-    pred_desc.y_stride = bwidth;
-
-    EbPictureBufferDesc* ref_pic_list0 = svt_aom_get_ref_pic_buffer(pcs, cand->block_mi.ref_frame[0]);
-    EbPictureBufferDesc* ref_pic_list1 = NULL;
-
-    // Use scaled references if resolution of the reference is different from that of the input
-    // Only have one ref
-    if (ref_pic_list0 != NULL) {
-        uint8_t list_idx0  = get_list_idx(cand->block_mi.ref_frame[0]);
-        int8_t  ref_idx_l0 = get_ref_frame_idx(cand->block_mi.ref_frame[0]);
-        svt_aom_use_scaled_rec_refs_if_needed(
-            pcs,
-            pcs->ppcs->enhanced_pic,
-            (EbReferenceObject*)pcs->ref_pic_ptr_array[list_idx0][ref_idx_l0]->object_ptr,
-            &ref_pic_list0,
-            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md));
-    }
-    pred_desc.y_buffer = tmp_buf;
-
-    //we call the regular inter prediction path here (no compound)
+    uint32_t bwidth                   = ctx->blk_geom->bwidth;
     cand->block_mi.interp_filters     = 0;
     cand->block_mi.is_interintra_used = 0;
-    svt_aom_inter_prediction(scs,
-                             pcs,
-                             &cand->block_mi,
-                             &cand->wm_params_l0,
-                             &cand->wm_params_l1,
-                             ctx->blk_ptr,
-                             ctx->blk_geom->bsize,
-                             ctx->shape,
-                             false, // use_precomputed_obmc
-                             false, // use_precomputed_ii - ii not performed here
-                             ctx,
-                             NULL,
-                             NULL,
-                             NULL,
-                             ref_pic_list0,
-                             ref_pic_list1,
-                             ctx->blk_org_x,
-                             ctx->blk_org_y,
-                             &pred_desc, //output
-                             0, //output org_x,
-                             0, //output org_y,
-                             PICTURE_BUFFER_DESC_LUMA_MASK,
-                             SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
-                             0); // is_16bit_pipeline
+    uint32_t       inter_stride       = bwidth;
+    const uint8_t* inter = highbd ? (const uint8_t*)svt_aom_fast_luma_ref(pcs, ctx, cand, &inter_stride) : NULL;
+    if (!inter) {
+        EbPictureBufferDesc pred_desc;
+        pred_desc.border   = 0;
+        pred_desc.y_stride = bwidth;
 
-    assert(svt_aom_is_interintra_wedge_used(ctx->blk_geom->bsize)); //if not I need to add nowedge path!!
+        EbPictureBufferDesc* ref_pic_list0 = svt_aom_get_ref_pic_buffer(pcs, cand->block_mi.ref_frame[0]);
 
-    int64_t        best_interintra_rd   = INT64_MAX;
-    InterIntraMode best_interintra_mode = INTERINTRA_MODES;
-    for (int j = 0; j < INTERINTRA_MODES; ++j) {
-        // if ((!cpi->oxcf.enable_smooth_intra || cpi->sf.disable_smooth_intra) &&
-        //     (InterIntraMode)j == II_SMOOTH_PRED)
-        //   continue;
-        InterIntraMode interintra_mode = (InterIntraMode)j;
-        // rmode = interintra_mode_cost[mbmi->interintra_mode];
-        const int bsize_group = eb_size_group_lookup[ctx->blk_geom->bsize];
-        const int rmode       = ctx->md_rate_est_ctx->inter_intra_mode_fac_bits[bsize_group][interintra_mode];
-        // av1_combine_interintra(xd, bsize, 0, tmp_buf, bw, intrapred, bw);
-        if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
-            svt_aom_combine_interintra_highbd(interintra_mode, // mode,
-                                              0, // use_wedge_interintra,
-                                              0, // cand->interintra_wedge_index,
-                                              0, // int wedge_sign,
-                                              ctx->blk_geom->bsize,
-                                              ctx->blk_geom->bsize, // plane_bsize,
-                                              ii_pred_buf,
-                                              bwidth, /*uint8_t *comppred, int compstride,*/
-                                              tmp_buf,
-                                              bwidth, /*const uint8_t *interpred, int interstride,*/
-                                              ctx->intrapred_buf[j],
-                                              bwidth /*const uint8_t *intrapred,   int intrastride*/,
-                                              bit_depth);
-        } else {
-            svt_aom_combine_interintra(interintra_mode, //mode,
-                                       0, //use_wedge_interintra,
-                                       0, //cand->interintra_wedge_index,
-                                       0, //int wedge_sign,
-                                       ctx->blk_geom->bsize,
-                                       ctx->blk_geom->bsize, // plane_bsize,
-                                       ii_pred_buf,
-                                       bwidth, /*uint8_t *comppred, int compstride,*/
-                                       tmp_buf,
-                                       bwidth, /*const uint8_t *interpred, int interstride,*/
-                                       ctx->intrapred_buf[j],
-                                       bwidth /*const uint8_t *intrapred,   int intrastride*/);
+        // Use scaled references if resolution of the reference is different from that of the input
+        // Only have one ref
+        if (ref_pic_list0 != NULL) {
+            uint8_t list_idx0  = get_list_idx(cand->block_mi.ref_frame[0]);
+            int8_t  ref_idx_l0 = get_ref_frame_idx(cand->block_mi.ref_frame[0]);
+            svt_aom_use_scaled_rec_refs_if_needed(
+                pcs,
+                pcs->ppcs->enhanced_pic,
+                (EbReferenceObject*)pcs->ref_pic_ptr_array[list_idx0][ref_idx_l0]->object_ptr,
+                &ref_pic_list0,
+                SVT_EFFECTIVE_HBD_MD(ctx->hbd_md));
         }
-        int64_t rd;
-        if (ctx->inter_intra_comp_ctrls.use_rd_model) {
-            int     rate_sum;
-            int64_t dist_sum;
-            model_rd_for_sb_with_curvfit(pcs,
-                                         ctx,
-                                         ctx->blk_geom->bsize,
-                                         bwidth,
-                                         bheight,
-                                         SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? (uint8_t*)src_buf_hbd : src_buf,
-                                         src_pic->y_stride,
-                                         ii_pred_buf,
-                                         bwidth,
-                                         0,
-                                         0,
-                                         0,
-                                         0,
-                                         &rate_sum,
-                                         &dist_sum,
-                                         NULL,
-                                         NULL,
-                                         NULL);
+        pred_desc.y_buffer = tmp_buf;
 
-            rd = RDCOST(full_lambda, rate_sum + rmode, dist_sum);
-        } else {
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-            if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
-                rd = svt_aom_highbd_sse((uint8_t*)src_buf_hbd, src_pic->y_stride, ii_pred_buf, bwidth, bwidth, bheight);
-            } else
-#endif
-            {
-                rd = svt_aom_sse(src_buf, src_pic->y_stride, ii_pred_buf, bwidth, bwidth, bheight);
-            }
-        }
-        if (rd < best_interintra_rd) {
-            best_interintra_rd             = rd;
-            cand->block_mi.interintra_mode = best_interintra_mode = interintra_mode;
-        }
-    }
-    // To test: Enable wedge search if source variance and edge strength are above the thresholds.
-    //CHKN need to re-do intra pred using the winner, or have a separate intra serch for wedge
-    int64_t       best_interintra_rd_wedge = INT64_MAX;
-    const uint8_t ii_wedge_mode            = ctx->shape == PART_N ? ctx->inter_intra_comp_ctrls.wedge_mode_sq
-                                                                  : ctx->inter_intra_comp_ctrls.wedge_mode_nsq;
-    if (ii_wedge_mode) {
-        best_interintra_rd_wedge = pick_interintra_wedge(
-            pcs,
-            ctx,
-            ctx->blk_geom->bsize,
-            ctx->intrapred_buf[best_interintra_mode],
-            tmp_buf,
-            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? (uint8_t*)src_buf_hbd : src_buf,
-            src_pic->y_stride,
-            &cand->block_mi.interintra_wedge_index);
+        svt_aom_inter_prediction(pcs->scs,
+                                 pcs,
+                                 &cand->block_mi,
+                                 &cand->wm_params_l0,
+                                 &cand->wm_params_l1,
+                                 ctx->blk_ptr,
+                                 ctx->blk_geom->bsize,
+                                 ctx->shape,
+                                 false, // use_precomputed_obmc
+                                 false, // use_precomputed_ii - ii not performed here
+                                 ctx,
+                                 NULL,
+                                 NULL,
+                                 NULL,
+                                 ref_pic_list0,
+                                 NULL,
+                                 ctx->blk_org_x,
+                                 ctx->blk_org_y,
+                                 &pred_desc, //output
+                                 0, //output org_x,
+                                 0, //output org_y,
+                                 PICTURE_BUFFER_DESC_LUMA_MASK,
+                                 bit_depth,
+                                 0); // is_16bit_pipeline
+
+        inter = tmp_buf;
     }
 
-    // for ii_wedge_mode 1, always inject wedge as a separate candidate; for wedge mode 2 only inject
-    // if wedge is better than non-wedge
-    if (ii_wedge_mode == 1 || best_interintra_rd_wedge < best_interintra_rd) {
-        cand->block_mi.use_wedge_interintra = 1;
-    } else {
-        cand->block_mi.use_wedge_interintra = 0;
-    }
+    assert(svt_aom_is_interintra_wedge_used(ctx->blk_geom->bsize));
+    svt_aom_pick_interintra(pcs, ctx, &cand->block_mi, src_buf, src_pic->y_stride, inter, inter_stride);
 }
 
 static COMPOUND_TYPE to_av1_compound_lut[] = {COMPOUND_AVERAGE, COMPOUND_DISTWTD, COMPOUND_DIFFWTD, COMPOUND_WEDGE};
@@ -851,6 +717,10 @@ static void inj_non_simple_modes(PictureControlSet* pcs, ModeDecisionContext* ct
         ModeDecisionCandidate* cand = &ctx->fast_cand_array[cand_count];
         memcpy(cand, simple_trans_cand, sizeof(ModeDecisionCandidate));
 
+        if (!ctx->ii_ready) {
+            svt_aom_precompute_intra_pred_for_inter_intra(pcs, ctx);
+            ctx->ii_ready = true;
+        }
         inter_intra_search(pcs, ctx, cand);
         cand->block_mi.is_interintra_used = 1;
         cand->block_mi.ref_frame[1]       = INTRA_FRAME;
@@ -1006,7 +876,7 @@ static void inj_comp_modes(PictureControlSet* pcs, ModeDecisionContext* ctx, uin
 
     // Get allowable compound types based on settings and block size
     MD_COMP_TYPE tot_comp_types = get_tot_comp_types_bsize(ctx->inter_comp_ctrls.tot_comp_types, ctx->blk_geom->bsize);
-    if (tot_comp_types == MD_COMP_DIST) {
+    if (tot_comp_types <= MD_COMP_DIST) {
         return;
     }
 
@@ -1032,12 +902,10 @@ static void inj_comp_modes(PictureControlSet* pcs, ModeDecisionContext* ctx, uin
             return;
         }
     }
-    // If compound modes are to be tested for this block, generate the buffers that will be used in the DIFF/WEDGE search.
-    // Even if DIFF/WEDGE are not used, still call the function because it is needed for pred0_to_pred1_mult to work.
-    if (tot_comp_types > MD_COMP_DIST) {
-        if (svt_aom_calc_pred_masked_compound(pcs, ctx, avg_cand)) {
-            return;
-        }
+    const bool need_masks = tot_comp_types > MD_COMP_DIFF0;
+    if ((need_masks || ctx->inter_comp_ctrls.pred0_to_pred1_mult) &&
+        svt_aom_calc_pred_masked_compound(pcs, ctx, avg_cand, need_masks)) {
+        return;
     }
 
     // The candidate count to be used to track number of inj cands, and the index of fast_cand_array for new candidates
@@ -1220,8 +1088,6 @@ static void bipred_3x3_candidates_injection(PictureControlSet* pcs, ModeDecision
                         INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
 
                         if (ctx->inter_comp_ctrls.do_3x3_bi) {
-                            ctx->cmp_store.pred0_cnt = 0;
-                            ctx->cmp_store.pred1_cnt = 0;
                             inj_comp_modes(pcs, ctx, &cand_total_cnt);
                         }
                         ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -1267,8 +1133,6 @@ static void bipred_3x3_candidates_injection(PictureControlSet* pcs, ModeDecision
                         INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
 
                         if (ctx->inter_comp_ctrls.do_3x3_bi) {
-                            ctx->cmp_store.pred0_cnt = 0;
-                            ctx->cmp_store.pred1_cnt = 0;
                             inj_comp_modes(pcs, ctx, &cand_total_cnt);
                         }
                         ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -1543,9 +1407,6 @@ static void inject_mvp_candidates_ii(PictureControlSet* pcs, ModeDecisionContext
             const uint8_t list_idx_0 = get_list_idx(rf[0]);
             const uint8_t list_idx_1 = get_list_idx(rf[1]);
 
-            ctx->cmp_store.pred0_cnt = 0;
-            ctx->cmp_store.pred1_cnt = 0;
-
             // Always consider the 2 closet ref frames (i.e. ref_idx=0) @ MVP cand generation
             if (!is_valid_bipred_ref(ctx, NRST_NEAR_GROUP, list_idx_0, ref_idx_0, list_idx_1, ref_idx_1)) {
                 continue;
@@ -1574,7 +1435,6 @@ static void inject_mvp_candidates_ii(PictureControlSet* pcs, ModeDecisionContext
                 INC_MD_CAND_CNT(cand_idx, pcs->ppcs->max_can_count);
 
                 if (ctx->inter_comp_ctrls.do_nearest_nearest) {
-                    // Don't reset ctx->cmp_store.pred0_cnt for MVP
                     inj_comp_modes(pcs, ctx, &cand_idx);
                 }
                 ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -1611,7 +1471,6 @@ static void inject_mvp_candidates_ii(PictureControlSet* pcs, ModeDecisionContext
                     INC_MD_CAND_CNT(cand_idx, pcs->ppcs->max_can_count);
 
                     if (ctx->inter_comp_ctrls.do_near_near) {
-                        // Don't reset ctx->cmp_store.pred0_cnt for MVP
                         inj_comp_modes(pcs, ctx, &cand_idx);
                     }
                     ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -1685,8 +1544,6 @@ static void inject_new_nearest_new_comb_candidates(PictureControlSet* pcs, ModeD
                     INC_MD_CAND_CNT(cand_idx, pcs->ppcs->max_can_count);
 
                     if (ctx->inter_comp_ctrls.do_nearest_near_new) {
-                        ctx->cmp_store.pred0_cnt = 0;
-                        ctx->cmp_store.pred1_cnt = 0;
                         inj_comp_modes(pcs, ctx, &cand_idx);
                     }
                     ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -1731,8 +1588,6 @@ static void inject_new_nearest_new_comb_candidates(PictureControlSet* pcs, ModeD
                     INC_MD_CAND_CNT(cand_idx, pcs->ppcs->max_can_count);
 
                     if (ctx->inter_comp_ctrls.do_nearest_near_new) {
-                        ctx->cmp_store.pred0_cnt = 0;
-                        ctx->cmp_store.pred1_cnt = 0;
                         inj_comp_modes(pcs, ctx, &cand_idx);
                     }
                     ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -1778,8 +1633,6 @@ static void inject_new_nearest_new_comb_candidates(PictureControlSet* pcs, ModeD
                         INC_MD_CAND_CNT(cand_idx, pcs->ppcs->max_can_count);
 
                         if (ctx->inter_comp_ctrls.do_nearest_near_new) {
-                            ctx->cmp_store.pred0_cnt = 0;
-                            ctx->cmp_store.pred1_cnt = 0;
                             inj_comp_modes(pcs, ctx, &cand_idx);
                         }
                         ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -1822,8 +1675,6 @@ static void inject_new_nearest_new_comb_candidates(PictureControlSet* pcs, ModeD
                         INC_MD_CAND_CNT(cand_idx, pcs->ppcs->max_can_count);
 
                         if (ctx->inter_comp_ctrls.do_nearest_near_new) {
-                            ctx->cmp_store.pred0_cnt = 0;
-                            ctx->cmp_store.pred1_cnt = 0;
                             inj_comp_modes(pcs, ctx, &cand_idx);
                         }
                         ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -2585,8 +2436,6 @@ static void inject_new_candidates(PictureControlSet* pcs, ModeDecisionContext* c
                     INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
 
                     if (ctx->inter_comp_ctrls.do_me) {
-                        ctx->cmp_store.pred0_cnt = 0;
-                        ctx->cmp_store.pred1_cnt = 0;
                         inj_comp_modes(pcs, ctx, &cand_total_cnt);
                     }
                     ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -2707,8 +2556,6 @@ static void inject_global_candidates(PictureControlSet* pcs, ModeDecisionContext
             INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
 
             if (ctx->inter_comp_ctrls.do_global) {
-                ctx->cmp_store.pred0_cnt = 0;
-                ctx->cmp_store.pred1_cnt = 0;
                 inj_comp_modes(pcs, ctx, &cand_total_cnt);
             }
             ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -2805,8 +2652,6 @@ static void inject_pme_candidates(PictureControlSet* pcs, ModeDecisionContext* c
                         INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
 
                         if (ctx->inter_comp_ctrls.do_pme) {
-                            ctx->cmp_store.pred0_cnt = 0;
-                            ctx->cmp_store.pred1_cnt = 0;
                             inj_comp_modes(pcs, ctx, &cand_total_cnt);
                         }
                         ctx->injected_mvs[ctx->injected_mv_count][0].as_int = to_inj_mv0.as_int;
@@ -2865,6 +2710,10 @@ static void inject_inter_candidates_light_pd1(PictureControlSet* pcs, ModeDecisi
 
 static void svt_aom_inject_inter_candidates(PictureControlSet* pcs, ModeDecisionContext* ctx,
                                             uint32_t* cand_total_cnt) {
+    ctx->cmp_store[0].ref = NONE_FRAME;
+    ctx->cmp_store[1].ref = NONE_FRAME;
+    ctx->ii_ready         = false;
+
     FrameHeader* frm_hdr = &pcs->ppcs->frm_hdr;
     // Bipred prediction is only allowed when both dimensions are > 4 and the frame-header reference mode allows it.
     // See AV1 spec 5.11.25

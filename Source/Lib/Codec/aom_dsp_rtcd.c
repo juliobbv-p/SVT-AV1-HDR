@@ -248,6 +248,8 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
 #if EN_AVX512_SUPPORT
     svt_aom_use_avx512 = (flags & EB_CPU_FLAGS_AVX512F) != 0;
 #endif
+    SET_ONLY_C(svt_aom_interintra_sse, svt_aom_interintra_sse_c);
+    SET_ONLY_C(svt_aom_interintra_wedge_sse, svt_aom_interintra_wedge_sse_c);
     SET_AVX2(svt_aom_sse, svt_aom_sse_c, svt_aom_sse_avx2);
     SET_ONLY_C(svt_aom_intra_gradients, svt_aom_intra_gradients_c);
     SET_ONLY_C(svt_aom_intra_prune_gradients, svt_aom_intra_prune_gradients_c);
@@ -680,6 +682,8 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
     SET_AVX2(svt_ssim_8x8_hbd, svt_ssim_8x8_hbd_c, svt_ssim_8x8_hbd_avx2);
     SET_AVX2(svt_ssim_4x4_hbd, svt_ssim_4x4_hbd_c, svt_ssim_4x4_hbd_avx2);
 #elif defined ARCH_AARCH64
+    SET_NEON(svt_aom_interintra_sse, svt_aom_interintra_sse_c, svt_aom_interintra_sse_neon);
+    SET_NEON(svt_aom_interintra_wedge_sse, svt_aom_interintra_wedge_sse_c, svt_aom_interintra_wedge_sse_neon);
     SET_NEON_MAYBE_NEON_DOTPROD(svt_aom_sse, svt_aom_sse_c, svt_aom_sse_neon, svt_aom_sse_neon_dotprod);
     SET_NEON(svt_aom_intra_gradients, svt_aom_intra_gradients_c, svt_aom_intra_gradients_neon);
     SET_NEON(svt_aom_intra_prune_gradients, svt_aom_intra_prune_gradients_c, svt_aom_intra_prune_gradients_neon);
@@ -1151,6 +1155,8 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
     SET_NEON(svt_ssim_8x8_hbd, svt_ssim_8x8_hbd_c, svt_ssim_8x8_hbd_neon);
     SET_NEON(svt_ssim_4x4_hbd, svt_ssim_4x4_hbd_c, svt_ssim_4x4_hbd_neon);
 #else
+    SET_ONLY_C(svt_aom_interintra_sse, svt_aom_interintra_sse_c);
+    SET_ONLY_C(svt_aom_interintra_wedge_sse, svt_aom_interintra_wedge_sse_c);
     SET_ONLY_C(svt_aom_sse, svt_aom_sse_c);
     SET_ONLY_C(svt_aom_intra_gradients, svt_aom_intra_gradients_c);
     SET_ONLY_C(svt_aom_intra_prune_gradients, svt_aom_intra_prune_gradients_c);

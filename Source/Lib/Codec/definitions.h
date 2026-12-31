@@ -92,8 +92,6 @@ void svt_aom_assert_err(uint32_t condition, char* err_msg);
 
 #define INVALID_LUMA 256
 
-#define NEAREST_NEAR_MV_CNT 4 // 1 nearest + 3 near
-
 typedef struct SharpnessCtrls {
     uint8_t scene_transition;
     uint8_t tf;
