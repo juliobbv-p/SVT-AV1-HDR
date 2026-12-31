@@ -44,6 +44,10 @@ typedef struct LvMapCoeffCost {
     // base_cost[ctx][level] for level 0..3, transposed to int16 (64 contexts) for SIMD table lookups
     int16_t base_cost16[4][64];
     bool    base_cost16_ok;
+#if defined(ARCH_AARCH64)
+    // 2D AC cost with sign. Low byte at 32 * level + ctx, high byte 128 entries later.
+    uint8_t ac_cost_2d_bytes[256];
+#endif
 } LvMapCoeffCost;
 
 /**************************************

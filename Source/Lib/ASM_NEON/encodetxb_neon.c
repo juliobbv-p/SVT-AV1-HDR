@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2024, Alliance for Open Media. All rights reserved
+ * Copyright (c) 2026, Alliance for Open Media. All rights reserved.
  *
  * This source code is subject to the terms of the BSD 2 Clause License and
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
@@ -13,607 +14,272 @@
 #include "definitions.h"
 #include "cabac_context_model.h"
 #include "common_utils.h"
+#include "coefficients.h"
 #include "full_loop.h"
 #include "mem_neon.h"
 #include "motion_estimation.h" //svt_aom_downsample_2d_c()
 
+static inline int16x8_t load_coeffs_8(const TranLow* q) {
+    return vqmovn_high_s32(vqmovn_s32(vld1q_s32(q)), vld1q_s32(q + 4));
+}
+
+static inline uint8x16_t load_abs_16(const TranLow* q) {
+    // Saturate abs(-128) to 127 as well.
+    const int8x16_t x = vqmovn_high_s16(vqmovn_s16(load_coeffs_8(q)), load_coeffs_8(q + 8));
+    return vreinterpretq_u8_s8(vqabsq_s8(x));
+}
+
 void svt_av1_txb_init_levels_neon(const TranLow* const coeff, const int32_t width, const int32_t height,
                                   uint8_t* const levels) {
-    const int32_t   stride = width + TX_PAD_HOR;
-    const int32x4_t zeros  = vdupq_n_s32(0);
-    int32_t         i      = 0;
-    int32_t         j      = 0;
-    uint8_t*        ls     = levels;
-    const TranLow*  cf     = coeff;
-
+    assert(height > 0 && !(height & 3));
+    assert(width == 4 || width == 8 || width == 16 || width == 32);
+    const int stride = width + TX_PAD_HOR;
     if (width == 4) {
-        do {
-            const int32x4_t  coeffA  = vld1q_s32(cf);
-            const int32x4_t  coeffB  = vld1q_s32(cf + width);
-            const int16x8_t  coeffAB = vcombine_s16(vqmovn_s32(coeffA), vqmovn_s32(coeffB));
-            const int16x8_t  absAB   = vqabsq_s16(coeffAB);
-            const int8x8_t   absABs  = vqmovn_s16(absAB);
-            const int8x16_t  absAB8  = vcombine_s8(absABs, vreinterpret_s8_s32(vget_low_s32(zeros)));
-            const uint8x16_t lsAB    = vreinterpretq_u8_s32(vzip1q_s32(vreinterpretq_s32_s8(absAB8), zeros));
-            vst1q_u8(ls, lsAB);
-            ls += (stride << 1);
-            cf += (width << 1);
-            i += 2;
-        } while (i < height);
+        for (int r = 0; r < height; r += 4) {
+            const uint32x4_t x = vreinterpretq_u32_u8(load_abs_16(coeff + 4 * r));
+            vst1q_u8(levels + r * stride, vreinterpretq_u8_u32(vzip1q_u32(x, vdupq_n_u32(0))));
+            vst1q_u8(levels + r * stride + 16, vreinterpretq_u8_u32(vzip2q_u32(x, vdupq_n_u32(0))));
+        }
     } else if (width == 8) {
-        do {
-            const int32x4_t  coeffA  = vld1q_s32(cf);
-            const int32x4_t  coeffB  = vld1q_s32(cf + 4);
-            const int16x8_t  coeffAB = vcombine_s16(vqmovn_s32(coeffA), vqmovn_s32(coeffB));
-            const int16x8_t  absAB   = vqabsq_s16(coeffAB);
-            const uint8x16_t absAB8  = vreinterpretq_u8_s8(
-                vcombine_s8(vqmovn_s16(absAB), vreinterpret_s8_s32(vget_low_s32(zeros))));
-            vst1q_u8(ls, absAB8);
-            ls += stride;
-            cf += width;
-            i += 1;
-        } while (i < height);
+        for (int r = 0; r < height; r += 2) {
+            const uint8x16_t x = load_abs_16(coeff + 8 * r);
+            uint8_t*         p = levels + r * stride;
+            vst1_u8(p, vget_low_u8(x));
+            memset(p + 8, 0, TX_PAD_HOR);
+            vst1_u8(p + stride, vget_high_u8(x));
+            memset(p + stride + 8, 0, TX_PAD_HOR);
+        }
     } else {
-        do {
-            j = 0;
-            do {
-                const int32x4_t  coeffA  = vld1q_s32(cf);
-                const int32x4_t  coeffB  = vld1q_s32(cf + 4);
-                const int32x4_t  coeffC  = vld1q_s32(cf + 8);
-                const int32x4_t  coeffD  = vld1q_s32(cf + 12);
-                const int16x8_t  coeffAB = vcombine_s16(vqmovn_s32(coeffA), vqmovn_s32(coeffB));
-                const int16x8_t  coeffCD = vcombine_s16(vqmovn_s32(coeffC), vqmovn_s32(coeffD));
-                const int16x8_t  absAB   = vqabsq_s16(coeffAB);
-                const int16x8_t  absCD   = vqabsq_s16(coeffCD);
-                const uint8x16_t absABCD = vreinterpretq_u8_s8(vcombine_s8(vqmovn_s16(absAB), vqmovn_s16(absCD)));
-                vst1q_u8((ls + j), absABCD);
-                j += 16;
-                cf += 16;
-            } while (j < width);
-            *(int32_t*)(ls + width) = 0;
-            ls += stride;
-            i += 1;
-        } while (i < height);
+        for (int r = 0; r < height; r++) {
+            uint8_t* p = levels + r * stride;
+            vst1q_u8(p, load_abs_16(coeff + r * width));
+            if (width == 32) {
+                vst1q_u8(p + 16, load_abs_16(coeff + r * width + 16));
+            }
+            memset(p + width, 0, TX_PAD_HOR);
+        }
     }
 }
 
-/* get_4_nz_map_contexts_2d coefficients: */
-static const DECLARE_ALIGNED(16, uint8_t, c_4_po_2d[2][16]) = {
-    {0, 1, 6, 6, 1, 6, 6, 21, 6, 6, 21, 21, 6, 21, 21, 21},
-    {0, 11, 11, 11, 11, 11, 11, 11, 6, 6, 21, 21, 6, 21, 21, 21}};
-
-/* get_4_nz_map_contexts_ver coefficients: */
-static const DECLARE_ALIGNED(16, uint8_t, c_4_po_ver[16]) = {SIG_COEF_CONTEXTS_2D + 0,
-                                                             SIG_COEF_CONTEXTS_2D + 0,
-                                                             SIG_COEF_CONTEXTS_2D + 0,
-                                                             SIG_COEF_CONTEXTS_2D + 0,
-                                                             SIG_COEF_CONTEXTS_2D + 5,
-                                                             SIG_COEF_CONTEXTS_2D + 5,
-                                                             SIG_COEF_CONTEXTS_2D + 5,
-                                                             SIG_COEF_CONTEXTS_2D + 5,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10};
-
-/* get_8_coeff_contexts_2d coefficients:
-if (height == 8) */
-static const DECLARE_ALIGNED(16, uint8_t, c_8_po_2d_8[2][16]) = {
-    {0, 1, 6, 6, 21, 21, 21, 21, 1, 6, 6, 21, 21, 21, 21, 21},
-    {6, 6, 21, 21, 21, 21, 21, 21, 6, 21, 21, 21, 21, 21, 21, 21}};
-
-/* if (height < 8) */
-static const DECLARE_ALIGNED(16, uint8_t, c_8_po_2d_l[2][16]) = {
-    {0, 16, 6, 6, 21, 21, 21, 21, 16, 16, 6, 21, 21, 21, 21, 21},
-    {16, 16, 21, 21, 21, 21, 21, 21, 16, 16, 21, 21, 21, 21, 21, 21}};
-
-/* if (height > 8) */
-static const DECLARE_ALIGNED(16, uint8_t, c_8_po_2d_g[2][16]) = {
-    {0, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11},
-    {6, 6, 21, 21, 21, 21, 21, 21, 6, 21, 21, 21, 21, 21, 21, 21}};
-
-/* get_4_nz_map_contexts_ver coefficients: */
-static const DECLARE_ALIGNED(16, uint8_t, c_8_po_ver[16]) = {SIG_COEF_CONTEXTS_2D + 0,
-                                                             SIG_COEF_CONTEXTS_2D + 5,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 0,
-                                                             SIG_COEF_CONTEXTS_2D + 5,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10,
-                                                             SIG_COEF_CONTEXTS_2D + 10};
-
-/* get_16n_coeff_contexts_2d coefficients:
-real_width == real_height */
-static const DECLARE_ALIGNED(16, uint8_t, c_16_po_2d_e[4][16]) = {
-    {0, 1, 6, 6, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21},
-    {1, 6, 6, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21},
-    {6, 6, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21},
-    {6, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21}};
-
-/* real_width > real_height */
-static const DECLARE_ALIGNED(16, uint8_t, c_16_po_2d_g[3][16]) = {
-    {0, 16, 6, 6, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21},
-    {16, 16, 6, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21},
-    {16, 16, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21}};
-
-/* real_width < real_height */
-static const DECLARE_ALIGNED(16, uint8_t, c_16_po_2d_l[2][16]) = {
-    {6, 6, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21},
-    {6, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21}};
-
-/* get_16n_coeff_contexts_hor coefficients: */
-static const DECLARE_ALIGNED(16, uint8_t, c_16_po_ver[16]) = {SIG_COEF_CONTEXTS_2D + 0,
-                                                              SIG_COEF_CONTEXTS_2D + 5,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10,
-                                                              SIG_COEF_CONTEXTS_2D + 10};
-
-/* end of coefficients declaration area */
-
-static inline uint8x16_t load_8bit_4x4_to_1_reg(const uint8_t* const src, const int byte_stride) {
-    uint32x4_t v_data = vld1q_u32((uint32_t*)src);
-    v_data            = vld1q_lane_u32((uint32_t*)(src + 1 * byte_stride), v_data, 1);
-    v_data            = vld1q_lane_u32((uint32_t*)(src + 2 * byte_stride), v_data, 2);
-    v_data            = vld1q_lane_u32((uint32_t*)(src + 3 * byte_stride), v_data, 3);
-
-    return vreinterpretq_u8_u32(v_data);
-}
-
-static inline uint8x16_t load_8bit_8x2_to_1_reg(const uint8_t* const src, const int byte_stride) {
-    uint64x2_t v_data = vld1q_u64((uint64_t*)src);
-    v_data            = vld1q_lane_u64((uint64_t*)(src + 1 * byte_stride), v_data, 1);
-
-    return vreinterpretq_u8_u64(v_data);
-}
-
-static inline uint8x16_t load_8bit_16x1_to_1_reg(const uint8_t* const src) {
+// Load 16 coefficients at a time. For 4x4, skip the padding by taking the even 32-bit lanes.
+static AOM_FORCE_INLINE uint8x16_t load_levels(const uint8_t* src, int width) {
+    if (width == 4) {
+        const uint32x4_t a = vreinterpretq_u32_u8(vld1q_u8(src));
+        const uint32x4_t b = vreinterpretq_u32_u8(vld1q_u8(src + 16));
+        return vreinterpretq_u8_u32(vuzp1q_u32(a, b));
+    }
+    if (width == 8) {
+        return vcombine_u8(vld1_u8(src), vld1_u8(src + 8 + TX_PAD_HOR));
+    }
     return vld1q_u8(src);
 }
 
-static inline void load_levels_4x4x5(const uint8_t* const src, const int stride, const ptrdiff_t* const offsets,
-                                     uint8x16_t* const level) {
-    level[0] = load_8bit_4x4_to_1_reg(&src[1], stride);
-    level[1] = load_8bit_4x4_to_1_reg(&src[stride], stride);
-    level[2] = load_8bit_4x4_to_1_reg(&src[offsets[0]], stride);
-    level[3] = load_8bit_4x4_to_1_reg(&src[offsets[1]], stride);
-    level[4] = load_8bit_4x4_to_1_reg(&src[offsets[2]], stride);
+static AOM_FORCE_INLINE uint8x16_t nz_contexts(const uint8_t* src, int width, TxClass tx_class, uint8x16_t bias) {
+    // All classes use the right and bottom neighbors. The other three depend on the transform class.
+    const int        stride = width + TX_PAD_HOR;
+    const int        off0   = tx_class == TX_CLASS_VERT ? 2 * stride : 2;
+    const int        off1   = tx_class == TX_CLASS_2D ? stride + 1 : tx_class == TX_CLASS_VERT ? 3 * stride : 3;
+    const int        off2   = tx_class == TX_CLASS_2D ? 2 * stride : tx_class == TX_CLASS_VERT ? 4 * stride : 4;
+    const uint8x16_t lim    = vdupq_n_u8(3);
+    const uint8x16_t a      = vminq_u8(load_levels(src + 1, width), lim);
+    const uint8x16_t b      = vminq_u8(load_levels(src + stride, width), lim);
+    const uint8x16_t c      = vminq_u8(load_levels(src + off0, width), lim);
+    const uint8x16_t d      = vminq_u8(load_levels(src + off1, width), lim);
+    const uint8x16_t e      = vminq_u8(load_levels(src + off2, width), lim);
+    const uint8x16_t sum    = vrhaddq_u8(vaddq_u8(a, c), vaddq_u8(vaddq_u8(b, d), e));
+    return vaddq_u8(bias, vminq_u8(sum, vdupq_n_u8(4)));
 }
 
-static inline void load_levels_8x2x5(const uint8_t* const src, const int stride, const ptrdiff_t* const offsets,
-                                     uint8x16_t* const level) {
-    level[0] = load_8bit_8x2_to_1_reg(&src[1], stride);
-    level[1] = load_8bit_8x2_to_1_reg(&src[stride], stride);
-    level[2] = load_8bit_8x2_to_1_reg(&src[offsets[0]], stride);
-    level[3] = load_8bit_8x2_to_1_reg(&src[offsets[1]], stride);
-    level[4] = load_8bit_8x2_to_1_reg(&src[offsets[2]], stride);
-}
-
-static inline void load_levels_16x1x5(const uint8_t* const src, const int stride, const ptrdiff_t* const offsets,
-                                      uint8x16_t* const level) {
-    level[0] = load_8bit_16x1_to_1_reg(&src[1]);
-    level[1] = load_8bit_16x1_to_1_reg(&src[stride]);
-    level[2] = load_8bit_16x1_to_1_reg(&src[offsets[0]]);
-    level[3] = load_8bit_16x1_to_1_reg(&src[offsets[1]]);
-    level[4] = load_8bit_16x1_to_1_reg(&src[offsets[2]]);
-}
-
-static inline uint8x16_t get_coeff_contexts_kernel(uint8x16_t* const level) {
-    const uint8x16_t const_3 = vdupq_n_u8(3);
-    const uint8x16_t const_4 = vdupq_n_u8(4);
-    uint8x16_t       count;
-
-    count    = vminq_u8(level[0], const_3);
-    level[1] = vminq_u8(level[1], const_3);
-    level[2] = vminq_u8(level[2], const_3);
-    level[3] = vminq_u8(level[3], const_3);
-    level[4] = vminq_u8(level[4], const_3);
-    count    = vaddq_u8(count, level[1]);
-    count    = vaddq_u8(count, level[2]);
-    count    = vaddq_u8(count, level[3]);
-    count    = vaddq_u8(count, level[4]);
-
-    count = vrshrq_n_u8(count, 1);
-    count = vminq_u8(count, const_4);
-    return count;
-}
-
-static inline void get_4_nz_map_contexts_2d(const uint8_t* levels, const int32_t height, const int32_t rows,
-                                            const ptrdiff_t* const offsets, uint8_t* const coeff_contexts) {
-    const int32_t    stride              = 4 + TX_PAD_HOR;
-    const uint8x16_t pos_to_offset_large = vdupq_n_u8(21);
-
-    uint8x16_t pos_to_offset = vld1q_u8((height == 4) ? c_4_po_2d[0] : c_4_po_2d[1]);
-
-    uint8x16_t count;
-    uint8x16_t level[5];
-    uint8_t*   cc  = coeff_contexts;
-    int        row = rows;
-
-    assert(!(height % 4));
-
-    do {
-        load_levels_4x4x5(levels, stride, offsets, level);
-        count = get_coeff_contexts_kernel(level);
-        count = vaddq_u8(count, pos_to_offset);
-        vst1q_u8(cc, count);
-        pos_to_offset = pos_to_offset_large;
-        levels += 4 * stride;
-        cc += 16;
-        row -= 4;
-    } while (row);
-
-    coeff_contexts[0] = 0;
-}
-
-static inline void get_8_coeff_contexts_2d(const uint8_t* levels, const int32_t height, const int32_t rows,
-                                           const ptrdiff_t* const offsets, uint8_t* coeff_contexts) {
-    const int32_t stride = 8 + TX_PAD_HOR;
-    uint8_t*      cc     = coeff_contexts;
-    uint8x16_t    count;
-    uint8x16_t    level[5];
-    uint8x16_t    pos_to_offset[3];
-    int32_t       row = rows;
-
-    assert(!(height % 2));
-
-    if (height == 8) {
-        pos_to_offset[0] = vld1q_u8(c_8_po_2d_8[0]);
-        pos_to_offset[1] = vld1q_u8(c_8_po_2d_8[1]);
-    } else if (height < 8) {
-        pos_to_offset[0] = vld1q_u8(c_8_po_2d_l[0]);
-        pos_to_offset[1] = vld1q_u8(c_8_po_2d_l[1]);
+static AOM_FORCE_INLINE uint8x16_t nz_1d_offset(int width, int row, int col, TxClass tx_class) {
+    const uint8x16_t lane = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    uint8x16_t       index;
+    if (tx_class == TX_CLASS_HORIZ) {
+        index = vaddq_u8(vdupq_n_u8(col), vandq_u8(lane, vdupq_n_u8(width - 1)));
     } else {
-        pos_to_offset[0] = vld1q_u8(c_8_po_2d_g[0]);
-        pos_to_offset[1] = vld1q_u8(c_8_po_2d_g[1]);
+        const uint8x16_t y = width == 4 ? vshrq_n_u8(lane, 2) : width == 8 ? vshrq_n_u8(lane, 3) : vdupq_n_u8(0);
+        index              = vaddq_u8(vdupq_n_u8(row), y);
     }
-    pos_to_offset[2] = vdupq_n_u8(21);
-
-    do {
-        load_levels_8x2x5(levels, stride, offsets, level);
-        count = get_coeff_contexts_kernel(level);
-        count = vaddq_u8(count, pos_to_offset[0]);
-        vst1q_u8(cc, count);
-        pos_to_offset[0] = pos_to_offset[1];
-        pos_to_offset[1] = pos_to_offset[2];
-        levels += 2 * stride;
-        cc += 16;
-        row -= 2;
-    } while (row);
-
-    coeff_contexts[0] = 0;
+    return vmlaq_u8(vdupq_n_u8(NZ_MAP_CTX_0), vminq_u8(index, vdupq_n_u8(2)), vdupq_n_u8(5));
 }
 
-static inline void get_16n_coeff_contexts_2d(const uint8_t* levels, const int32_t real_width, const int32_t real_height,
-                                             const int32_t width, const int32_t rows, const ptrdiff_t* const offsets,
-                                             uint8_t* coeff_contexts) {
-    const int32_t stride = width + TX_PAD_HOR;
-    uint8_t*      cc     = coeff_contexts;
-    int32_t       row    = rows;
-    uint8x16_t    pos_to_offset[5];
-    uint8x16_t    pos_to_offset_large[3];
-    uint8x16_t    count;
-    uint8x16_t    level[5];
-    int32_t       w;
-
-    assert(!(width % 16));
-
-    pos_to_offset_large[2] = vdupq_n_u8(21);
-    if (real_width == real_height) {
-        pos_to_offset[0] = vld1q_u8(c_16_po_2d_e[0]);
-        pos_to_offset[1] = vld1q_u8(c_16_po_2d_e[1]);
-        pos_to_offset[2] = vld1q_u8(c_16_po_2d_e[2]);
-        pos_to_offset[3] = vld1q_u8(c_16_po_2d_e[3]);
-        pos_to_offset[4] = pos_to_offset_large[0] = pos_to_offset_large[1] = pos_to_offset_large[2];
-    } else if (real_width > real_height) {
-        pos_to_offset[0] = vld1q_u8(c_16_po_2d_g[0]);
-        pos_to_offset[1] = vld1q_u8(c_16_po_2d_g[1]);
-        pos_to_offset[2] = pos_to_offset[3] = pos_to_offset[4] = vld1q_u8(c_16_po_2d_g[2]);
-        pos_to_offset_large[0] = pos_to_offset_large[1] = pos_to_offset_large[2];
-    } else { // real_width < real_height
-        pos_to_offset[0] = pos_to_offset[1] = vdupq_n_u8(11);
-        pos_to_offset[2]                    = vld1q_u8(c_16_po_2d_l[0]);
-        pos_to_offset[3]                    = vld1q_u8(c_16_po_2d_l[1]);
-        pos_to_offset[4]                    = pos_to_offset_large[2];
-        pos_to_offset_large[0] = pos_to_offset_large[1] = vdupq_n_u8(11);
+static AOM_FORCE_INLINE void nz_rows(const uint8_t* levels, int width, int rows, int diag, TxSize tx_size,
+                                     TxClass tx_class, int8_t* out) {
+    const int     step    = width >= 16 ? 1 : 16 / width;
+    const int     stride  = width + TX_PAD_HOR;
+    const int8_t* offsets = eb_av1_nz_map_ctx_offset[tx_size];
+    for (int r = 0; r < rows; r += step) {
+        for (int c = 0; c < width; c += 16) {
+            if (width == 32 && c && c + r > diag) {
+                break;
+            }
+            const int        p    = r * width + c;
+            const uint8x16_t bias = tx_class == TX_CLASS_2D ? vreinterpretq_u8_s8(vld1q_s8(offsets + p))
+                                                            : nz_1d_offset(width, r, c, tx_class);
+            vst1q_s8(out + p, vreinterpretq_s8_u8(nz_contexts(levels + r * stride + c, width, tx_class, bias)));
+        }
     }
-
-    do {
-        w = width;
-
-        do {
-            load_levels_16x1x5(levels, stride, offsets, level);
-            count = get_coeff_contexts_kernel(level);
-            count = vaddq_u8(count, pos_to_offset[0]);
-            vst1q_u8(cc, count);
-            levels += 16;
-            cc += 16;
-            w -= 16;
-            pos_to_offset[0] = pos_to_offset_large[0];
-        } while (w);
-
-        pos_to_offset[0]       = pos_to_offset[1];
-        pos_to_offset[1]       = pos_to_offset[2];
-        pos_to_offset[2]       = pos_to_offset[3];
-        pos_to_offset[3]       = pos_to_offset[4];
-        pos_to_offset_large[0] = pos_to_offset_large[1];
-        pos_to_offset_large[1] = pos_to_offset_large[2];
-        levels += TX_PAD_HOR;
-    } while (--row);
-
-    coeff_contexts[0] = 0;
+    if (tx_class == TX_CLASS_2D) {
+        out[0] = 0;
+    }
 }
 
-static inline void get_4_nz_map_contexts_hor(const uint8_t* levels, const int32_t height,
-                                             const ptrdiff_t* const offsets, uint8_t* coeff_contexts) {
-    const int32_t    stride                         = 4 + TX_PAD_HOR;
-    const int32_t    sig_coef_contexts_2d_x4_051010 = (SIG_COEF_CONTEXTS_2D + ((SIG_COEF_CONTEXTS_2D + 5) << 8) +
-                                                       ((SIG_COEF_CONTEXTS_2D + 10) << 16) +
-                                                       ((SIG_COEF_CONTEXTS_2D + 10) << 24));
-    const uint8x16_t pos_to_offset                  = vreinterpretq_u8_u32(vdupq_n_u32(sig_coef_contexts_2d_x4_051010));
-
-    uint8x16_t count;
-    uint8x16_t level[5];
-    int32_t    row = height;
-
-    assert(!(height % 4));
-
-    do {
-        load_levels_4x4x5(levels, stride, offsets, level);
-        count = get_coeff_contexts_kernel(level);
-        count = vaddq_u8(count, pos_to_offset);
-        vst1q_u8(coeff_contexts, count);
-        levels += 4 * stride;
-        coeff_contexts += 16;
-        row -= 4;
-    } while (row);
-}
-
-static inline void get_4_nz_map_contexts_ver(const uint8_t* levels, const int32_t height,
-                                             const ptrdiff_t* const offsets, uint8_t* coeff_contexts) {
-    const int32_t    stride              = 4 + TX_PAD_HOR;
-    const uint8x16_t pos_to_offset_large = vdupq_n_u8(SIG_COEF_CONTEXTS_2D + 10);
-
-    uint8x16_t pos_to_offset = vld1q_u8(c_4_po_ver);
-
-    uint8x16_t count;
-    uint8x16_t level[5];
-    int32_t    row = height;
-
-    assert(!(height % 4));
-
-    do {
-        load_levels_4x4x5(levels, stride, offsets, level);
-        count = get_coeff_contexts_kernel(level);
-        count = vaddq_u8(count, pos_to_offset);
-        vst1q_u8(coeff_contexts, count);
-        pos_to_offset = pos_to_offset_large;
-        levels += 4 * stride;
-        coeff_contexts += 16;
-        row -= 4;
-    } while (row);
-}
-
-static inline void get_8_coeff_contexts_hor(const uint8_t* levels, const int32_t height, const ptrdiff_t* const offsets,
-                                            uint8_t* coeff_contexts) {
-    const int32_t stride = 8 + TX_PAD_HOR;
-
-    const uint8x16_t pos_to_offset = vld1q_u8(c_8_po_ver);
-
-    uint8x16_t count;
-    uint8x16_t level[5];
-    int32_t    row = height;
-
-    assert(!(height % 2));
-
-    do {
-        load_levels_8x2x5(levels, stride, offsets, level);
-        count = get_coeff_contexts_kernel(level);
-        count = vaddq_u8(count, pos_to_offset);
-        vst1q_u8(coeff_contexts, count);
-        levels += 2 * stride;
-        coeff_contexts += 16;
-        row -= 2;
-    } while (row);
-}
-
-static inline void get_8_coeff_contexts_ver(const uint8_t* levels, const int32_t height, const ptrdiff_t* const offsets,
-                                            uint8_t* coeff_contexts) {
-    const int32_t    stride              = 8 + TX_PAD_HOR;
-    const uint8x16_t pos_to_offset_large = vdupq_n_u8(SIG_COEF_CONTEXTS_2D + 10);
-
-    uint8x16_t pos_to_offset = vcombine_u8(vdup_n_u8(SIG_COEF_CONTEXTS_2D + 0), vdup_n_u8(SIG_COEF_CONTEXTS_2D + 5));
-
-    uint8x16_t count;
-    uint8x16_t level[5];
-    int32_t    row = height;
-
-    assert(!(height % 2));
-
-    do {
-        load_levels_8x2x5(levels, stride, offsets, level);
-        count = get_coeff_contexts_kernel(level);
-        count = vaddq_u8(count, pos_to_offset);
-        vst1q_u8(coeff_contexts, count);
-        pos_to_offset = pos_to_offset_large;
-        levels += 2 * stride;
-        coeff_contexts += 16;
-        row -= 2;
-    } while (row);
-}
-
-static inline void get_16n_coeff_contexts_hor(const uint8_t* levels, const int32_t width, const int32_t height,
-                                              const ptrdiff_t* const offsets, uint8_t* coeff_contexts) {
-    const int32_t stride = width + TX_PAD_HOR;
-
-    const uint8x16_t pos_to_offset_large = vdupq_n_u8(SIG_COEF_CONTEXTS_2D + 10);
-
-    uint8x16_t count;
-    uint8x16_t level[5];
-    int32_t    w, row = height;
-
-    assert(!(width % 16));
-
-    do {
-        uint8x16_t pos_to_offset = vld1q_u8(c_16_po_ver);
-
-        w = width;
-        do {
-            load_levels_16x1x5(levels, stride, offsets, level);
-            count = get_coeff_contexts_kernel(level);
-            count = vaddq_u8(count, pos_to_offset);
-            vst1q_u8(coeff_contexts, count);
-            pos_to_offset = pos_to_offset_large;
-            levels += 16;
-            coeff_contexts += 16;
-            w -= 16;
-        } while (w);
-
-        levels += TX_PAD_HOR;
-    } while (--row);
-}
-
-static inline void get_16n_coeff_contexts_ver(const uint8_t* levels, const int32_t width, const int32_t height,
-                                              const ptrdiff_t* const offsets, uint8_t* coeff_contexts) {
-    const int32_t stride = width + TX_PAD_HOR;
-
-    uint8x16_t pos_to_offset[3];
-    uint8x16_t count;
-    uint8x16_t level[5];
-    int32_t    w, row = height;
-
-    assert(!(width % 16));
-
-    pos_to_offset[0] = vdupq_n_u8(SIG_COEF_CONTEXTS_2D + 0);
-    pos_to_offset[1] = vdupq_n_u8(SIG_COEF_CONTEXTS_2D + 5);
-    pos_to_offset[2] = vdupq_n_u8(SIG_COEF_CONTEXTS_2D + 10);
-
-    do {
-        w = width;
-        do {
-            load_levels_16x1x5(levels, stride, offsets, level);
-            count = get_coeff_contexts_kernel(level);
-            count = vaddq_u8(count, pos_to_offset[0]);
-            vst1q_u8(coeff_contexts, count);
-            levels += 16;
-            coeff_contexts += 16;
-            w -= 16;
-        } while (w);
-
-        pos_to_offset[0] = pos_to_offset[1];
-        pos_to_offset[1] = pos_to_offset[2];
-        levels += TX_PAD_HOR;
-    } while (--row);
+static AOM_FORCE_INLINE void nz_map(const uint8_t* levels, int width, int rows, int diag, TxSize tx_size,
+                                    TxClass tx_class, int8_t* out) {
+    if (width == 4) {
+        nz_rows(levels, 4, rows, diag, tx_size, tx_class, out);
+    } else if (width == 8) {
+        nz_rows(levels, 8, rows, diag, tx_size, tx_class, out);
+    } else if (width == 16) {
+        nz_rows(levels, 16, rows, diag, tx_size, tx_class, out);
+    } else {
+        nz_rows(levels, 32, rows, diag, tx_size, tx_class, out);
+    }
 }
 
 void svt_av1_get_nz_map_contexts_neon(const uint8_t* const levels, const int16_t* const scan, const uint16_t eob,
                                       TxSize tx_size, const TxClass tx_class, int8_t* const coeff_contexts) {
-    const int32_t last_idx = eob - 1;
-    if (!last_idx) {
+    if (eob == 1) {
         coeff_contexts[0] = 0;
         return;
     }
-    uint8_t* const coefficients = (uint8_t* const)coeff_contexts;
-
-    const int32_t real_width  = tx_size_wide[tx_size];
-    const int32_t real_height = tx_size_high[tx_size];
-    const int32_t width       = get_txb_wide(tx_size);
-    const int32_t height      = get_txb_high(tx_size);
-    const int32_t stride      = width + TX_PAD_HOR;
-    ptrdiff_t     offsets[3];
-
-    /* coeff_contexts must be 16 byte aligned. */
-    assert(!((intptr_t)coeff_contexts & 0xf));
-
-    const int32_t bwl = get_txb_bwl(tx_size);
-    const int32_t pos = scan[last_idx];
+    const int width  = AOMMIN(tx_size_wide[tx_size], 32);
+    const int height = AOMMIN(tx_size_high[tx_size], 32);
+    const int bwl    = AOMMIN(tx_size_wide_log2[tx_size], 5);
+    const int pos    = scan[eob - 1];
     if (tx_class == TX_CLASS_2D) {
-        offsets[0] = 0 * stride + 2;
-        offsets[1] = 1 * stride + 1;
-        offsets[2] = 2 * stride + 0;
-
-        // Contexts are only read for the first eob positions of the up-right diagonal scan, which lie on rows up to
-        // the anti-diagonal of the last one.
-        const int32_t rows = AOMMIN(height, (pos >> bwl) + (pos & (width - 1)) + 1);
-        if (width == 4) {
-            get_4_nz_map_contexts_2d(levels, height, (rows + 3) & ~3, offsets, coefficients);
-        } else if (width == 8) {
-            get_8_coeff_contexts_2d(levels, height, (rows + 1) & ~1, offsets, coefficients);
-        } else {
-            get_16n_coeff_contexts_2d(levels, real_width, real_height, width, rows, offsets, coefficients);
-        }
+        const int diag = (pos >> bwl) + (pos & (width - 1));
+        nz_map(levels, width, AOMMIN(height, diag + 1), diag, tx_size, TX_CLASS_2D, coeff_contexts);
     } else if (tx_class == TX_CLASS_HORIZ) {
-        offsets[0] = 2;
-        offsets[1] = 3;
-        offsets[2] = 4;
-        if (width == 4) {
-            get_4_nz_map_contexts_hor(levels, height, offsets, coefficients);
-        } else if (width == 8) {
-            get_8_coeff_contexts_hor(levels, height, offsets, coefficients);
-        } else {
-            get_16n_coeff_contexts_hor(levels, width, height, offsets, coefficients);
-        }
-    } else { // TX_CLASS_VERT
-        offsets[0] = 2 * stride;
-        offsets[1] = 3 * stride;
-        offsets[2] = 4 * stride;
-        if (width == 4) {
-            get_4_nz_map_contexts_ver(levels, height, offsets, coefficients);
-        } else if (width == 8) {
-            get_8_coeff_contexts_ver(levels, height, offsets, coefficients);
-        } else {
-            get_16n_coeff_contexts_ver(levels, width, height, offsets, coefficients);
-        }
-    }
-
-    if (last_idx <= (height << bwl) / 8) {
-        coeff_contexts[pos] = 1;
-    } else if (last_idx <= (height << bwl) / 4) {
-        coeff_contexts[pos] = 2;
+        nz_map(levels, width, height, 2 * MAX_TX_SIZE, tx_size, TX_CLASS_HORIZ, coeff_contexts);
     } else {
-        coeff_contexts[pos] = 3;
+        nz_map(levels, width, height, 2 * MAX_TX_SIZE, tx_size, TX_CLASS_VERT, coeff_contexts);
     }
+    coeff_contexts[pos] = get_lower_levels_ctx_eob(bwl, height, eob - 1);
 }
 
-// Reuse the entropy-coder kernels for the RDOQ context cache. These contexts
-// describe coefficient levels, so the same kernel serves 8- and 10-bit input.
 void svt_av1_get_nz_map_contexts_2d_rows_neon(const uint8_t* const levels, const TxSize tx_size, const int32_t rows,
                                               int8_t* const coeff_contexts) {
-    const int       width      = get_txb_wide(tx_size);
-    const int       height     = get_txb_high(tx_size);
-    const int       stride     = width + TX_PAD_HOR;
-    const ptrdiff_t offsets[3] = {2, stride + 1, 2 * stride};
-    uint8_t* const  contexts   = (uint8_t*)coeff_contexts;
-    assert(rows > 0 && rows <= height);
-    if (width == 4) {
-        get_4_nz_map_contexts_2d(levels, height, (rows + 3) & ~3, offsets, contexts);
-    } else if (width == 8) {
-        get_8_coeff_contexts_2d(levels, height, (rows + 1) & ~1, offsets, contexts);
-    } else {
-        get_16n_coeff_contexts_2d(levels, tx_size_wide[tx_size], tx_size_high[tx_size], width, rows, offsets, contexts);
+    assert(rows > 0 && rows <= get_txb_high(tx_size));
+    nz_map(levels, AOMMIN(tx_size_wide[tx_size], 32), rows, 2 * MAX_TX_SIZE, tx_size, TX_CLASS_2D, coeff_contexts);
+}
+
+// Return a 4-bit mask per coefficient needing a base range cost.
+static AOM_FORCE_INLINE uint64_t cost_base_16(const int16_t* iscan, uint8x16_t ctx, uint8x16_t lv,
+                                              const uint8x16x4_t tbl[4], uint16x8_t last, uint16x8_t acc[2]) {
+    // Subtracting 1 excludes DC by wrapping its index to 65535.
+    const uint16x8_t in0 = vcltq_u16(vsubq_u16(vld1q_u16((const uint16_t*)iscan), vdupq_n_u16(1)), last);
+    const uint16x8_t in1 = vcltq_u16(vsubq_u16(vld1q_u16((const uint16_t*)iscan + 8), vdupq_n_u16(1)), last);
+    const uint8x16_t in  = vuzp1q_u8(vreinterpretq_u8_u16(in0), vreinterpretq_u8_u16(in1));
+
+    // Index the cost by context and min(level, 3). Inactive indices miss both lookups.
+    const uint8x16_t idx  = vornq_u8(vsliq_n_u8(ctx, vminq_u8(lv, vdupq_n_u8(3)), 5), in);
+    const uint8x16_t idx2 = vsubq_u8(idx, vdupq_n_u8(64));
+    const uint8x16_t lo   = vqtbx4q_u8(vqtbl4q_u8(tbl[0], idx), tbl[1], idx2);
+    const uint8x16_t hi   = vqtbx4q_u8(vqtbl4q_u8(tbl[2], idx), tbl[3], idx2);
+
+    acc[0] = vpadalq_u8(acc[0], lo);
+    acc[1] = vpadalq_u8(acc[1], hi);
+
+    const uint8x16_t big = vandq_u8(vcgtq_u8(lv, vdupq_n_u8(NUM_BASE_LEVELS)), in);
+    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(big), 4)), 0);
+}
+
+// Zero the vacated columns at each row boundary.
+static AOM_FORCE_INLINE uint8x16_t right_levels(uint8x16_t v, uint8x16_t next, int width, int distance) {
+    if (width >= 16) {
+        return distance == 1 ? vextq_u8(v, next, 1) : vextq_u8(v, next, 2);
     }
+    const uint8x16_t lane  = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    const uint8x16_t col   = vandq_u8(lane, vdupq_n_u8(width - 1));
+    const uint8x16_t valid = vcltq_u8(col, vdupq_n_u8(width - distance));
+    const uint8x16_t idx   = vornq_u8(vaddq_u8(lane, vdupq_n_u8(distance)), valid);
+    return vqtbl1q_u8(v, idx);
+}
+
+static inline uint8x16_t load_right_edge(const TranLow* q) {
+    const int16x4_t v = vqmovn_s32(vld1q_s32(q));
+    return vreinterpretq_u8_s8(vqabsq_s8(vcombine_s8(vqmovn_s16(vcombine_s16(v, v)), vdup_n_s8(0))));
+}
+
+static AOM_FORCE_INLINE int raster_cost(const int16_t* iscan, const int8_t* offsets, const TranLow* qcoeff, int width,
+                                        int height, int diag, const uint8x16x4_t tbl[4], uint16x8_t last,
+                                        uint16x8_t acc[2], uint16_t* big_start, uint64_t* big_mask) {
+    int              n    = 0;
+    const int        step = width >= 16 ? 1 : 16 / width;
+    const uint8x16_t zero = vdupq_n_u8(0), lim = vdupq_n_u8(3);
+    for (int col = 0; col < width && col <= diag; col += 16) {
+        const int  end  = AOMMIN(height, (diag + step - col) & ~(step - 1));
+        uint8x16_t prev = zero, prev2 = zero, prev_right = zero;
+        // Only columns 16 and 17 can contribute across the vector boundary.
+        const bool cross = width == 32 && col == 0 && diag >= 14;
+        // Include the two context rows below the last coded diagonal even for a shortened scan.
+        if (end < height) {
+            const TranLow* v = qcoeff + end * width + col;
+            prev             = vminq_u8(load_abs_16(v), lim);
+            if (step == 1) {
+                const uint8x16_t tail = cross ? vminq_u8(load_right_edge(v + 16), lim) : zero;
+                prev_right            = right_levels(prev, tail, width, 1);
+                if (end + 1 < height) {
+                    prev2 = vminq_u8(load_abs_16(v + width), lim);
+                }
+            }
+        }
+        // Clip levels at 3 before computing the five-neighbor sum.
+        for (int r = end - step; r >= 0; r -= step) {
+            const int        p      = r * width + col;
+            const uint8x16_t lv     = load_abs_16(qcoeff + p);
+            const uint8x16_t here   = vminq_u8(lv, lim);
+            const uint8x16_t next   = cross ? vminq_u8(load_right_edge(qcoeff + p + 16), lim) : zero;
+            const uint8x16_t right  = right_levels(here, next, width, 1);
+            const uint8x16_t right2 = right_levels(here, next, width, 2);
+            const uint8x16_t below = width == 4 ? vextq_u8(here, prev, 4) : width == 8 ? vextq_u8(here, prev, 8) : prev;
+            const uint8x16_t below2      = width == 4 ? vextq_u8(here, prev, 8) : width == 8 ? prev : prev2;
+            const uint8x16_t below_right = width < 16 ? right_levels(below, zero, width, 1) : prev_right;
+            const uint8x16_t raw  = vrhaddq_u8(vaddq_u8(right, right2), vaddq_u8(vaddq_u8(below, below_right), below2));
+            const uint8x16_t bias = vreinterpretq_u8_s8(vld1q_s8(offsets + p));
+            const uint8x16_t ctx  = vaddq_u8(bias, vminq_u8(raw, vdupq_n_u8(4)));
+            const uint64_t   big  = cost_base_16(iscan + p, ctx, lv, tbl, last, acc);
+            big_start[n]          = (uint16_t)p;
+            big_mask[n]           = big;
+            n += big != 0;
+            prev2      = prev;
+            prev       = here;
+            prev_right = right;
+        }
+    }
+    return n;
+}
+
+// At most 64 groups contribute 2 * 255 each to a 16-bit lane.
+int svt_av1_cost_coeffs_base_2d_neon(const int16_t* iscan, const int8_t* offsets, const TranLow* qcoeff,
+                                     const uint8_t* ac_cost_2d_bytes, int bwl, int height, int diag, int ac_end,
+                                     int32_t* cost, uint16_t* big_start, uint64_t* big_mask) {
+    const uint8x16x4_t tbl[4] = {vld1q_u8_x4(ac_cost_2d_bytes),
+                                 vld1q_u8_x4(ac_cost_2d_bytes + 64),
+                                 vld1q_u8_x4(ac_cost_2d_bytes + 128),
+                                 vld1q_u8_x4(ac_cost_2d_bytes + 192)};
+    const uint16x8_t   last   = vdupq_n_u16((uint16_t)ac_end);
+    uint16x8_t         acc[2] = {vdupq_n_u16(0), vdupq_n_u16(0)};
+    int                n;
+    switch (bwl) {
+    case 2:
+        n = raster_cost(iscan, offsets, qcoeff, 4, height, diag, tbl, last, acc, big_start, big_mask);
+        break;
+    case 3:
+        n = raster_cost(iscan, offsets, qcoeff, 8, height, diag, tbl, last, acc, big_start, big_mask);
+        break;
+    case 4:
+        n = raster_cost(iscan, offsets, qcoeff, 16, height, diag, tbl, last, acc, big_start, big_mask);
+        break;
+    case 5:
+        n = raster_cost(iscan, offsets, qcoeff, 32, height, diag, tbl, last, acc, big_start, big_mask);
+        break;
+    default:
+        assert(false);
+        return 0;
+    }
+    *cost = (int32_t)(vaddlvq_u16(acc[0]) + ((uint32_t)vaddlvq_u16(acc[1]) << 8));
+    return n;
 }
 
 static inline uint8x8_t compute_sum(uint8x16_t in, uint8x16_t prev_in) {

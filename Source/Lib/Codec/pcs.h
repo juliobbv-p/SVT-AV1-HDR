@@ -57,57 +57,16 @@ typedef struct EbDownScaledBufDescPtrArray {
     uint64_t             picture_number;
 } EbDownScaledBufDescPtrArray;
 
-typedef struct MacroblockPlane {
-    // Quantizer setings
-    // These are used/accessed only in the quantization process
-    // RDO does not / must not depend on any of these values
-    // All values below share the coefficient scale/shift used in TX
-    const int16_t* quant_fp_qtx;
-    const int16_t* round_fp_qtx;
-    const int16_t* quant_qtx;
-    const int16_t* quant_shift_qtx;
-    const int16_t* zbin_qtx;
-    const int16_t* round_qtx;
-    const int16_t* dequant_qtx;
-} MacroblockPlane;
-
-// The Quants structure is used only for internal quantizer setup in
-// av1_quantize.c.
-// All of its fields use the same coefficient shift/scaling at TX.
-typedef struct Quants {
-    // 0: dc 1: ac 2-8: ac repeated to SIMD width
-    DECLARE_ALIGNED(16, int16_t, y_quant[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, y_quant_shift[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, y_zbin[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, y_round[QINDEX_RANGE][8]);
-
-    // if we want to deprecate the current use of y_quant.
-    DECLARE_ALIGNED(16, int16_t, y_quant_fp[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, u_quant_fp[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_quant_fp[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, y_round_fp[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, u_round_fp[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_round_fp[QINDEX_RANGE][8]);
-
-    DECLARE_ALIGNED(16, int16_t, u_quant[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_quant[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, u_quant_shift[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_quant_shift[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, u_zbin[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_zbin[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, u_round[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_round[QINDEX_RANGE][8]);
-} Quants;
-
-// The Dequants structure is used only for internal quantizer setup in
-// av1_quantize.c.
-// Fields are sufffixed according to whether or not they're expressed in
-// the same coefficient shift/precision as TX or a fixed Q3 format.
-typedef struct Dequants {
-    DECLARE_ALIGNED(16, int16_t, y_dequant_qtx[QINDEX_RANGE][8]); // 8: SIMD width
-    DECLARE_ALIGNED(16, int16_t, u_dequant_qtx[QINDEX_RANGE][8]); // 8: SIMD width
-    DECLARE_ALIGNED(16, int16_t, v_dequant_qtx[QINDEX_RANGE][8]); // 8: SIMD width
-} Dequants;
+// One row per qindex. Lane 0 holds DC and lanes 1..7 hold AC for all planes.
+typedef struct Quantizer {
+    DECLARE_ALIGNED(16, int16_t, quant_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, quant_shift_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, zbin_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, round_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, quant_fp_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, round_fp_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, dequant_qtx[8]);
+} Quantizer;
 
 typedef struct MacroblockdPlane {
     // TranLow *dqcoeff;

@@ -262,9 +262,8 @@ static AOM_INLINE void tpl_residual_fwd_txfm(const TplControls* tpl_ctrls, uint3
     svt_av1_wht_fwd_txfm(src_diff, size << tpl_ctrls->subsample_tx, coeff, tx_size, tpl_ctrls->pf_shape, 8, 0);
 }
 
-static AOM_INLINE void get_quantize_error(MacroblockPlane* p, const TranLow* coeff, TranLow* qcoeff, TranLow* dqcoeff,
-                                          TxSize tx_size, TxCoeffShape pf_shape, uint16_t* eob, int64_t* recon_error,
-                                          int64_t* sse) {
+static AOM_INLINE void get_quantize_error(const Quantizer* p, const TranLow* coeff, TranLow* qcoeff, TranLow* dqcoeff,
+                                          TxSize tx_size, TxCoeffShape pf_shape, uint16_t* eob, int64_t* recon_error) {
     const ScanOrder* const scan_order = get_scan_order(tx_size, DCT_DCT);
     int                    pix_num    = 1 << eb_num_pels_log2_lookup[txsize_to_bsize[tx_size]];
     const int              shift      = tx_size == TX_32X32 ? 0 : 2;
@@ -275,24 +274,38 @@ static AOM_INLINE void get_quantize_error(MacroblockPlane* p, const TranLow* coe
         pix_num >>= pf_shape;
     }
 
-    svt_av1_quantize_fp(coeff,
-                        pix_num,
-                        p->zbin_qtx,
-                        p->round_fp_qtx,
-                        p->quant_fp_qtx,
-                        p->quant_shift_qtx,
-                        qcoeff,
-                        dqcoeff,
-                        p->dequant_qtx,
-                        eob,
-                        scan_order->scan,
-                        scan_order->iscan);
-
-    *recon_error = svt_av1_block_error(coeff, dqcoeff, pix_num, sse) >> shift;
-    *recon_error = AOMMAX(*recon_error, 1);
-
-    *sse = (*sse) >> shift;
-    *sse = AOMMAX(*sse, 1);
+    int64_t error;
+#if defined(ARCH_AARCH64)
+    if (svt_av1_quantize_fp == svt_av1_quantize_fp_neon && svt_av1_block_error == svt_av1_block_error_neon) {
+        error = svt_aom_tpl_quantize_error_neon(coeff,
+                                                pix_num,
+                                                p->round_fp_qtx,
+                                                p->quant_fp_qtx,
+                                                qcoeff,
+                                                dqcoeff,
+                                                p->dequant_qtx,
+                                                eob,
+                                                scan_order->iscan,
+                                                tx_size == TX_16X16 && pf_shape == N4_SHAPE);
+    } else
+#endif
+    {
+        svt_av1_quantize_fp(coeff,
+                            pix_num,
+                            p->zbin_qtx,
+                            p->round_fp_qtx,
+                            p->quant_fp_qtx,
+                            p->quant_shift_qtx,
+                            qcoeff,
+                            dqcoeff,
+                            p->dequant_qtx,
+                            eob,
+                            scan_order->scan,
+                            scan_order->iscan);
+        int64_t unused;
+        error = svt_av1_block_error(coeff, dqcoeff, pix_num, &unused);
+    }
+    *recon_error = AOMMAX(error >> shift, 1);
 }
 
 #if CONFIG_ENABLE_TPL_HQ
@@ -586,14 +599,7 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
     memset(qcoeff, 0, tx_pix_num * sizeof(*qcoeff));
     memset(dqcoeff, 0, tx_pix_num * sizeof(*dqcoeff));
 
-    MacroblockPlane mb_plane;
-    mb_plane.quant_qtx       = scs->enc_ctx->quants_8bit.y_quant[qIndex];
-    mb_plane.quant_fp_qtx    = scs->enc_ctx->quants_8bit.y_quant_fp[qIndex];
-    mb_plane.round_fp_qtx    = scs->enc_ctx->quants_8bit.y_round_fp[qIndex];
-    mb_plane.quant_shift_qtx = scs->enc_ctx->quants_8bit.y_quant_shift[qIndex];
-    mb_plane.zbin_qtx        = scs->enc_ctx->quants_8bit.y_zbin[qIndex];
-    mb_plane.round_qtx       = scs->enc_ctx->quants_8bit.y_round[qIndex];
-    mb_plane.dequant_qtx     = scs->enc_ctx->deq_8bit.y_dequant_qtx[qIndex];
+    const Quantizer* const mb_plane = &scs->enc_ctx->quants_8bit[qIndex];
 
     const uint32_t src_stride      = pcs->enhanced_pic->y_stride;
     B64Geom*       b64_geom        = &scs->b64_geom[sb_index];
@@ -628,7 +634,7 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
         uint8_t*  dst_buffer        = recon_pic->y_buffer + dst_mb_offset;
         uint8_t*  src_mb            = input_pic->y_buffer + mb_origin_x + (mb_origin_y)*src_stride;
 
-        int64_t  recon_error = 1, sse = 1;
+        int64_t  recon_error  = 1;
         uint64_t best_ref_poc = 0;
         int32_t  best_rf_idx  = -1;
 
@@ -991,7 +997,7 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
                 }
 
                 get_quantize_error(
-                    &mb_plane, best_coeff, qcoeff, dqcoeff, tx_size, pcs->tpl_ctrls.pf_shape, &eob, &recon_error, &sse);
+                    mb_plane, best_coeff, qcoeff, dqcoeff, tx_size, pcs->tpl_ctrls.pf_shape, &eob, &recon_error);
 
 #if CONFIG_ENABLE_TPL_HQ
                 int64_t rate_cost = pcs->tpl_ctrls.compute_rate ? rate_estimator(qcoeff, eob, tx_size) : 0;
@@ -1190,7 +1196,7 @@ static void tpl_mc_flow_dispenser_sb_generic(EncodeContext* enc_ctx, SequenceCon
 
         uint16_t eob = 0;
 
-        get_quantize_error(&mb_plane, coeff, qcoeff, dqcoeff, tx_size, pf_shape, &eob, &recon_error, &sse);
+        get_quantize_error(mb_plane, coeff, qcoeff, dqcoeff, tx_size, pf_shape, &eob, &recon_error);
 #if CONFIG_ENABLE_TPL_HQ
         int64_t rate_cost = pcs->tpl_ctrls.compute_rate ? rate_estimator(qcoeff, eob, tx_size) : 0;
 #else

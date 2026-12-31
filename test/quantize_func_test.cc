@@ -102,11 +102,6 @@ using QuantizeHbdParam =
 using QuantizeQmParam =
     std::tuple<QuantizeQmFunc, QuantizeQmFunc, TxSize, QuantType, EbBitDepth>;
 
-struct alignas(32) QuanTable {
-    Quants quant;
-    Dequants dequant;
-};
-
 constexpr int kTestNum = 1000;
 
 template <typename ParamType, typename FuncType>
@@ -128,8 +123,7 @@ class QuantizeTest : public ::testing::TestWithParam<ParamType> {
         SequenceControlSet scs{};
         pcs.scs = &scs;
         scs.static_config.sharpness = 0;
-        svt_av1_build_quantizer(
-            &pcs, bd_, 0, 0, 0, 0, 0, &qtab_.quant, &qtab_.dequant);
+        svt_av1_build_quantizer(&pcs, bd_, qtab_);
         const int n_coeffs = coeff_num();
         coeff_.resize(6 * n_coeffs);
     }
@@ -184,7 +178,7 @@ class QuantizeTest : public ::testing::TestWithParam<ParamType> {
     }
 
     SVTRandom rnd_{32, true};
-    QuanTable qtab_{};
+    alignas(32) Quantizer qtab_[QINDEX_RANGE]{};
     std::vector<TranLow, aligned_allocator<TranLow>> coeff_{};
     TxSize tx_size_{TEST_GET_PARAM(2)};
     EbBitDepth bd_{TEST_GET_PARAM(4)};
@@ -212,20 +206,20 @@ class QuantizeLbdTest : public QuantizeTest<QuantizeParam, QuantizeFunc> {
         const ScanOrder *const sc = get_scan_order(tx_size_, DCT_DCT);
 
         // Testing uses luminance quantization table
-        const int16_t *zbin = qtab_.quant.y_zbin[q];
+        const int16_t *zbin = qtab_[q].zbin_qtx;
 
         const int16_t *round = 0;
         const int16_t *quant = 0;
         if (type == TYPE_B) {
-            round = qtab_.quant.y_round[q];
-            quant = qtab_.quant.y_quant[q];
+            round = qtab_[q].round_qtx;
+            quant = qtab_[q].quant_qtx;
         } else if (type == TYPE_FP) {
-            round = qtab_.quant.y_round_fp[q];
-            quant = qtab_.quant.y_quant_fp[q];
+            round = qtab_[q].round_fp_qtx;
+            quant = qtab_[q].quant_fp_qtx;
         }
 
-        const int16_t *quant_shift = qtab_.quant.y_quant_shift[q];
-        const int16_t *dequant = qtab_.dequant.y_dequant_qtx[q];
+        const int16_t *quant_shift = qtab_[q].quant_shift_qtx;
+        const int16_t *dequant = qtab_[q].dequant_qtx;
 
         for (int i = 0; i < test_num; ++i) {
             if (is_loop)
@@ -300,13 +294,13 @@ class QuantizeLbdTest : public QuantizeTest<QuantizeParam, QuantizeFunc> {
         // and the pre-scan threshold floors to zero, so the backward scan
         // cannot skip -- not representative of normal lossy operation.
         const int q = 32;
-        const int16_t *zbin = qtab_.quant.y_zbin[q];
-        const int16_t *round = (type == TYPE_B) ? qtab_.quant.y_round[q]
-                                                : qtab_.quant.y_round_fp[q];
-        const int16_t *quant = (type == TYPE_B) ? qtab_.quant.y_quant[q]
-                                                : qtab_.quant.y_quant_fp[q];
-        const int16_t *quant_shift = qtab_.quant.y_quant_shift[q];
-        const int16_t *dequant = qtab_.dequant.y_dequant_qtx[q];
+        const int16_t *zbin = qtab_[q].zbin_qtx;
+        const int16_t *round =
+            (type == TYPE_B) ? qtab_[q].round_qtx : qtab_[q].round_fp_qtx;
+        const int16_t *quant =
+            (type == TYPE_B) ? qtab_[q].quant_qtx : qtab_[q].quant_fp_qtx;
+        const int16_t *quant_shift = qtab_[q].quant_shift_qtx;
+        const int16_t *dequant = qtab_[q].dequant_qtx;
 
         auto run =
             [&](QuantizeFunc fn, TranLow *qc, TranLow *dqc, uint16_t *e) {
@@ -421,20 +415,20 @@ class QuantizeHbdTest : public QuantizeTest<QuantizeHbdParam, QuantizeHbdFunc> {
         const ScanOrder *const sc = get_scan_order(tx_size_, DCT_DCT);
 
         // Testing uses luminance quantization table
-        const int16_t *zbin = qtab_.quant.y_zbin[q];
+        const int16_t *zbin = qtab_[q].zbin_qtx;
 
         const int16_t *round = 0;
         const int16_t *quant = 0;
         if (type == TYPE_B) {
-            round = qtab_.quant.y_round[q];
-            quant = qtab_.quant.y_quant[q];
+            round = qtab_[q].round_qtx;
+            quant = qtab_[q].quant_qtx;
         } else if (type == TYPE_FP) {
-            round = qtab_.quant.y_round_fp[q];
-            quant = qtab_.quant.y_quant_fp[q];
+            round = qtab_[q].round_fp_qtx;
+            quant = qtab_[q].quant_fp_qtx;
         }
 
-        const int16_t *quant_shift = qtab_.quant.y_quant_shift[q];
-        const int16_t *dequant = qtab_.dequant.y_dequant_qtx[q];
+        const int16_t *quant_shift = qtab_[q].quant_shift_qtx;
+        const int16_t *dequant = qtab_[q].dequant_qtx;
 
         for (int i = 0; i < test_num; ++i) {
             if (is_loop)
@@ -509,13 +503,13 @@ class QuantizeHbdTest : public QuantizeTest<QuantizeHbdParam, QuantizeHbdFunc> {
         // transforms, so it cannot skip -- not representative of normal lossy
         // operation.
         const int q = 32;
-        const int16_t *zbin = qtab_.quant.y_zbin[q];
-        const int16_t *round = (type == TYPE_B) ? qtab_.quant.y_round[q]
-                                                : qtab_.quant.y_round_fp[q];
-        const int16_t *quant = (type == TYPE_B) ? qtab_.quant.y_quant[q]
-                                                : qtab_.quant.y_quant_fp[q];
-        const int16_t *quant_shift = qtab_.quant.y_quant_shift[q];
-        const int16_t *dequant = qtab_.dequant.y_dequant_qtx[q];
+        const int16_t *zbin = qtab_[q].zbin_qtx;
+        const int16_t *round =
+            (type == TYPE_B) ? qtab_[q].round_qtx : qtab_[q].round_fp_qtx;
+        const int16_t *quant =
+            (type == TYPE_B) ? qtab_[q].quant_qtx : qtab_[q].quant_fp_qtx;
+        const int16_t *quant_shift = qtab_[q].quant_shift_qtx;
+        const int16_t *dequant = qtab_[q].dequant_qtx;
         const int log_scale = av1_get_tx_scale(tx_size_);
 
         // Opaque function pointers, so the indirect calls (and their stores)
@@ -672,14 +666,14 @@ class QuantizeQmTest : public QuantizeTest<QuantizeQmParam, QuantizeQmFunc> {
         const ScanOrder *const sc = get_scan_order(tx_size_, DCT_DCT);
 
         // Testing uses luminance quantization table
-        const int16_t *zbin = qtab_.quant.y_zbin[q];
+        const int16_t *zbin = qtab_[q].zbin_qtx;
 
         // ASSERT_EQ(type_ == TYPE_FP);
-        const int16_t *round = qtab_.quant.y_round_fp[q];
-        const int16_t *quant = qtab_.quant.y_quant_fp[q];
+        const int16_t *round = qtab_[q].round_fp_qtx;
+        const int16_t *quant = qtab_[q].quant_fp_qtx;
 
-        const int16_t *quant_shift = qtab_.quant.y_quant_shift[q];
-        const int16_t *dequant = qtab_.dequant.y_dequant_qtx[q];
+        const int16_t *quant_shift = qtab_[q].quant_shift_qtx;
+        const int16_t *dequant = qtab_[q].dequant_qtx;
 
         const TxSize qm_tx_size = av1_get_adjusted_tx_size(tx_size_);
         const QmVal *qm_ptr = qmatrix_[qm_level_][0][qm_tx_size];
@@ -758,11 +752,11 @@ class QuantizeQmTest : public QuantizeTest<QuantizeQmParam, QuantizeQmFunc> {
 
         const ScanOrder *const sc = get_scan_order(tx_size_, DCT_DCT);
         const int q = 0;
-        const int16_t *zbin = qtab_.quant.y_zbin[q];
-        const int16_t *round = qtab_.quant.y_round_fp[q];
-        const int16_t *quant = qtab_.quant.y_quant_fp[q];
-        const int16_t *quant_shift = qtab_.quant.y_quant_shift[q];
-        const int16_t *dequant = qtab_.dequant.y_dequant_qtx[q];
+        const int16_t *zbin = qtab_[q].zbin_qtx;
+        const int16_t *round = qtab_[q].round_fp_qtx;
+        const int16_t *quant = qtab_[q].quant_fp_qtx;
+        const int16_t *quant_shift = qtab_[q].quant_shift_qtx;
+        const int16_t *dequant = qtab_[q].dequant_qtx;
         const TxSize qm_tx_size = av1_get_adjusted_tx_size(tx_size_);
         const QmVal *qm_ptr = qmatrix_[qm_level_][0][qm_tx_size];
         const QmVal *iqm_ptr = iqmatrix_[qm_level_][0][qm_tx_size];

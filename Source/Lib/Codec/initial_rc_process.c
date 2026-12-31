@@ -799,17 +799,11 @@ EbErrorType svt_aom_initial_rate_control_kernel_iter(void* context) {
             svt_release_object(in_results_wrapper_ptr);
             return EB_ErrorNone;
         }
-        // The quant/dequant params derivation is performaed 1 time per sequence assuming the qindex offset(s) are 0
-        // then adjusted per TU prior of the quantization at svt_aom_quantize_inv_quantize() depending on the qindex offset(s)
+        // Apply the plane offsets when selecting the quantizer for each transform block.
         if (pcs->picture_number == 0) {
-            Quants* const   quants_8bit = &scs->enc_ctx->quants_8bit;
-            Dequants* const deq_8bit    = &scs->enc_ctx->deq_8bit;
-            svt_av1_build_quantizer(pcs, EB_EIGHT_BIT, 0, 0, 0, 0, 0, quants_8bit, deq_8bit);
-
+            svt_av1_build_quantizer(pcs, EB_EIGHT_BIT, scs->enc_ctx->quants_8bit);
             if (SVT_EFFECTIVE_BIT_DEPTH(scs->static_config.encoder_bit_depth) == EB_TEN_BIT) {
-                Quants* const   quants_bd = &scs->enc_ctx->quants_bd;
-                Dequants* const deq_bd    = &scs->enc_ctx->deq_bd;
-                svt_av1_build_quantizer(pcs, EB_TEN_BIT, 0, 0, 0, 0, 0, quants_bd, deq_bd);
+                svt_av1_build_quantizer(pcs, EB_TEN_BIT, scs->enc_ctx->quants_bd);
             }
         }
         // Set the one pass VBR parameters based on the look ahead data

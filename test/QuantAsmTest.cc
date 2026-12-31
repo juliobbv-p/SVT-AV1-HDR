@@ -91,8 +91,7 @@ class QuantizeBTest : public ::testing::TestWithParam<QuantizeParam> {
         pcs.scs->static_config.sharpness = 0;
         PictureParentControlSet *pcs_ptr = &pcs;
 
-        svt_av1_build_quantizer(
-            pcs_ptr, bd_, 0, 0, 0, 0, 0, &qtab_quants_, &qtab_deq_);
+        svt_av1_build_quantizer(pcs_ptr, bd_, qtab_);
         setup_func_ptrs();
         delete pcs.scs;
     }
@@ -150,11 +149,11 @@ class QuantizeBTest : public ::testing::TestWithParam<QuantizeParam> {
      */
     virtual void run_quantize(int q) {
         const ScanOrder *const sc = get_scan_order(tx_size_, DCT_DCT);
-        const int16_t *zbin = qtab_quants_.y_zbin[q];
-        const int16_t *round = qtab_quants_.y_round[q];
-        const int16_t *quant = qtab_quants_.y_quant[q];
-        const int16_t *quant_shift = qtab_quants_.y_quant_shift[q];
-        const int16_t *dequant = qtab_deq_.y_dequant_qtx[q];
+        const int16_t *zbin = qtab_[q].zbin_qtx;
+        const int16_t *round = qtab_[q].round_qtx;
+        const int16_t *quant = qtab_[q].quant_qtx;
+        const int16_t *quant_shift = qtab_[q].quant_shift_qtx;
+        const int16_t *dequant = qtab_[q].dequant_qtx;
 
         memset(qcoeff_ref_, 0, MAX_TX_SQUARE * sizeof(TranLow));
         memset(dqcoeff_ref_, 0, MAX_TX_SQUARE * sizeof(TranLow));
@@ -234,11 +233,11 @@ class QuantizeBTest : public ::testing::TestWithParam<QuantizeParam> {
     void run_speed() {
         const ScanOrder *const sc = get_scan_order(tx_size_, DCT_DCT);
         const int q = 0;
-        const int16_t *zbin = qtab_quants_.y_zbin[q];
-        const int16_t *round = qtab_quants_.y_round[q];
-        const int16_t *quant = qtab_quants_.y_quant[q];
-        const int16_t *quant_shift = qtab_quants_.y_quant_shift[q];
-        const int16_t *dequant = qtab_deq_.y_dequant_qtx[q];
+        const int16_t *zbin = qtab_[q].zbin_qtx;
+        const int16_t *round = qtab_[q].round_qtx;
+        const int16_t *quant = qtab_[q].quant_qtx;
+        const int16_t *quant_shift = qtab_[q].quant_shift_qtx;
+        const int16_t *dequant = qtab_[q].dequant_qtx;
 
         auto run =
             [&](QuantizeFunc fn, TranLow *qc, TranLow *dqc, uint16_t *e) {
@@ -310,16 +309,15 @@ class QuantizeBTest : public ::testing::TestWithParam<QuantizeParam> {
         }
     }
 
-    SVTRandom *rnd_;          /**< random int for 8bit and 10bit coeffs */
-    Quants qtab_quants_;      /**< quant table */
-    Dequants qtab_deq_;       /**< dequant table */
-    TranLow coeff_min_;       /**< min input coeff value */
-    TranLow coeff_max_;       /**< max input coeff value */
-    QuantizeFunc quant_ref_;  /**< reference quantize function */
-    QuantizeFunc quant_test_; /**< test target quantize function */
-    const TxSize tx_size_;    /**< input param tx_size */
-    const EbBitDepth bd_;     /**< input param 8bit or 10bit */
-    int n_coeffs_;            /**< coeff number */
+    SVTRandom *rnd_;               /**< random int for 8bit and 10bit coeffs */
+    Quantizer qtab_[QINDEX_RANGE]; /**< quantizer table */
+    TranLow coeff_min_;            /**< min input coeff value */
+    TranLow coeff_max_;            /**< max input coeff value */
+    QuantizeFunc quant_ref_;       /**< reference quantize function */
+    QuantizeFunc quant_test_;      /**< test target quantize function */
+    const TxSize tx_size_;         /**< input param tx_size */
+    const EbBitDepth bd_;          /**< input param 8bit or 10bit */
+    int n_coeffs_;                 /**< coeff number */
     int32_t log_scale;
     uint16_t eob_ref_;  /**< output ref eob */
     uint16_t eob_test_; /**< output test eob */
@@ -469,11 +467,11 @@ class QuantizeBQmTest : public QuantizeBTest {
 
     void run_quantize(int q) override {
         const ScanOrder *const sc = get_scan_order(tx_size_, DCT_DCT);
-        const int16_t *zbin = qtab_quants_.y_zbin[q];
-        const int16_t *round = qtab_quants_.y_round[q];
-        const int16_t *quant = qtab_quants_.y_quant[q];
-        const int16_t *quant_shift = qtab_quants_.y_quant_shift[q];
-        const int16_t *dequant = qtab_deq_.y_dequant_qtx[q];
+        const int16_t *zbin = qtab_[q].zbin_qtx;
+        const int16_t *round = qtab_[q].round_qtx;
+        const int16_t *quant = qtab_[q].quant_qtx;
+        const int16_t *quant_shift = qtab_[q].quant_shift_qtx;
+        const int16_t *dequant = qtab_[q].dequant_qtx;
 
         const TxSize qm_tx_size = av1_get_adjusted_tx_size(tx_size_);
         const QmVal *qm_ptr = qmatrix_[qm_level_][0][qm_tx_size];

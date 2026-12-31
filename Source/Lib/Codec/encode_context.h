@@ -182,10 +182,8 @@ typedef struct EncodeContext {
     uint32_t         cr_sb_end;
     uint32_t         cr_sb_index; // SB cycling index (persists across frames)
     SvtAv1RoiMapEvt* roi_map_evt;
-    Quants           quants_bd; // follows input bit depth
-    Dequants         deq_bd; // follows input bit depth
-    Quants           quants_8bit; // 8bit
-    Dequants         deq_8bit; // 8bit
+    Quantizer        quants_bd[QINDEX_RANGE];
+    Quantizer        quants_8bit[QINDEX_RANGE];
     uint32_t         frames_since_last_cdf_update; // For selective CDF disable
 #if CONFIG_SINGLE_THREAD_KERNEL
     void* st_me_context; // MotionEstimationContext_t* for inline TF in ST mode
