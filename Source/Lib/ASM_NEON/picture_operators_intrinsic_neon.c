@@ -591,16 +591,15 @@ static inline void compressed_packmsb_32x2h(const uint8_t* in8_bit_buffer, uint3
     } while (height != 0);
 }
 
-static inline void compressed_packmsb_64xh(const uint8_t* in8_bit_buffer, uint32_t in8_stride,
-                                           const uint8_t* inn_bit_buffer, uint32_t inn_stride,
-                                           uint16_t* out16_bit_buffer, uint32_t out_stride, uint32_t height) {
+static inline void compressed_packmsb_64(const uint8_t* in8_bit_buffer, uint32_t in8_stride,
+                                         const uint8_t* inn_bit_buffer, uint32_t inn_stride, uint16_t* out16_bit_buffer,
+                                         uint32_t out_stride, uint32_t groups) {
     const uint8x16_t idx0_3   = vld1q_u8(unpack_tbl + 0 * 16);
     const uint8x16_t idx4_7   = vld1q_u8(unpack_tbl + 1 * 16);
     const uint8x16_t idx8_11  = vld1q_u8(unpack_tbl + 2 * 16);
     const uint8x16_t idx12_15 = vld1q_u8(unpack_tbl + 3 * 16);
     const int8x16_t  shift_s8 = vreinterpretq_s8_s32(vld1q_dup_s32((const int32_t*)shift));
 
-    // one row per iteration
     do {
         const uint8x16_t in_2_bit = vld1q_u8(inn_bit_buffer);
 
@@ -644,7 +643,7 @@ static inline void compressed_packmsb_64xh(const uint8_t* in8_bit_buffer, uint32
         in8_bit_buffer += in8_stride;
         inn_bit_buffer += inn_stride;
         out16_bit_buffer += out_stride;
-    } while (--height != 0);
+    } while (--groups != 0);
 }
 
 void svt_compressed_packmsb_neon(uint8_t* in8_bit_buffer, uint32_t in8_stride, uint8_t* inn_bit_buffer,
@@ -654,17 +653,25 @@ void svt_compressed_packmsb_neon(uint8_t* in8_bit_buffer, uint32_t in8_stride, u
         compressed_packmsb_32x2h(
             in8_bit_buffer, in8_stride, inn_bit_buffer, inn_stride, out16_bit_buffer, out_stride, height);
     } else if (width == 64) {
-        compressed_packmsb_64xh(
+        compressed_packmsb_64(
             in8_bit_buffer, in8_stride, inn_bit_buffer, inn_stride, out16_bit_buffer, out_stride, height);
     } else {
-        while (width >= 64) {
-            compressed_packmsb_64xh(
-                in8_bit_buffer, in8_stride, inn_bit_buffer, inn_stride, out16_bit_buffer, out_stride, height);
-
-            inn_bit_buffer += 16; // 4 elements per byte.
-            in8_bit_buffer += 64;
-            out16_bit_buffer += 64;
-            width -= 64;
+        // Pack adjacent groups of 64 samples before moving to the next row.
+        if (width >= 64) {
+            const uint32_t full = width & ~63u;
+            for (uint32_t y = 0; y < height; y++) {
+                compressed_packmsb_64(in8_bit_buffer + y * in8_stride,
+                                      64,
+                                      inn_bit_buffer + y * inn_stride,
+                                      16,
+                                      out16_bit_buffer + y * out_stride,
+                                      64,
+                                      full / 64);
+            }
+            inn_bit_buffer += full / 4;
+            in8_bit_buffer += full;
+            out16_bit_buffer += full;
+            width -= full;
         }
         if (width >= 32) {
             compressed_packmsb_32x2h(
