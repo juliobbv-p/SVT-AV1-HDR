@@ -179,7 +179,7 @@ EbErrorType svt_reference_object_ctor(EbReferenceObject* ref_object, EbPtr objec
     if (err != EB_ErrorNone) {
         return err;
     }
-    ref_object->neighbor_init_pending = !ref_object->reference_picture->ref16;
+    ref_object->neighbor_init_pending = true;
     uint32_t mi_rows                  = ref_object->reference_picture->height >> MI_SIZE_LOG2;
     uint32_t mi_cols                  = ref_object->reference_picture->width >> MI_SIZE_LOG2;
     // there should be one unit info per plane and per rest unit
@@ -234,7 +234,13 @@ EbErrorType svt_reference_object_reset(EbReferenceObject* ref_object, SequenceCo
     ref_object->mi_cols = scs->max_input_luma_width >> MI_SIZE_LOG2;
     // Deferred from the constructor so pool buffers that are never used are never touched.
     if (ref_object->neighbor_init_pending) {
-        initialize_samples_neighboring_reference_picture(ref_object->reference_picture);
+        const EbPictureBufferDesc* ref16 = ref_object->reference_picture->ref16;
+        if (ref16) {
+            // Restoration and intraBC can read beyond the reconstructed pixels.
+            memset(ref16->buffer_alloc, 0, ref16->buffer_alloc_sz);
+        } else {
+            initialize_samples_neighboring_reference_picture(ref_object->reference_picture);
+        }
         ref_object->neighbor_init_pending = false;
     }
 

@@ -552,7 +552,9 @@ void svt_aom_generate_padding16_bit(
         --vertical_idx;
     }
 
-    // vertical padding
+    // The stride can include uninitialized samples after the right border.
+    const size_t row_bytes = (original_src_width + 2 * padding_width) * sizeof(*src_pic);
+
     vertical_idx  = padding_height;
     temp_src_pic0 = src_pic - padding_width;
     temp_src_pic1 = src_pic - padding_width + (original_src_height - 1) * src_stride;
@@ -561,10 +563,10 @@ void svt_aom_generate_padding16_bit(
     while (vertical_idx) {
         // top part data copy
         temp_src_pic2 -= src_stride;
-        svt_memcpy(temp_src_pic2, temp_src_pic0, sizeof(uint16_t) * src_stride);
+        svt_memcpy(temp_src_pic2, temp_src_pic0, row_bytes);
         // bottom part data copy
         temp_src_pic3 += src_stride;
-        svt_memcpy(temp_src_pic3, temp_src_pic1, sizeof(uint16_t) * src_stride);
+        svt_memcpy(temp_src_pic3, temp_src_pic1, row_bytes);
         --vertical_idx;
     }
 }
