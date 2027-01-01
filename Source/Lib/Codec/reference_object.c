@@ -68,7 +68,7 @@ EbErrorType svt_aom_reference_picture_create(EbPictureBufferDesc** pic, const Eb
     EB_NEW(*pic, svt_picture_buffer_desc_ctor, &desc);
     if (init->bit_depth == EB_TEN_BIT) {
         desc.bit_depth = EB_TEN_BIT;
-        EB_NEW((*pic)->ref16, svt_recon_picture_buffer_desc_ctor, &desc);
+        EB_NEW((*pic)->ref16, svt_picture_buffer_desc_ctor, &desc);
     }
     return EB_ErrorNone;
 }
