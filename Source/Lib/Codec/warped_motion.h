@@ -70,20 +70,19 @@ static const uint8_t warp_pad_right[14][16] = {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
                                                {0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2},
                                                {0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}};
 
-void svt_av1_warp_plane(WarpedMotionParams* wm, int use_hbd, int bd, const uint8_t* ref, const uint8_t* ref_2b,
-                        int width, int height, int stride, uint8_t* pred, int p_col, int p_row, int p_width,
-                        int p_height, int p_stride, int subsampling_x, int subsampling_y, ConvolveParams* conv_params);
+void svt_av1_warp_plane(WarpedMotionParams* wm, int use_hbd, int bd, const uint8_t* ref, int width, int height,
+                        int stride, uint8_t* pred, int p_col, int p_row, int p_width, int p_height, int p_stride,
+                        int subsampling_x, int subsampling_y, ConvolveParams* conv_params);
 
-bool svt_find_projection(int np, int* pts1, int* pts2, BlockSize bsize, const Mv mv, WarpedMotionParams* wm_params,
-                         int mi_row, int mi_col);
+// Returns true on failure. num_samples includes the first sample when all are out of range.
+bool svt_find_projection(int np, const int* pts1, const int* pts2, BlockSize bsize, Mv mv, WarpedMotionParams* wm,
+                         int mi_row, int mi_col, uint8_t* num_samples);
 
 int svt_get_shear_params(WarpedMotionParams* wm);
 
 void svt_warp_plane(WarpedMotionParams* wm, const uint8_t* const ref, int width, int height, int stride, uint8_t* pred,
                     int p_col, int p_row, int p_width, int p_height, int p_stride, int subsampling_x, int subsampling_y,
                     ConvolveParams* conv_params);
-
-uint8_t svt_aom_select_samples(const Mv mv, int* pts, int* pts_inref, int len, BlockSize bsize);
 
 #ifdef __cplusplus
 }

@@ -1329,53 +1329,37 @@ bool svt_aom_warped_motion_parameters(ModeDecisionContext* ctx, const Mv mv, con
                                       const MvReferenceFrame ref_frame, WarpedMotionParams* wm_params,
                                       uint8_t* num_samples, uint16_t lower_band_th, uint16_t upper_band_th,
                                       bool shut_approx) {
-    BlkStruct*   blk_ptr  = ctx->blk_ptr;
-    MacroBlockD* xd       = blk_ptr->av1xd;
-    BlockSize    bsize    = blk_geom->bsize;
-    bool         apply_wm = false;
-    int          pts[SAMPLES_ARRAY_SIZE], pts_inref[SAMPLES_ARRAY_SIZE];
-
-    const int mi_row = xd->mi_row;
-    const int mi_col = xd->mi_col;
-
-    *num_samples = 0;
-    if (blk_geom->bwidth < 8 || blk_geom->bheight < 8) {
-        return apply_wm;
-    }
-
     assert(ref_frame < TOTAL_REFS_PER_FRAME);
-    // samples are precomputed in svt_aom_init_wm_samples to avoid the following call
-    // for each search:
-    //uint8_t nsamples = av1_find_samples(pcs->ppcs->av1_cm,
-    //                                    pcs->scs->seq_header.sb_size,
-    //                                    blk_ptr->av1xd,
-    //                                    rf[0],
-    //                                    pts,
-    //                                    pts_inref);
-    uint8_t nsamples = ctx->wm_sample_info[ref_frame].num;
-    memcpy(pts, ctx->wm_sample_info[ref_frame].pts, nsamples * sizeof(pts[0]) * 2);
-    memcpy(pts_inref, ctx->wm_sample_info[ref_frame].pts_inref, nsamples * sizeof(pts_inref[0]) * 2);
-    if (nsamples == 0) {
-        return apply_wm;
+    const WarpSampleInfo* samples = &ctx->wm_sample_info[ref_frame];
+    *num_samples                  = 0;
+    if (blk_geom->bwidth < 8 || blk_geom->bheight < 8 || !samples->num) {
+        return false;
     }
-    if (nsamples > 1) {
-        nsamples = svt_aom_select_samples(mv, pts, pts_inref, nsamples, bsize);
+
+    const MacroBlockD* xd = ctx->blk_ptr->av1xd;
+    if (svt_find_projection(samples->num,
+                            samples->pts,
+                            samples->pts_inref,
+                            blk_geom->bsize,
+                            mv,
+                            wm_params,
+                            xd->mi_row,
+                            xd->mi_col,
+                            num_samples)) {
+        return false;
     }
-    *num_samples = nsamples;
 
-    apply_wm = !svt_find_projection((int)nsamples, pts, pts_inref, bsize, mv, wm_params, (int)mi_row, (int)mi_col);
-
-    if (apply_wm && !shut_approx) {
+    if (!shut_approx) {
         if ((abs(wm_params->alpha) + abs(wm_params->beta)) < lower_band_th &&
             (abs(wm_params->gamma) + abs(wm_params->delta)) < lower_band_th) {
-            apply_wm = 0;
+            return false;
         }
         if ((4 * abs(wm_params->alpha) + 7 * abs(wm_params->beta) > upper_band_th) &&
             (4 * abs(wm_params->gamma) + 4 * abs(wm_params->delta) > upper_band_th)) {
-            apply_wm = 0;
+            return false;
         }
     }
-    return apply_wm;
+    return true;
 }
 
 //foreach_overlappable_nb_above

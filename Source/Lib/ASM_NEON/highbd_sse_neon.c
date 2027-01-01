@@ -211,50 +211,37 @@ static inline int64_t highbd_sse_4xh_neon(const uint16_t* src, int src_stride, c
 
 static inline int64_t highbd_sse_wxh_neon(const uint16_t* src, int src_stride, const uint16_t* ref, int ref_stride,
                                           int width, int height) {
-    // { 0, 1, 2, 3, 4, 5, 6, 7 }
-    uint16x8_t k01234567      = vmovl_u8(vcreate_u8(0x0706050403020100));
-    uint16x8_t remainder_mask = vcltq_u16(k01234567, vdupq_n_u16(width & 7));
-    uint64_t   sse            = 0;
-
-    do {
-        int w      = width;
-        int offset = 0;
-
-        do {
-            uint16x8_t s = vld1q_u16(src + offset);
-            uint16x8_t r = vld1q_u16(ref + offset);
-
-            if (w < 8) {
-                // Mask out-of-range elements.
-                s = vandq_u16(s, remainder_mask);
-                r = vandq_u16(r, remainder_mask);
-            }
-
-            uint16x8_t abs_diff    = vabdq_u16(s, r);
-            uint16x4_t abs_diff_lo = vget_low_u16(abs_diff);
-            uint16x4_t abs_diff_hi = vget_high_u16(abs_diff);
-
-            uint32x4_t sse_u32 = vmull_u16(abs_diff_lo, abs_diff_lo);
-            sse_u32            = vmlal_u16(sse_u32, abs_diff_hi, abs_diff_hi);
-
-            sse += vaddlvq_u32(sse_u32);
-
-            offset += 8;
-            w -= 8;
-        } while (w > 0);
-
+    // Widen every 1024 pixels. Each lane holds at most 256 * 4095^2.
+    uint64x2_t sum  = vdupq_n_u64(0);
+    uint64_t   tail = 0;
+    for (int y = 0; y < height; y++) {
+        int x = 0;
+        while (x + 8 <= width) {
+            uint32x4_t lo  = vdupq_n_u32(0);
+            uint32x4_t hi  = vdupq_n_u32(0);
+            const int  end = AOMMIN(x + 1024, width & ~7);
+            do {
+                highbd_sse_8x1_neon(src + x, ref + x, &lo, &hi);
+                x += 8;
+            } while (x < end);
+            sum = vpadalq_u32(sum, vaddq_u32(lo, hi));
+        }
+        for (; x < width; x++) {
+            const int diff = src[x] - ref[x];
+            tail += diff * diff;
+        }
         src += src_stride;
         ref += ref_stride;
-    } while (--height != 0);
-
-    return sse;
+    }
+    return vaddvq_u64(sum) + tail;
 }
 
-int64_t svt_aom_highbd_sse_neon(const uint8_t* src8, int src_stride, const uint8_t* ref8, int ref_stride, int width,
-                                int height) {
-    uint16_t* src = (uint16_t*)src8;
-    uint16_t* ref = (uint16_t*)ref8;
-
+static inline int64_t highbd_sse_neon(const uint16_t* src, int src_stride, const uint16_t* ref, int ref_stride,
+                                      int width, int height) {
+    // The widest kernel adds four samples per lane per row, the others at most two.
+    if (height > (width == 128 ? 64 : 128)) {
+        return highbd_sse_wxh_neon(src, src_stride, ref, ref_stride, width, height);
+    }
     switch (width) {
     case 4:
         return highbd_sse_4xh_neon(src, src_stride, ref, ref_stride, height);
@@ -273,6 +260,11 @@ int64_t svt_aom_highbd_sse_neon(const uint8_t* src8, int src_stride, const uint8
     }
 }
 
+int64_t svt_aom_highbd_sse_neon(const uint8_t* src8, int src_stride, const uint8_t* ref8, int ref_stride, int width,
+                                int height) {
+    return highbd_sse_neon((const uint16_t*)src8, src_stride, (const uint16_t*)ref8, ref_stride, width, height);
+}
+
 uint64_t svt_full_distortion_kernel16_bits_neon(uint8_t* input8, uint32_t input_offset, uint32_t input_stride,
                                                 uint8_t* recon8, int32_t recon_offset, uint32_t recon_stride,
                                                 uint32_t area_width, uint32_t area_height) {
@@ -281,20 +273,5 @@ uint64_t svt_full_distortion_kernel16_bits_neon(uint8_t* input8, uint32_t input_
     input += input_offset;
     recon += recon_offset;
 
-    switch (area_width) {
-    case 4:
-        return highbd_sse_4xh_neon(input, input_stride, recon, recon_stride, area_height);
-    case 8:
-        return highbd_sse_8xh_neon(input, input_stride, recon, recon_stride, area_height);
-    case 16:
-        return highbd_sse_16xh_neon(input, input_stride, recon, recon_stride, area_height);
-    case 32:
-        return highbd_sse_32xh_neon(input, input_stride, recon, recon_stride, area_height);
-    case 64:
-        return highbd_sse_64xh_neon(input, input_stride, recon, recon_stride, area_height);
-    case 128:
-        return highbd_sse_128xh_neon(input, input_stride, recon, recon_stride, area_height);
-    default:
-        return highbd_sse_wxh_neon(input, input_stride, recon, recon_stride, area_width, area_height);
-    }
+    return highbd_sse_neon(input, input_stride, recon, recon_stride, area_width, area_height);
 }

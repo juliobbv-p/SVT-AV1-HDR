@@ -3926,12 +3926,10 @@ void svt_av1_fwd_txfm2d_64x64_avx2(int16_t* input, int32_t* output, uint32_t str
 
 // Each stripe holds eight independent 1-D transforms. Store the first
 // pass transposed by tile so the second pass streams contiguous vectors.
-uint64_t svt_av1_fwd_txfm2d_64x64_energy_avx2(int16_t* input, int32_t* output, uint32_t stride, TxType type,
-                                              uint8_t bd) {
-    if (type != DCT_DCT) {
-        svt_av1_fwd_txfm2d_64x64_avx2(input, output, stride, type, bd);
-        return svt_handle_transform64x64_avx2(output);
-    }
+uint64_t svt_av1_fdct64x64_packed_avx2(int16_t* input, int32_t* output, uint32_t stride, uint8_t bd, bool need_energy) {
+    (void)bd;
+    // Spatial distortion needs only the first four groups of eight rows.
+    const int     groups = need_energy ? 8 : 4;
     __m256i       middle[8][64], a[64], b[64];
     const __m256i bias = _mm256_set1_epi32(2);
     for (int x = 0; x < 64; x += 8) {
@@ -3939,7 +3937,7 @@ uint64_t svt_av1_fwd_txfm2d_64x64_energy_avx2(int16_t* input, int32_t* output, u
             a[y] = _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)(input + y * stride + x)));
         }
         av1_fdct64_new_avx2(a, b, fwd_cos_bit_col[4][4], 8, 1);
-        for (int g = 0; g < 8; ++g) {
+        for (int g = 0; g < groups; ++g) {
             for (int k = 0; k < 8; ++k) {
                 a[k] = _mm256_srai_epi32(_mm256_add_epi32(b[g * 8 + k], bias), 2);
             }
@@ -3947,7 +3945,7 @@ uint64_t svt_av1_fwd_txfm2d_64x64_energy_avx2(int16_t* input, int32_t* output, u
         }
     }
     __m256i even = _mm256_setzero_si256(), odd = even;
-    for (int g = 0; g < 8; ++g) {
+    for (int g = 0; g < groups; ++g) {
         av1_fdct64_new_avx2(middle[g], b, fwd_cos_bit_row[4][4], 8, 1);
         const int kept = g < 4 ? 32 : 0;
         for (int x = 0; x < kept; x += 8) {
@@ -3959,12 +3957,18 @@ uint64_t svt_av1_fwd_txfm2d_64x64_energy_avx2(int16_t* input, int32_t* output, u
                 _mm256_storeu_si256((__m256i*)(output + (8 * g + k) * 32 + x), a[8 + k]);
             }
         }
+        if (!need_energy) {
+            continue;
+        }
         for (int x = kept; x < 64; ++x) {
             const __m256i v  = _mm256_srai_epi32(_mm256_add_epi32(b[x], bias), 2);
             const __m256i hi = _mm256_srli_epi64(v, 32);
             even             = _mm256_add_epi64(even, _mm256_mul_epi32(v, v));
             odd              = _mm256_add_epi64(odd, _mm256_mul_epi32(hi, hi));
         }
+    }
+    if (!need_energy) {
+        return SVT_TX_ENERGY_SKIPPED;
     }
     even              = _mm256_add_epi64(even, odd);
     const __m128i sum = _mm_add_epi64(_mm256_castsi256_si128(even), _mm256_extracti128_si256(even, 1));

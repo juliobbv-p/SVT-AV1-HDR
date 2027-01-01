@@ -22,6 +22,29 @@ extern "C" {
 #endif
 
 #include "enc_dec_process.h"
+
+#if defined(ARCH_AARCH64)
+typedef struct TxColumnCache {
+    DECLARE_ALIGNED(16, int16_t, columns[TX_TYPES_1D][16 * 16]);
+    uint8_t valid_mask;
+    int8_t  residual_fits;
+} TxColumnCache;
+
+int svt_lbd_fwd_txfm2d_8x8_neon(int16_t* input, int32_t* output, uint32_t stride, TxType type, TxColumnCache* cache,
+                                int limit);
+int svt_lbd_fwd_txfm2d_16x16_neon(int16_t* input, int32_t* output, uint32_t stride, TxType type, TxColumnCache* cache,
+                                  int limit);
+int svt_lbd_fwd_txfm2d_8x16_neon(int16_t* input, int32_t* output, uint32_t stride, TxType type, TxColumnCache* cache,
+                                 int limit);
+int svt_lbd_fwd_txfm2d_16x8_neon(int16_t* input, int32_t* output, uint32_t stride, TxType type, TxColumnCache* cache,
+                                 int limit);
+
+// A negative limit disables the SATD check. Otherwise, store coefficients only for SATD <= limit.
+// Return -1 if the caller must use the general transform.
+int svt_av1_fwd_txfm2d_shared_neon(int16_t* input, int32_t* output, uint32_t stride, TxSize size, TxType type,
+                                   uint8_t bd, TxColumnCache* cache, int limit);
+#endif
+
 #define UNIT_QUANT_SHIFT 2
 #define UNIT_QUANT_FACTOR (1 << UNIT_QUANT_SHIFT)
 
@@ -90,10 +113,13 @@ typedef struct QuantParam {
 } QuantParam;
 
 static const uint32_t q_func[] = {26214, 23302, 20560, 18396, 16384, 14564};
-EbErrorType svt_aom_estimate_transform(PictureControlSet* pcs, ModeDecisionContext* ctx, int16_t* residual_buffer,
-                                       uint32_t residual_stride, int32_t* coeff_buffer, uint32_t coeff_stride,
-                                       TxSize transform_size, uint64_t* three_quad_energy, uint32_t bit_depth,
-                                       TxType transform_type, PlaneType component_type, TxCoeffShape trans_coeff_shape);
+
+// Return the energy outside the coded area, or SVT_TX_ENERGY_SKIPPED if unused.
+#define SVT_TX_ENERGY_SKIPPED UINT64_MAX
+uint64_t svt_aom_estimate_transform(PictureControlSet* pcs, ModeDecisionContext* ctx, int16_t* residual_buffer,
+                                    uint32_t residual_stride, int32_t* coeff_buffer, TxSize transform_size,
+                                    uint32_t bit_depth, TxType transform_type, TxCoeffShape trans_coeff_shape,
+                                    bool need_energy);
 
 uint8_t svt_aom_quantize_inv_quantize(PictureControlSet* pcs, ModeDecisionContext* ctx, int32_t* coeff,
                                       int32_t* quant_coeff, int32_t* recon_coeff, uint32_t qindex,

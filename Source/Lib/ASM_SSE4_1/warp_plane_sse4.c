@@ -43,8 +43,6 @@ DECLARE_ALIGNED(16, static const uint8_t, shuffle_gamma0_mask2[16]) = {
 DECLARE_ALIGNED(16, static const uint8_t, shuffle_gamma0_mask3[16]) = {
     12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15};
 
-static const uint8_t warp_highbd_arrange_bytes[16] = {0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15};
-
 static const uint8_t highbd_shuffle_alpha0_mask0[16] = {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3};
 static const uint8_t highbd_shuffle_alpha0_mask1[16] = {4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7};
 static const uint8_t highbd_shuffle_alpha0_mask2[16] = {8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11};
@@ -816,13 +814,6 @@ void svt_av1_warp_affine_sse4_1(const int32_t* mat, const uint8_t* ref, int widt
     }
 }
 
-static INLINE __m128i load_ref_2buffer(const uint8_t* ref8b, const uint8_t* ref2b) {
-    __m128i in_2_bit = _mm_loadl_epi64((__m128i*)ref2b);
-    __m128i in_8_bit = _mm_loadl_epi64((__m128i*)ref8b);
-
-    return _mm_srli_epi16(_mm_unpacklo_epi8(in_2_bit, in_8_bit), 6);
-}
-
 static INLINE void highbd_prepare_horizontal_filter_coeff_alpha0(int sx, __m128i* coeff) {
     // Filter coeff
     const __m128i tmp_0 = _mm_loadu_si128((__m128i*)(svt_aom_warped_filter + (sx >> WARPEDDIFF_PREC_BITS)));
@@ -924,10 +915,9 @@ static INLINE void highbd_horiz_filter(const __m128i* src, const __m128i* src2, 
     highbd_filter_src_pixels(src, src2, tmp, coeff, offset_bits_horiz, reduce_bits_horiz, k);
 }
 
-static INLINE void svt_highbd_warp_horizontal_filter_alpha0_beta0(const uint8_t* ref8b, const uint8_t* ref2b,
-                                                                  __m128i* tmp, int stride8b, int stride2b, int32_t ix4,
-                                                                  int32_t iy4, int32_t sx4, int alpha, int beta,
-                                                                  int p_height, int height, int i,
+static INLINE void svt_highbd_warp_horizontal_filter_alpha0_beta0(const uint16_t* samples, __m128i* tmp, int stride,
+                                                                  int32_t ix4, int32_t iy4, int32_t sx4, int alpha,
+                                                                  int beta, int p_height, int height, int i,
                                                                   const int offset_bits_horiz,
                                                                   const int reduce_bits_horiz) {
     (void)beta;
@@ -948,17 +938,16 @@ static INLINE void svt_highbd_warp_horizontal_filter_alpha0_beta0(const uint8_t*
         // Load source pixels
         //const __m128i src  = _mm_loadu_si128((__m128i *)(ref + iy * stride + ix4 - 7));
         //const __m128i src2 = _mm_loadu_si128((__m128i *)(ref + iy * stride + ix4 + 1));
-        const __m128i src  = load_ref_2buffer(&ref8b[iy * stride8b + ix4 - 7], &ref2b[iy * stride2b + ix4 - 7]);
-        const __m128i src2 = load_ref_2buffer(&ref8b[iy * stride8b + ix4 + 1], &ref2b[iy * stride2b + ix4 + 1]);
+        const __m128i src  = _mm_loadu_si128((const __m128i*)&samples[iy * stride + ix4 - 7]);
+        const __m128i src2 = _mm_loadu_si128((const __m128i*)&samples[iy * stride + ix4 + 1]);
         highbd_filter_src_pixels(&src, &src2, tmp, coeff, offset_bits_horiz, reduce_bits_horiz, k);
     }
 }
 
-static INLINE void svt_highbd_warp_horizontal_filter_alpha0(const uint8_t* ref8b, const uint8_t* ref2b, __m128i* tmp,
-                                                            int stride8b, int stride2b, int32_t ix4, int32_t iy4,
-                                                            int32_t sx4, int alpha, int beta, int p_height, int height,
-                                                            int i, const int offset_bits_horiz,
-                                                            const int reduce_bits_horiz) {
+static INLINE void svt_highbd_warp_horizontal_filter_alpha0(const uint16_t* samples, __m128i* tmp, int stride,
+                                                            int32_t ix4, int32_t iy4, int32_t sx4, int alpha, int beta,
+                                                            int p_height, int height, int i,
+                                                            const int offset_bits_horiz, const int reduce_bits_horiz) {
     (void)alpha;
     int k;
     for (k = -7; k < AOMMIN(8, p_height - i); ++k) {
@@ -973,8 +962,8 @@ static INLINE void svt_highbd_warp_horizontal_filter_alpha0(const uint8_t* ref8b
         // Load source pixels
         //const __m128i src  = _mm_loadu_si128((__m128i *)(ref + iy * stride + ix4 - 7));
         //const __m128i src2 = _mm_loadu_si128((__m128i *)(ref + iy * stride + ix4 + 1));
-        const __m128i src  = load_ref_2buffer(&ref8b[iy * stride8b + ix4 - 7], &ref2b[iy * stride2b + ix4 - 7]);
-        const __m128i src2 = load_ref_2buffer(&ref8b[iy * stride8b + ix4 + 1], &ref2b[iy * stride2b + ix4 + 1]);
+        const __m128i src  = _mm_loadu_si128((const __m128i*)&samples[iy * stride + ix4 - 7]);
+        const __m128i src2 = _mm_loadu_si128((const __m128i*)&samples[iy * stride + ix4 + 1]);
 
         __m128i coeff[8];
         highbd_prepare_horizontal_filter_coeff_alpha0(sx, coeff);
@@ -982,10 +971,9 @@ static INLINE void svt_highbd_warp_horizontal_filter_alpha0(const uint8_t* ref8b
     }
 }
 
-static INLINE void svt_highbd_warp_horizontal_filter_beta0(const uint8_t* ref8b, const uint8_t* ref2b, __m128i* tmp,
-                                                           int stride8b, int stride2b, int32_t ix4, int32_t iy4,
-                                                           int32_t sx4, int alpha, int beta, int p_height, int height,
-                                                           int i, const int offset_bits_horiz,
+static INLINE void svt_highbd_warp_horizontal_filter_beta0(const uint16_t* samples, __m128i* tmp, int stride,
+                                                           int32_t ix4, int32_t iy4, int32_t sx4, int alpha, int beta,
+                                                           int p_height, int height, int i, const int offset_bits_horiz,
                                                            const int reduce_bits_horiz) {
     (void)beta;
     int     k;
@@ -1003,17 +991,17 @@ static INLINE void svt_highbd_warp_horizontal_filter_beta0(const uint8_t* ref8b,
         // Load source pixels
         //const __m128i src  = _mm_loadu_si128((__m128i *)(ref + iy * stride + ix4 - 7));
         //const __m128i src2 = _mm_loadu_si128((__m128i *)(ref + iy * stride + ix4 + 1));
-        const __m128i src  = load_ref_2buffer(&ref8b[iy * stride8b + ix4 - 7], &ref2b[iy * stride2b + ix4 - 7]);
-        const __m128i src2 = load_ref_2buffer(&ref8b[iy * stride8b + ix4 + 1], &ref2b[iy * stride2b + ix4 + 1]);
+        const __m128i src  = _mm_loadu_si128((const __m128i*)&samples[iy * stride + ix4 - 7]);
+        const __m128i src2 = _mm_loadu_si128((const __m128i*)&samples[iy * stride + ix4 + 1]);
 
         highbd_filter_src_pixels(&src, &src2, tmp, coeff, offset_bits_horiz, reduce_bits_horiz, k);
     }
 }
 
-static INLINE void svt_highbd_warp_horizontal_filter(const uint8_t* ref8b, const uint8_t* ref2b, __m128i* tmp,
-                                                     int stride8b, int stride2b, int32_t ix4, int32_t iy4, int32_t sx4,
-                                                     int alpha, int beta, int p_height, int height, int i,
-                                                     const int offset_bits_horiz, const int reduce_bits_horiz) {
+static INLINE void svt_highbd_warp_horizontal_filter(const uint16_t* samples, __m128i* tmp, int stride, int32_t ix4,
+                                                     int32_t iy4, int32_t sx4, int alpha, int beta, int p_height,
+                                                     int height, int i, const int offset_bits_horiz,
+                                                     const int reduce_bits_horiz) {
     int k;
     for (k = -7; k < AOMMIN(8, p_height - i); ++k) {
         int iy = iy4 + k;
@@ -1027,24 +1015,21 @@ static INLINE void svt_highbd_warp_horizontal_filter(const uint8_t* ref8b, const
         // Load source pixels
         //const __m128i src  = _mm_loadu_si128((__m128i *)(ref + iy * stride + ix4 - 7));
         //const __m128i src2 = _mm_loadu_si128((__m128i *)(ref + iy * stride + ix4 + 1));
-        const __m128i src  = load_ref_2buffer(&ref8b[iy * stride8b + ix4 - 7], &ref2b[iy * stride2b + ix4 - 7]);
-        const __m128i src2 = load_ref_2buffer(&ref8b[iy * stride8b + ix4 + 1], &ref2b[iy * stride2b + ix4 + 1]);
+        const __m128i src  = _mm_loadu_si128((const __m128i*)&samples[iy * stride + ix4 - 7]);
+        const __m128i src2 = _mm_loadu_si128((const __m128i*)&samples[iy * stride + ix4 + 1]);
 
         highbd_horiz_filter(&src, &src2, tmp, sx, alpha, k, offset_bits_horiz, reduce_bits_horiz);
     }
 }
 
-static INLINE void svt_highbd_prepare_warp_horizontal_filter(const uint8_t* ref8b, const uint8_t* ref2b, __m128i* tmp,
-                                                             int stride8b, int stride2b, int32_t ix4, int32_t iy4,
-                                                             int32_t sx4, int alpha, int beta, int p_height, int height,
-                                                             int i, const int offset_bits_horiz,
-                                                             const int reduce_bits_horiz) {
+static INLINE void svt_highbd_prepare_warp_horizontal_filter(const uint16_t* samples, __m128i* tmp, int stride,
+                                                             int32_t ix4, int32_t iy4, int32_t sx4, int alpha, int beta,
+                                                             int p_height, int height, int i,
+                                                             const int offset_bits_horiz, const int reduce_bits_horiz) {
     if (alpha == 0 && beta == 0) {
-        svt_highbd_warp_horizontal_filter_alpha0_beta0(ref8b,
-                                                       ref2b,
+        svt_highbd_warp_horizontal_filter_alpha0_beta0(samples,
                                                        tmp,
-                                                       stride8b,
-                                                       stride2b,
+                                                       stride,
                                                        ix4,
                                                        iy4,
                                                        sx4,
@@ -1058,11 +1043,9 @@ static INLINE void svt_highbd_prepare_warp_horizontal_filter(const uint8_t* ref8
     }
 
     else if (alpha == 0 && beta != 0) {
-        svt_highbd_warp_horizontal_filter_alpha0(ref8b,
-                                                 ref2b,
+        svt_highbd_warp_horizontal_filter_alpha0(samples,
                                                  tmp,
-                                                 stride8b,
-                                                 stride2b,
+                                                 stride,
                                                  ix4,
                                                  iy4,
                                                  sx4,
@@ -1076,11 +1059,9 @@ static INLINE void svt_highbd_prepare_warp_horizontal_filter(const uint8_t* ref8
     }
 
     else if (alpha != 0 && beta == 0) {
-        svt_highbd_warp_horizontal_filter_beta0(ref8b,
-                                                ref2b,
+        svt_highbd_warp_horizontal_filter_beta0(samples,
                                                 tmp,
-                                                stride8b,
-                                                stride2b,
+                                                stride,
                                                 ix4,
                                                 iy4,
                                                 sx4,
@@ -1092,11 +1073,9 @@ static INLINE void svt_highbd_prepare_warp_horizontal_filter(const uint8_t* ref8
                                                 offset_bits_horiz,
                                                 reduce_bits_horiz);
     } else {
-        svt_highbd_warp_horizontal_filter(ref8b,
-                                          ref2b,
+        svt_highbd_warp_horizontal_filter(samples,
                                           tmp,
-                                          stride8b,
-                                          stride2b,
+                                          stride,
                                           ix4,
                                           iy4,
                                           sx4,
@@ -1110,11 +1089,10 @@ static INLINE void svt_highbd_prepare_warp_horizontal_filter(const uint8_t* ref8
     }
 }
 
-void svt_av1_highbd_warp_affine_sse4_1(const int32_t* mat, const uint8_t* ref8b, const uint8_t* ref2b, int width,
-                                       int height, int stride8b, int stride2b, uint16_t* pred, int p_col, int p_row,
-                                       int p_width, int p_height, int p_stride, int subsampling_x, int subsampling_y,
-                                       int bd, ConvolveParams* conv_params, int16_t alpha, int16_t beta, int16_t gamma,
-                                       int16_t delta) {
+void svt_av1_highbd_warp_affine_sse4_1(const int32_t* mat, const uint16_t* samples, int width, int height, int stride,
+                                       uint16_t* pred, int p_col, int p_row, int p_width, int p_height, int p_stride,
+                                       int subsampling_x, int subsampling_y, int bd, ConvolveParams* conv_params,
+                                       int16_t alpha, int16_t beta, int16_t gamma, int16_t delta) {
     __m128i   tmp[15];
     int       i, j, k;
     const int reduce_bits_horiz = conv_params->round_0 + AOMMAX(bd + FILTER_BITS - conv_params->round_0 - 14, 0);
@@ -1188,9 +1166,9 @@ void svt_av1_highbd_warp_affine_sse4_1(const int32_t* mat, const uint8_t* ref8b,
                     } else if (iy > height - 1) {
                         iy = height - 1;
                     }
-                    uint16_t ref_val = (ref8b[iy * stride8b] << 2) | ((ref2b[iy * stride2b] >> 6) & 3);
+                    uint16_t ref_val = samples[iy * stride];
                     tmp[k + 7]       = _mm_set1_epi16((1 << (bd + FILTER_BITS - reduce_bits_horiz - 1)) +
-                                                      ref_val * (1 << (FILTER_BITS - reduce_bits_horiz)));
+                                                ref_val * (1 << (FILTER_BITS - reduce_bits_horiz)));
                 }
             } else if (ix4 >= width + 6) {
                 for (k = -7; k < AOMMIN(8, p_height - i); ++k) {
@@ -1200,64 +1178,14 @@ void svt_av1_highbd_warp_affine_sse4_1(const int32_t* mat, const uint8_t* ref8b,
                     } else if (iy > height - 1) {
                         iy = height - 1;
                     }
-                    uint16_t ref_val = (ref8b[iy * stride8b + (width - 1)] << 2) |
-                        ((ref2b[iy * stride2b + (width - 1)] >> 6) & 3);
-                    tmp[k + 7] = _mm_set1_epi16((1 << (bd + FILTER_BITS - reduce_bits_horiz - 1)) +
+                    uint16_t ref_val = samples[iy * stride + (width - 1)];
+                    tmp[k + 7]       = _mm_set1_epi16((1 << (bd + FILTER_BITS - reduce_bits_horiz - 1)) +
                                                 ref_val * (1 << (FILTER_BITS - reduce_bits_horiz)));
                 }
-            } else if (((ix4 - 7) < 0) || ((ix4 + 9) > width)) {
-                const int out_of_boundary_left  = -(ix4 - 6);
-                const int out_of_boundary_right = (ix4 + 8) - width;
-
-                for (k = -7; k < AOMMIN(8, p_height - i); ++k) {
-                    int iy = iy4 + k;
-                    if (iy < 0) {
-                        iy = 0;
-                    } else if (iy > height - 1) {
-                        iy = height - 1;
-                    }
-                    int sx = sx4 + beta * (k + 4);
-
-                    // Load source pixels
-                    //const __m128i src  = _mm_loadu_si128((__m128i *)(ref + iy * stride + ix4 - 7));
-                    //const __m128i src2 = _mm_loadu_si128((__m128i *)(ref + iy * stride + ix4 + 1));
-                    const __m128i src  = load_ref_2buffer(&ref8b[iy * stride8b + ix4 - 7],
-                                                          &ref2b[iy * stride2b + ix4 - 7]);
-                    const __m128i src2 = load_ref_2buffer(&ref8b[iy * stride8b + ix4 + 1],
-                                                          &ref2b[iy * stride2b + ix4 + 1]);
-
-                    const __m128i src_01  = _mm_shuffle_epi8(src, _mm_loadu_si128((__m128i*)warp_highbd_arrange_bytes));
-                    const __m128i src2_01 = _mm_shuffle_epi8(src2,
-                                                             _mm_loadu_si128((__m128i*)warp_highbd_arrange_bytes));
-
-                    __m128i src_lo = _mm_unpacklo_epi64(src_01, src2_01);
-                    __m128i src_hi = _mm_unpackhi_epi64(src_01, src2_01);
-
-                    if (out_of_boundary_left >= 0) {
-                        const __m128i shuffle_reg_left = _mm_loadu_si128((__m128i*)warp_pad_left[out_of_boundary_left]);
-                        src_lo                         = _mm_shuffle_epi8(src_lo, shuffle_reg_left);
-                        src_hi                         = _mm_shuffle_epi8(src_hi, shuffle_reg_left);
-                    }
-
-                    if (out_of_boundary_right >= 0) {
-                        const __m128i shuffle_reg_right = _mm_loadu_si128(
-                            (__m128i*)warp_pad_right[out_of_boundary_right]);
-                        src_lo = _mm_shuffle_epi8(src_lo, shuffle_reg_right);
-                        src_hi = _mm_shuffle_epi8(src_hi, shuffle_reg_right);
-                    }
-
-                    const __m128i src_padded  = _mm_unpacklo_epi8(src_lo, src_hi);
-                    const __m128i src2_padded = _mm_unpackhi_epi8(src_lo, src_hi);
-
-                    highbd_horiz_filter(
-                        &src_padded, &src2_padded, tmp, sx, alpha, k, offset_bits_horiz, reduce_bits_horiz);
-                }
             } else {
-                svt_highbd_prepare_warp_horizontal_filter(ref8b,
-                                                          ref2b,
+                svt_highbd_prepare_warp_horizontal_filter(samples,
                                                           tmp,
-                                                          stride8b,
-                                                          stride2b,
+                                                          stride,
                                                           ix4,
                                                           iy4,
                                                           sx4,

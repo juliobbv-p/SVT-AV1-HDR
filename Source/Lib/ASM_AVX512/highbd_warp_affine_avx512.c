@@ -91,15 +91,6 @@ static INLINE __m512i warp_sum(__m512i p0, __m512i p1, __m512i p2, __m512i p3, c
     return _mm512_add_epi32(_mm512_add_epi32(lo, hi), _mm512_set1_epi32(bias));
 }
 
-static INLINE __m256i warp_samples(const uint8_t* hi, const uint8_t* lo, __mmask16 mask, __m128i edge, bool interior) {
-    __m128i a = _mm_maskz_loadu_epi8(mask, hi), b = _mm_maskz_loadu_epi8(mask, lo);
-    if (!interior) {
-        a = _mm_shuffle_epi8(a, edge);
-        b = _mm_shuffle_epi8(b, edge);
-    }
-    return _mm256_srli_epi16(_mm256_set_m128i(_mm_unpackhi_epi8(b, a), _mm_unpacklo_epi8(b, a)), 6);
-}
-
 // The two halves contain (row 0,row 1) and (row 1,row 2) for eight pixels.
 // Build each vertical pair once as consecutive horizontal rows become available.
 static INLINE __m512i vertical_pair(__m256i previous, __m256i next) {
@@ -109,9 +100,9 @@ static INLINE __m512i vertical_pair(__m256i previous, __m256i next) {
     return _mm512_permutexvar_epi16(_mm512_loadu_si512(indices), rows);
 }
 
-static void warp_affine_paired_rows(const int32_t* mat, const uint8_t* hi, const uint8_t* lo, int width, int height,
-                                    int hs, int ls, uint16_t* pred, int pc, int pr, int pw, int ph, int ps, int sxsub,
-                                    int sysub, int bd, ConvolveParams* p, int16_t alpha, int16_t beta, int16_t gamma,
+static void warp_affine_paired_rows(const int32_t* mat, const uint16_t* samples, int width, int height, int stride,
+                                    uint16_t* pred, int pc, int pr, int pw, int ph, int ps, int sxsub, int sysub,
+                                    int bd, ConvolveParams* p, int16_t alpha, int16_t beta, int16_t gamma,
                                     int16_t delta) {
     svt_run_once(&filter_once, init_filter_pairs);
     const WarpPhases horizontal = warp_phases(alpha, beta, 16), vertical = warp_phases(gamma, delta, 8);
@@ -135,19 +126,10 @@ static void warp_affine_paired_rows(const int32_t* mat, const uint8_t* hi, const
             const int frac = (1 << WARPEDMODEL_PREC_BITS) - 1, keep = ~((1 << WARP_PARAM_REDUCE_BITS) - 1);
             const int sx = ((cx & frac) - 4 * (alpha + beta)) & keep, sy = ((cy & frac) - 4 * (gamma + delta)) & keep;
             const int h = AOMMIN(8, ph - y), w = AOMMIN(8, pw - x);
-            const __mmask8  mask = (1u << w) - 1;
-            __m512i         pairs[8];
-            __m256i         previous = _mm256_setzero_si256();
-            const int       column   = clamp(ix, 0, AOMMAX(0, width - 16));
-            const __mmask16 loadmask = width >= 16 ? UINT16_MAX : (1u << width) - 1;
-            const bool      interior = ix == column && width >= 16;
-            const __m128i   edge     = _mm_min_epi8(
-                _mm_set1_epi8(AOMMIN(width, 16) - 1),
-                _mm_max_epi8(_mm_setzero_si128(),
-                             _mm_add_epi8(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
-                                          _mm_set1_epi8(clamp(ix - column, -15, 15)))));
-
-            __m512i wx[4], wy[4];
+            const __mmask8 mask = (1u << w) - 1;
+            __m512i        pairs[8];
+            __m256i        previous = _mm256_setzero_si256();
+            __m512i        wx[4], wy[4];
             for (int group = 0; group < h + 7; group += horizontal.rows) {
                 const WarpFilterWindow top   = warp_window(sx + (group - 3) * beta, horizontal);
                 __m256i                pos_x = top.position;
@@ -157,34 +139,28 @@ static void warp_affine_paired_rows(const int32_t* mat, const uint8_t* hi, const
                     __m256i   v;
                     if (ix + 14 <= 0 || ix >= width - 1) {
                         const int edge = ix < 0 ? 0 : width - 1;
-                        const int a    = (hi[y0 * hs + edge] << 2) | (lo[y0 * ls + edge] >> 6);
-                        const int b    = (hi[y1 * hs + edge] << 2) | (lo[y1 * ls + edge] >> 6);
+                        const int a    = samples[y0 * stride + edge];
+                        const int b    = samples[y1 * stride + edge];
                         v              = _mm256_set_m128i(
                             _mm_set1_epi16(ROUND_POWER_OF_TWO((1 << (bd + FILTER_BITS - 1)) + (b << FILTER_BITS), hr)),
                             _mm_set1_epi16(ROUND_POWER_OF_TWO((1 << (bd + FILTER_BITS - 1)) + (a << FILTER_BITS), hr)));
                     } else {
-                        const __m256i a = warp_samples(
-                            hi + y0 * hs + column, lo + y0 * ls + column, loadmask, edge, interior);
-                        const __m256i b = warp_samples(
-                            hi + y1 * hs + column, lo + y1 * ls + column, loadmask, edge, interior);
+                        const __m256i a   = _mm256_loadu_si256((const __m256i*)(samples + y0 * stride + ix));
+                        const __m256i b   = _mm256_loadu_si256((const __m256i*)(samples + y1 * stride + ix));
                         const __m512i pix = _mm512_inserti64x4(_mm512_castsi256_si512(a), b, 1);
 
                         if (beta && r > group) {
                             pos_x = _mm256_add_epi16(pos_x, step_x);
                             warp_weights(&top, pos_x, horizontal.size, wx);
                         }
-                        __m512i samples[4];
+                        __m512i taps[4];
                         for (int k = 0; k < 4; ++k) {
-                            samples[k] = _mm512_permutexvar_epi16(_mm512_add_epi16(windows, _mm512_set1_epi16(2 * k)),
-                                                                  pix);
+                            taps[k] = _mm512_permutexvar_epi16(_mm512_add_epi16(windows, _mm512_set1_epi16(2 * k)),
+                                                               pix);
                         }
-                        const __m512i sum = warp_sum(samples[0],
-                                                     samples[1],
-                                                     samples[2],
-                                                     samples[3],
-                                                     wx,
-                                                     (1 << (bd + FILTER_BITS - 1)) + (1 << (hr - 1)));
-                        v                 = _mm512_cvtepi32_epi16(_mm512_sra_epi32(sum, _mm_cvtsi32_si128(hr)));
+                        const __m512i sum = warp_sum(
+                            taps[0], taps[1], taps[2], taps[3], wx, (1 << (bd + FILTER_BITS - 1)) + (1 << (hr - 1)));
+                        v = _mm512_cvtepi32_epi16(_mm512_sra_epi32(sum, _mm_cvtsi32_si128(hr)));
                     }
                     if (r) {
                         pairs[r / 2 - 1] = vertical_pair(previous, v);
@@ -251,10 +227,10 @@ static void warp_affine_paired_rows(const int32_t* mat, const uint8_t* hi, const
     }
 }
 
-void svt_av1_highbd_warp_affine_avx512(const int32_t* mat, const uint8_t* hi, const uint8_t* lo, int width, int height,
-                                       int hs, int ls, uint16_t* pred, int pc, int pr, int pw, int ph, int ps,
-                                       int sxsub, int sysub, int bd, ConvolveParams* p, int16_t alpha, int16_t beta,
-                                       int16_t gamma, int16_t delta) {
+void svt_av1_highbd_warp_affine_avx512(const int32_t* mat, const uint16_t* samples, int width, int height, int stride,
+                                       uint16_t* pred, int pc, int pr, int pw, int ph, int ps, int sxsub, int sysub,
+                                       int bd, ConvolveParams* p, int16_t alpha, int16_t beta, int16_t gamma,
+                                       int16_t delta) {
     // AV1 shear parameters have six low zero bits. Wider phase spans use
     // the eight-column horizontal schedule, which loads whole filter rows.
     const int shear = alpha | beta | gamma | delta;
@@ -262,12 +238,10 @@ void svt_av1_highbd_warp_affine_avx512(const int32_t* mat, const uint8_t* hi, co
         7 * abs(alpha) + abs(beta) > (63 << WARPEDDIFF_PREC_BITS) ||
         7 * abs(gamma) + abs(delta) > (63 << WARPEDDIFF_PREC_BITS)) {
         svt_av1_highbd_warp_affine_avx2(mat,
-                                        hi,
-                                        lo,
+                                        samples,
                                         width,
                                         height,
-                                        hs,
-                                        ls,
+                                        stride,
                                         pred,
                                         pc,
                                         pr,
@@ -285,6 +259,6 @@ void svt_av1_highbd_warp_affine_avx512(const int32_t* mat, const uint8_t* hi, co
         return;
     }
     warp_affine_paired_rows(
-        mat, hi, lo, width, height, hs, ls, pred, pc, pr, pw, ph, ps, sxsub, sysub, bd, p, alpha, beta, gamma, delta);
+        mat, samples, width, height, stride, pred, pc, pr, pw, ph, ps, sxsub, sysub, bd, p, alpha, beta, gamma, delta);
 }
 #endif

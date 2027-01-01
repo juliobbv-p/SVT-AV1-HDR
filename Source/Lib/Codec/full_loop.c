@@ -137,88 +137,33 @@ void svt_aom_highbd_quantize_b_c(const TranLow* coeff_ptr, intptr_t n_coeffs, co
     *eob_ptr = (uint16_t)(eob + 1);
 }
 
+static INLINE void quantize_b(const TranLow* coeff, intptr_t n, const Quantizer* q, TranLow* quant, TranLow* recon,
+                              uint16_t* eob, const ScanOrder* sc, const QuantParam* params, bool highbd) {
+    const bool   qm     = params->qmatrix || params->iqmatrix;
+    SvtQuantizeB kernel = qm ? svt_av1_quantize_b_qm : svt_aom_quantize_b;
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
-void svt_av1_highbd_quantize_b_facade(const TranLow* coeff_ptr, intptr_t n_coeffs, const MacroblockPlane* p,
-                                      TranLow* qcoeff_ptr, TranLow* dqcoeff_ptr, uint16_t* eob_ptr, const ScanOrder* sc,
-                                      const QuantParam* qparam) {
-    const QmVal* qm_ptr  = qparam->qmatrix;
-    const QmVal* iqm_ptr = qparam->iqmatrix;
-    if (qm_ptr || iqm_ptr) {
-        svt_av1_highbd_quantize_b_qm(coeff_ptr,
-                                     n_coeffs,
-                                     p->zbin_qtx,
-                                     p->round_qtx,
-                                     p->quant_qtx,
-                                     p->quant_shift_qtx,
-                                     qcoeff_ptr,
-                                     dqcoeff_ptr,
-                                     p->dequant_qtx,
-                                     eob_ptr,
-                                     sc->scan,
-                                     sc->iscan,
-                                     qm_ptr,
-                                     iqm_ptr,
-                                     qparam->log_scale);
-    } else {
-        svt_aom_highbd_quantize_b(coeff_ptr,
-                                  n_coeffs,
-                                  p->zbin_qtx,
-                                  p->round_qtx,
-                                  p->quant_qtx,
-                                  p->quant_shift_qtx,
-                                  qcoeff_ptr,
-                                  dqcoeff_ptr,
-                                  p->dequant_qtx,
-                                  eob_ptr,
-                                  sc->scan,
-                                  sc->iscan,
-                                  NULL,
-                                  NULL,
-                                  qparam->log_scale);
+    if (highbd) {
+        kernel = qm ? svt_av1_highbd_quantize_b_qm : svt_aom_highbd_quantize_b;
     }
-    assert(qparam->log_scale <= 2);
-}
+#else
+    (void)highbd;
 #endif
-
-static void av1_quantize_b_facade_ii(const TranLow* coeff_ptr, intptr_t n_coeffs, const MacroblockPlane* p,
-                                     TranLow* qcoeff_ptr, TranLow* dqcoeff_ptr, uint16_t* eob_ptr, const ScanOrder* sc,
-                                     const QuantParam* qparam) {
-    const QmVal* qm_ptr  = qparam->qmatrix;
-    const QmVal* iqm_ptr = qparam->iqmatrix;
-    if (qm_ptr || iqm_ptr) {
-        svt_av1_quantize_b_qm(coeff_ptr,
-                              n_coeffs,
-                              p->zbin_qtx,
-                              p->round_qtx,
-                              p->quant_qtx,
-                              p->quant_shift_qtx,
-                              qcoeff_ptr,
-                              dqcoeff_ptr,
-                              p->dequant_qtx,
-                              eob_ptr,
-                              sc->scan,
-                              sc->iscan,
-                              qm_ptr,
-                              iqm_ptr,
-                              qparam->log_scale);
-    } else {
-        svt_aom_quantize_b(coeff_ptr,
-                           n_coeffs,
-                           p->zbin_qtx,
-                           p->round_qtx,
-                           p->quant_qtx,
-                           p->quant_shift_qtx,
-                           qcoeff_ptr,
-                           dqcoeff_ptr,
-                           p->dequant_qtx,
-                           eob_ptr,
-                           sc->scan,
-                           sc->iscan,
-                           NULL,
-                           NULL,
-                           qparam->log_scale);
-    }
-    assert(qparam->log_scale <= 2);
+    assert(params->log_scale <= 2);
+    kernel(coeff,
+           n,
+           q->zbin_qtx,
+           q->round_qtx,
+           q->quant_qtx,
+           q->quant_shift_qtx,
+           quant,
+           recon,
+           q->dequant_qtx,
+           eob,
+           sc->scan,
+           sc->iscan,
+           params->qmatrix,
+           params->iqmatrix,
+           params->log_scale);
 }
 
 static void quantize_fp_helper_c(const TranLow* coeff_ptr, intptr_t n_coeffs, const int16_t* zbin_ptr,
@@ -461,117 +406,70 @@ void svt_av1_quantize_fp_64x64_c(const TranLow* coeff_ptr, intptr_t n_coeffs, co
                          2);
 }
 
-void svt_av1_quantize_fp_facade(const TranLow* coeff_ptr, intptr_t n_coeffs, const MacroblockPlane* p,
-                                TranLow* qcoeff_ptr, TranLow* dqcoeff_ptr, uint16_t* eob_ptr, const ScanOrder* sc,
-                                const QuantParam* qparam) {
-    const QmVal* qm_ptr  = qparam->qmatrix;
-    const QmVal* iqm_ptr = qparam->iqmatrix;
-
-    if (qm_ptr || iqm_ptr) {
-        svt_av1_quantize_fp_qm(coeff_ptr,
-                               n_coeffs,
-                               p->zbin_qtx,
-                               p->round_fp_qtx,
-                               p->quant_fp_qtx,
-                               p->quant_shift_qtx,
-                               qcoeff_ptr,
-                               dqcoeff_ptr,
-                               p->dequant_qtx,
-                               eob_ptr,
-                               sc->scan,
-                               sc->iscan,
-                               qm_ptr,
-                               iqm_ptr,
-                               qparam->log_scale);
-    } else {
-        switch (qparam->log_scale) {
-        case 0:
-            svt_av1_quantize_fp(coeff_ptr,
-                                n_coeffs,
-                                p->zbin_qtx,
-                                p->round_fp_qtx,
-                                p->quant_fp_qtx,
-                                p->quant_shift_qtx,
-                                qcoeff_ptr,
-                                dqcoeff_ptr,
-                                p->dequant_qtx,
-                                eob_ptr,
-                                sc->scan,
-                                sc->iscan);
-            break;
-        case 1:
-            svt_av1_quantize_fp_32x32(coeff_ptr,
-                                      n_coeffs,
-                                      p->zbin_qtx,
-                                      p->round_fp_qtx,
-                                      p->quant_fp_qtx,
-                                      p->quant_shift_qtx,
-                                      qcoeff_ptr,
-                                      dqcoeff_ptr,
-                                      p->dequant_qtx,
-                                      eob_ptr,
-                                      sc->scan,
-                                      sc->iscan);
-            break;
-        case 2:
-            svt_av1_quantize_fp_64x64(coeff_ptr,
-                                      n_coeffs,
-                                      p->zbin_qtx,
-                                      p->round_fp_qtx,
-                                      p->quant_fp_qtx,
-                                      p->quant_shift_qtx,
-                                      qcoeff_ptr,
-                                      dqcoeff_ptr,
-                                      p->dequant_qtx,
-                                      eob_ptr,
-                                      sc->scan,
-                                      sc->iscan);
-            break;
-        default:
-            assert(0);
-        }
-    }
-}
-
+static INLINE void quantize_fp(const TranLow* coeff, intptr_t n, const Quantizer* q, TranLow* quant, TranLow* recon,
+                               uint16_t* eob, const ScanOrder* sc, const QuantParam* params, bool highbd) {
+    SvtQuantizeFpQm kernel = svt_av1_quantize_fp_qm;
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
-void svt_av1_highbd_quantize_fp_facade(const TranLow* coeff_ptr, intptr_t n_coeffs, const MacroblockPlane* p,
-                                       TranLow* qcoeff_ptr, TranLow* dqcoeff_ptr, uint16_t* eob_ptr,
-                                       const ScanOrder* sc, const QuantParam* qparam) {
-    const QmVal* qm_ptr  = qparam->qmatrix;
-    const QmVal* iqm_ptr = qparam->iqmatrix;
-    if (qm_ptr != NULL && iqm_ptr != NULL) {
-        svt_av1_highbd_quantize_fp_qm(coeff_ptr,
-                                      n_coeffs,
-                                      p->zbin_qtx,
-                                      p->round_fp_qtx,
-                                      p->quant_fp_qtx,
-                                      p->quant_shift_qtx,
-                                      qcoeff_ptr,
-                                      dqcoeff_ptr,
-                                      p->dequant_qtx,
-                                      eob_ptr,
-                                      sc->scan,
-                                      sc->iscan,
-                                      qm_ptr,
-                                      iqm_ptr,
-                                      qparam->log_scale);
-    } else {
-        svt_av1_highbd_quantize_fp(coeff_ptr,
-                                   n_coeffs,
-                                   p->zbin_qtx,
-                                   p->round_fp_qtx,
-                                   p->quant_fp_qtx,
-                                   p->quant_shift_qtx,
-                                   qcoeff_ptr,
-                                   dqcoeff_ptr,
-                                   p->dequant_qtx,
-                                   eob_ptr,
-                                   sc->scan,
-                                   sc->iscan,
-                                   qparam->log_scale);
+    if (highbd) {
+        if (!params->qmatrix || !params->iqmatrix) {
+            svt_av1_highbd_quantize_fp(coeff,
+                                       n,
+                                       q->zbin_qtx,
+                                       q->round_fp_qtx,
+                                       q->quant_fp_qtx,
+                                       q->quant_shift_qtx,
+                                       quant,
+                                       recon,
+                                       q->dequant_qtx,
+                                       eob,
+                                       sc->scan,
+                                       sc->iscan,
+                                       params->log_scale);
+            return;
+        }
+        kernel = svt_av1_highbd_quantize_fp_qm;
     }
-}
+#else
+    (void)highbd;
 #endif
+    if (!params->qmatrix && !params->iqmatrix) {
+        assert(params->log_scale <= 2);
+        SvtQuantizeFp fp = svt_av1_quantize_fp;
+        if (params->log_scale == 1) {
+            fp = svt_av1_quantize_fp_32x32;
+        } else if (params->log_scale == 2) {
+            fp = svt_av1_quantize_fp_64x64;
+        }
+        fp(coeff,
+           n,
+           q->zbin_qtx,
+           q->round_fp_qtx,
+           q->quant_fp_qtx,
+           q->quant_shift_qtx,
+           quant,
+           recon,
+           q->dequant_qtx,
+           eob,
+           sc->scan,
+           sc->iscan);
+        return;
+    }
+    kernel(coeff,
+           n,
+           q->zbin_qtx,
+           q->round_fp_qtx,
+           q->quant_fp_qtx,
+           q->quant_shift_qtx,
+           quant,
+           recon,
+           q->dequant_qtx,
+           eob,
+           sc->scan,
+           sc->iscan,
+           params->qmatrix,
+           params->iqmatrix,
+           params->log_scale);
+}
 
 void svt_av1_highbd_quantize_fp_qm_c(const TranLow* coeff_ptr, intptr_t count, const int16_t* zbin_ptr,
                                      const int16_t* round_ptr, const int16_t* quant_ptr, const int16_t* quant_shift_ptr,
@@ -1232,8 +1130,8 @@ static INLINE void update_coeff_eob_fast(uint16_t* eob, int shift, const int16_t
     *eob = eob_out;
 }
 
-static void svt_fast_optimize_b(const TranLow* coeff_ptr, const MacroblockPlane* p, TranLow* qcoeff_ptr,
-                                TranLow* dqcoeff_ptr, uint16_t* eob, TxSize tx_size, TxType tx_type)
+static void svt_fast_optimize_b(const TranLow* coeff_ptr, const Quantizer* p, TranLow* qcoeff_ptr, TranLow* dqcoeff_ptr,
+                                uint16_t* eob, TxSize tx_size, TxType tx_type)
 
 {
     const ScanOrder* const scan_order = get_scan_order(tx_size, tx_type);
@@ -1242,8 +1140,22 @@ static void svt_fast_optimize_b(const TranLow* coeff_ptr, const MacroblockPlane*
     update_coeff_eob_fast(eob, shift, p->dequant_qtx, scan, coeff_ptr, qcoeff_ptr, dqcoeff_ptr);
 }
 
+// Decreasing a level changes the reconstruction by at least dequant >> shift.
+// It can only reduce distortion if the overshoot exceeds half that step.
+static INLINE bool may_lower_level(const TranLow* coeff, const TranLow* q, const TranLow* dq, int eob,
+                                   const int16_t* scan, int shift, const int16_t* dequant, const QmVal* iqm) {
+    const int end = eob - (abs(q[scan[eob - 1]]) == 1);
+    for (int si = 0; si < end; si++) {
+        const int i = scan[si];
+        if (abs(dq[i]) - abs(coeff[i]) > (get_dqv(dequant, i, iqm) >> (shift + 1))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void svt_av1_optimize_b(PictureControlSet* pcs, ModeDecisionContext* ctx, int16_t txb_skip_context,
-                               int16_t dc_sign_context, const TranLow* coeff_ptr, const MacroblockPlane* p,
+                               int16_t dc_sign_context, const TranLow* coeff_ptr, const Quantizer* p,
                                TranLow* qcoeff_ptr, TranLow* dqcoeff_ptr, uint16_t* eob, const QuantParam* qparam,
                                TxSize tx_size, TxType tx_type, bool is_inter, uint8_t use_sharpness,
                                uint8_t delta_q_present, uint8_t picture_qp, uint32_t lambda, int plane,
@@ -1261,15 +1173,9 @@ static void svt_av1_optimize_b(PictureControlSet* pcs, ModeDecisionContext* ctx,
     const int              height     = get_txb_high(tx_size);
     assert(width == (1 << bwl));
     assert(txs_ctx < TX_SIZES);
-    const LvMapCoeffCost* txb_costs      = &ctx->md_rate_est_ctx->coeff_fac_bits[txs_ctx][plane_type];
-    const int             eob_multi_size = txsize_log2_minus4[tx_size];
-    const LvMapEobCost*   txb_eob_costs  = &ctx->md_rate_est_ctx->eob_frac_bits[eob_multi_size][plane_type];
-    const int             non_skip_cost  = txb_costs->txb_skip_cost[txb_skip_context][0];
-    const int             skip_cost      = txb_costs->txb_skip_cost[txb_skip_context][1];
-    const int             eob_cost       = get_eob_cost(*eob, txb_eob_costs, txb_costs, tx_class);
-    int                   rweight        = 100;
-    const int32_t         sharpness_val  = CLIP3(0, 7, pcs->scs->static_config.sharpness);
-    const int             rshift         = MAX(2, (int)sharpness_val);
+    int           rweight       = 100;
+    const int32_t sharpness_val = CLIP3(0, 7, pcs->scs->static_config.sharpness);
+    const int     rshift        = MAX(2, (int)sharpness_val);
     //sharp-tx is now available on every tune
     //including tune PSNR and SSIM derived based tunes
     if ((use_sharpness || pcs->scs->static_config.sharp_tx == 1) && delta_q_present && plane == 0) {
@@ -1286,8 +1192,22 @@ static void svt_av1_optimize_b(PictureControlSet* pcs, ModeDecisionContext* ctx,
         rweight = 10;
     }
 
-    const int64_t  rdmult = (((((int64_t)lambda * plane_rd_mult[is_inter][plane_type]) * rweight) / 100) + 2) >> rshift;
-    uint8_t* const levels = set_levels(ctx->md_levels_buf, width, height);
+    const int64_t rdmult = (((((int64_t)lambda * plane_rd_mult[is_inter][plane_type]) * rweight) / 100) + 2) >> rshift;
+    // With zero rate weight and a fixed EOB, only distortion can improve.
+    // Keep the normal search for a truncated scan.
+    if (!rdmult && sharpness && !ctx->rdoq_ctrls.cut_off_num &&
+        (int)ctx->mds_fast_coeff_est_level - (int)ctx->mds_subres_step <= 1 &&
+        !may_lower_level(coeff_ptr, qcoeff_ptr, dqcoeff_ptr, *eob, scan, shift, p->dequant_qtx, qparam->iqmatrix)) {
+        return;
+    }
+
+    const LvMapCoeffCost* txb_costs      = &ctx->md_rate_est_ctx->coeff_fac_bits[txs_ctx][plane_type];
+    const int             eob_multi_size = txsize_log2_minus4[tx_size];
+    const LvMapEobCost*   txb_eob_costs  = &ctx->md_rate_est_ctx->eob_frac_bits[eob_multi_size][plane_type];
+    const int             non_skip_cost  = txb_costs->txb_skip_cost[txb_skip_context][0];
+    const int             skip_cost      = txb_costs->txb_skip_cost[txb_skip_context][1];
+    const int             eob_cost       = get_eob_cost(*eob, txb_eob_costs, txb_costs, tx_class);
+    uint8_t* const        levels         = set_levels(ctx->md_levels_buf, width, height);
 
     if (*eob > 1) {
         svt_av1_txb_init_levels(qcoeff_ptr, width, get_levels_rows(scan, *eob, bwl, height, tx_class), levels);
@@ -1536,106 +1456,34 @@ static INLINE TxSize aom_av1_get_adjusted_tx_size(TxSize tx_size) {
     }
 }
 
+static INLINE QuantParam get_quant_params(const PictureParentControlSet* ppcs, int plane, TxSize txsize,
+                                          TxType tx_type) {
+    const QuantizationParams* qp = &ppcs->frm_hdr.quantization_params;
+    const int    level           = (IS_2D_TRANSFORM(tx_type) && qp->using_qmatrix) ? qp->qm[plane] : NUM_QM_LEVELS - 1;
+    const TxSize adjusted        = aom_av1_get_adjusted_tx_size(txsize);
+    QuantParam   params          = {av1_get_tx_scale_tab[txsize],
+                                    txsize,
+                                    ppcs->gqmatrix[level][plane][adjusted],
+                                    ppcs->giqmatrix[level][plane][adjusted]};
+    return params;
+}
+
 void svt_aom_quantize_inv_quantize_light(PictureControlSet* pcs, int32_t* coeff, int32_t* quant_coeff,
                                          int32_t* recon_coeff, uint32_t qindex, TxSize txsize, uint16_t* eob,
                                          uint32_t bit_depth, TxType tx_type) {
-    EncodeContext* enc_ctx = pcs->scs->enc_ctx;
-
-    uint32_t q_index = qindex;
-
-    const ScanOrder* const scan_order = get_scan_order(txsize, tx_type);
-
-    const int32_t n_coeffs = av1_get_max_eob(txsize);
-
-    int32_t qmatrix_level = (IS_2D_TRANSFORM(tx_type) && pcs->ppcs->frm_hdr.quantization_params.using_qmatrix)
-
-        ? pcs->ppcs->frm_hdr.quantization_params.qm[PLANE_Y]
-
-        : NUM_QM_LEVELS - 1;
-
-    TxSize adjusted_tx_size = aom_av1_get_adjusted_tx_size(txsize);
-
-    const QmVal* q_matrix = pcs->ppcs->gqmatrix[qmatrix_level][PLANE_Y][adjusted_tx_size];
-
-    const QmVal* iq_matrix = pcs->ppcs->giqmatrix[qmatrix_level][PLANE_Y][adjusted_tx_size];
-
-    if (q_matrix == NULL && iq_matrix == NULL) {
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-        if (bit_depth > EB_EIGHT_BIT) {
-            svt_aom_highbd_quantize_b((TranLow*)coeff,
-                                      n_coeffs,
-                                      enc_ctx->quants_bd.y_zbin[q_index],
-                                      enc_ctx->quants_bd.y_round[q_index],
-                                      enc_ctx->quants_bd.y_quant[q_index],
-                                      enc_ctx->quants_bd.y_quant_shift[q_index],
-                                      quant_coeff,
-                                      (TranLow*)recon_coeff,
-                                      enc_ctx->deq_bd.v_dequant_qtx[q_index],
-                                      eob,
-                                      scan_order->scan,
-                                      scan_order->iscan,
-                                      q_matrix,
-                                      iq_matrix,
-                                      av1_get_tx_scale_tab[txsize]);
-        } else
-#else
-        UNUSED(bit_depth);
-#endif
-        {
-            svt_aom_quantize_b((TranLow*)coeff,
-                               n_coeffs,
-                               enc_ctx->quants_8bit.v_zbin[q_index],
-                               enc_ctx->quants_8bit.v_round[q_index],
-                               enc_ctx->quants_8bit.v_quant[q_index],
-                               enc_ctx->quants_8bit.v_quant_shift[q_index],
-                               quant_coeff,
-                               (TranLow*)recon_coeff,
-                               enc_ctx->deq_8bit.y_dequant_qtx[q_index],
-                               eob,
-                               scan_order->scan,
-                               scan_order->iscan,
-                               q_matrix,
-                               iq_matrix,
-                               av1_get_tx_scale_tab[txsize]);
-        }
-    } else {
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-        if (bit_depth > EB_EIGHT_BIT) {
-            svt_av1_highbd_quantize_b_qm((TranLow*)coeff,
-                                         n_coeffs,
-                                         enc_ctx->quants_bd.y_zbin[q_index],
-                                         enc_ctx->quants_bd.y_round[q_index],
-                                         enc_ctx->quants_bd.y_quant[q_index],
-                                         enc_ctx->quants_bd.y_quant_shift[q_index],
-                                         quant_coeff,
-                                         (TranLow*)recon_coeff,
-                                         enc_ctx->deq_bd.v_dequant_qtx[q_index],
-                                         eob,
-                                         scan_order->scan,
-                                         scan_order->iscan,
-                                         q_matrix,
-                                         iq_matrix,
-                                         av1_get_tx_scale_tab[txsize]);
-        } else
-#endif
-        {
-            svt_av1_quantize_b_qm((TranLow*)coeff,
-                                  n_coeffs,
-                                  enc_ctx->quants_8bit.v_zbin[q_index],
-                                  enc_ctx->quants_8bit.v_round[q_index],
-                                  enc_ctx->quants_8bit.v_quant[q_index],
-                                  enc_ctx->quants_8bit.v_quant_shift[q_index],
-                                  quant_coeff,
-                                  (TranLow*)recon_coeff,
-                                  enc_ctx->deq_8bit.y_dequant_qtx[q_index],
-                                  eob,
-                                  scan_order->scan,
-                                  scan_order->iscan,
-                                  q_matrix,
-                                  iq_matrix,
-                                  av1_get_tx_scale_tab[txsize]);
-        }
-    }
+    const EncodeContext* enc_ctx = pcs->scs->enc_ctx;
+    const bool           highbd  = CONFIG_ENABLE_HIGH_BIT_DEPTH && bit_depth > EB_EIGHT_BIT;
+    const Quantizer*     table   = highbd ? enc_ctx->quants_bd : enc_ctx->quants_8bit;
+    const QuantParam     params  = get_quant_params(pcs->ppcs, PLANE_Y, txsize, tx_type);
+    quantize_b(coeff,
+               av1_get_max_eob(txsize),
+               &table[qindex],
+               quant_coeff,
+               recon_coeff,
+               eob,
+               get_scan_order(txsize, tx_type),
+               &params,
+               highbd);
 }
 
 // See av1_get_txb_entropy_context in libaom. Reference: sum |quant_coeff| over the eob coded coeffs
@@ -1812,77 +1660,22 @@ static INLINE uint8_t compute_cul_level_fast(const int16_t* const scan, const in
     return (uint8_t)cul_level;
 }
 
-// Sequence tables have zero deltas and are shared by concurrent pictures.
-// Select AC lanes from one row and DC from another without modifying the tables.
-void svt_aom_get_quantizer(const Quants* quants, const Dequants* deq, int plane, int dc_index, int ac_index,
-                           int16_t params[7][8], MacroblockPlane* result) {
-    assert(plane >= PLANE_Y && plane <= PLANE_V);
-    assert(dc_index >= 0 && dc_index < QINDEX_RANGE && ac_index >= 0 && ac_index < QINDEX_RANGE);
-    const int16_t* ac[7];
-    const int16_t* dc[7];
-    if (plane == 0) {
-        ac[0] = quants->y_quant[ac_index];
-        dc[0] = quants->y_quant[dc_index];
-        ac[1] = quants->y_quant_fp[ac_index];
-        dc[1] = quants->y_quant_fp[dc_index];
-        ac[2] = quants->y_round_fp[ac_index];
-        dc[2] = quants->y_round_fp[dc_index];
-        ac[3] = quants->y_quant_shift[ac_index];
-        dc[3] = quants->y_quant_shift[dc_index];
-        ac[4] = quants->y_zbin[ac_index];
-        dc[4] = quants->y_zbin[dc_index];
-        ac[5] = quants->y_round[ac_index];
-        dc[5] = quants->y_round[dc_index];
-        ac[6] = deq->y_dequant_qtx[ac_index];
-        dc[6] = deq->y_dequant_qtx[dc_index];
-    } else if (plane == 1) {
-        ac[0] = quants->u_quant[ac_index];
-        dc[0] = quants->u_quant[dc_index];
-        ac[1] = quants->u_quant_fp[ac_index];
-        dc[1] = quants->u_quant_fp[dc_index];
-        ac[2] = quants->u_round_fp[ac_index];
-        dc[2] = quants->u_round_fp[dc_index];
-        ac[3] = quants->u_quant_shift[ac_index];
-        dc[3] = quants->u_quant_shift[dc_index];
-        ac[4] = quants->u_zbin[ac_index];
-        dc[4] = quants->u_zbin[dc_index];
-        ac[5] = quants->u_round[ac_index];
-        dc[5] = quants->u_round[dc_index];
-        ac[6] = deq->u_dequant_qtx[ac_index];
-        dc[6] = deq->u_dequant_qtx[dc_index];
-    } else {
-        ac[0] = quants->v_quant[ac_index];
-        dc[0] = quants->v_quant[dc_index];
-        ac[1] = quants->v_quant_fp[ac_index];
-        dc[1] = quants->v_quant_fp[dc_index];
-        ac[2] = quants->v_round_fp[ac_index];
-        dc[2] = quants->v_round_fp[dc_index];
-        ac[3] = quants->v_quant_shift[ac_index];
-        dc[3] = quants->v_quant_shift[dc_index];
-        ac[4] = quants->v_zbin[ac_index];
-        dc[4] = quants->v_zbin[dc_index];
-        ac[5] = quants->v_round[ac_index];
-        dc[5] = quants->v_round[dc_index];
-        ac[6] = deq->v_dequant_qtx[ac_index];
-        dc[6] = deq->v_dequant_qtx[dc_index];
+static INLINE const Quantizer* get_quantizer(const Quantizer* table, int dc_index, int ac_index, Quantizer* mixed) {
+    if (dc_index == ac_index) {
+        return &table[ac_index];
     }
-    if (dc_index != ac_index) {
-        for (int i = 0; i < 7; ++i) {
-            memcpy(params[i], ac[i], sizeof(params[i]));
-            params[i][0] = dc[i][0];
-            ac[i]        = params[i];
-        }
-    }
-    result->quant_qtx       = ac[0];
-    result->quant_fp_qtx    = ac[1];
-    result->round_fp_qtx    = ac[2];
-    result->quant_shift_qtx = ac[3];
-    result->zbin_qtx        = ac[4];
-    result->round_qtx       = ac[5];
-    result->dequant_qtx     = ac[6];
+    *mixed                    = table[ac_index];
+    mixed->quant_qtx[0]       = table[dc_index].quant_qtx[0];
+    mixed->quant_shift_qtx[0] = table[dc_index].quant_shift_qtx[0];
+    mixed->zbin_qtx[0]        = table[dc_index].zbin_qtx[0];
+    mixed->round_qtx[0]       = table[dc_index].round_qtx[0];
+    mixed->quant_fp_qtx[0]    = table[dc_index].quant_fp_qtx[0];
+    mixed->round_fp_qtx[0]    = table[dc_index].round_fp_qtx[0];
+    mixed->dequant_qtx[0]     = table[dc_index].dequant_qtx[0];
+    return mixed;
 }
 
-void svt_av1_perform_noise_normalization(MacroblockPlane* p, QuantParam* qparam, TranLow* coeff_ptr,
+void svt_av1_perform_noise_normalization(const Quantizer* p, QuantParam* qparam, TranLow* coeff_ptr,
                                          TranLow* qcoeff_ptr, TranLow* dqcoeff_ptr, TxSize tx_size, TxType tx_type,
                                          uint16_t* eob, PictureControlSet* pcs) {
     const int              shift              = av1_get_tx_scale_tab[tx_size];
@@ -2014,42 +1807,21 @@ uint8_t svt_aom_quantize_inv_quantize(PictureControlSet* pcs, ModeDecisionContex
     int32_t             plane   = component_type == COMPONENT_LUMA ? PLANE_Y
                                                                    : (component_type == COMPONENT_CHROMA_CB ? PLANE_U : PLANE_V);
 
-    int32_t qmatrix_level = (IS_2D_TRANSFORM(tx_type) && pcs->ppcs->frm_hdr.quantization_params.using_qmatrix)
-        ? pcs->ppcs->frm_hdr.quantization_params.qm[plane]
-        : NUM_QM_LEVELS - 1;
-
-    TxSize          adjusted_tx_size = aom_av1_get_adjusted_tx_size(txsize);
-    MacroblockPlane candidate_plane;
-    const QmVal*    q_matrix  = pcs->ppcs->gqmatrix[qmatrix_level][plane][adjusted_tx_size];
-    const QmVal*    iq_matrix = pcs->ppcs->giqmatrix[qmatrix_level][plane][adjusted_tx_size];
-    int32_t         q_index   = pcs->ppcs->frm_hdr.delta_q_params.delta_q_present
-        ? qindex
-        : pcs->ppcs->frm_hdr.quantization_params.base_q_idx;
+    QuantParam qparam  = get_quant_params(pcs->ppcs, plane, txsize, tx_type);
+    int32_t    q_index = pcs->ppcs->frm_hdr.delta_q_params.delta_q_present
+           ? qindex
+           : pcs->ppcs->frm_hdr.quantization_params.base_q_idx;
     if (segmentation_qp_offset != 0) {
         q_index = CLIP3(0, 255, q_index + segmentation_qp_offset);
     }
     const QuantizationParams* quant_params = &pcs->ppcs->frm_hdr.quantization_params;
     const int                 dc_index     = CLIP3(0, 255, q_index + quant_params->delta_q_dc[plane]);
     const int                 ac_index     = CLIP3(0, 255, q_index + quant_params->delta_q_ac[plane]);
-    DECLARE_ALIGNED(16, int16_t, local_quant_params[7][8]);
-    svt_aom_get_quantizer(bit_depth == EB_EIGHT_BIT ? &enc_ctx->quants_8bit : &enc_ctx->quants_bd,
-                          bit_depth == EB_EIGHT_BIT ? &enc_ctx->deq_8bit : &enc_ctx->deq_bd,
-                          plane,
-                          dc_index,
-                          ac_index,
-                          local_quant_params,
-                          &candidate_plane);
-
-    const ScanOrder* const scan_order = get_scan_order(txsize, tx_type);
-
-    const int32_t n_coeffs = av1_get_max_eob(txsize);
-
-    QuantParam qparam;
-
-    qparam.log_scale = av1_get_tx_scale_tab[txsize];
-    qparam.tx_size   = txsize;
-    qparam.qmatrix   = q_matrix;
-    qparam.iqmatrix  = iq_matrix;
+    Quantizer                 mixed;
+    const Quantizer*          table      = bit_depth == EB_EIGHT_BIT ? enc_ctx->quants_8bit : enc_ctx->quants_bd;
+    const Quantizer*          q          = get_quantizer(table, dc_index, ac_index, &mixed);
+    const ScanOrder* const    scan_order = get_scan_order(txsize, tx_type);
+    const int32_t             n_coeffs   = av1_get_max_eob(txsize);
 
     bool is_inter = (pred_mode >= NEARESTMV);
     bool perform_rdoq;
@@ -2063,91 +1835,22 @@ uint8_t svt_aom_quantize_inv_quantize(PictureControlSet* pcs, ModeDecisionContex
             perform_rdoq = 0;
         }
     }
+    const bool highbd = bit_depth > EB_EIGHT_BIT ||
+        (is_encode_pass && SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline));
     if (perform_rdoq) {
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-        if ((bit_depth > EB_EIGHT_BIT) || (is_encode_pass && SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline))) {
-            svt_av1_highbd_quantize_fp_facade((TranLow*)coeff,
-                                              n_coeffs,
-                                              &candidate_plane,
-                                              quant_coeff,
-                                              (TranLow*)recon_coeff,
-                                              eob,
-                                              scan_order,
-                                              &qparam);
-        } else
-#endif
-        {
-            svt_av1_quantize_fp_facade((TranLow*)coeff,
-                                       n_coeffs,
-                                       &candidate_plane,
-                                       quant_coeff,
-                                       (TranLow*)recon_coeff,
-                                       eob,
-                                       scan_order,
-                                       &qparam);
-        }
-    } else {
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-        if ((bit_depth > EB_EIGHT_BIT) || (is_encode_pass && SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline))) {
-            svt_av1_highbd_quantize_b_facade((TranLow*)coeff,
-                                             n_coeffs,
-                                             &candidate_plane,
-                                             quant_coeff,
-                                             (TranLow*)recon_coeff,
-                                             eob,
-                                             scan_order,
-                                             &qparam);
-        } else
-#endif
-        {
-            av1_quantize_b_facade_ii((TranLow*)coeff,
-                                     n_coeffs,
-                                     &candidate_plane,
-                                     quant_coeff,
-                                     (TranLow*)recon_coeff,
-                                     eob,
-                                     scan_order,
-                                     &qparam);
-        }
-    }
-    if (perform_rdoq && *eob != 0) {
-        int width  = tx_size_wide[txsize];
-        int height = tx_size_high[txsize];
-        // eob_perc >= th  <=>  eob*100 >= th*(w*h) for positive integers; avoids a per-TU divide.
-        const int eob_scaled = (*eob) * 100;
-        const int wh         = width * height;
-        if (eob_scaled >= ctx->rdoq_ctrls.eob_th * wh) {
-            perform_rdoq = 0;
-        }
-        if (perform_rdoq && (eob_scaled >= ctx->rdoq_ctrls.eob_fast_th * wh)) {
-            svt_fast_optimize_b(
-                (TranLow*)coeff, &candidate_plane, quant_coeff, (TranLow*)recon_coeff, eob, txsize, tx_type);
-        }
-        if (perform_rdoq == 0) {
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-            if ((bit_depth > EB_EIGHT_BIT) ||
-                (is_encode_pass && SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline))) {
-                svt_av1_highbd_quantize_b_facade((TranLow*)coeff,
-                                                 n_coeffs,
-                                                 &candidate_plane,
-                                                 quant_coeff,
-                                                 (TranLow*)recon_coeff,
-                                                 eob,
-                                                 scan_order,
-                                                 &qparam);
-            } else
-#endif
-            {
-                av1_quantize_b_facade_ii((TranLow*)coeff,
-                                         n_coeffs,
-                                         &candidate_plane,
-                                         quant_coeff,
-                                         (TranLow*)recon_coeff,
-                                         eob,
-                                         scan_order,
-                                         &qparam);
+        quantize_fp(coeff, n_coeffs, q, quant_coeff, recon_coeff, eob, scan_order, &qparam, highbd);
+        if (*eob) {
+            const int wh         = tx_size_wide[txsize] * tx_size_high[txsize];
+            const int eob_scaled = *eob * 100;
+            if (eob_scaled >= ctx->rdoq_ctrls.eob_th * wh) {
+                perform_rdoq = false;
+            } else if (eob_scaled >= ctx->rdoq_ctrls.eob_fast_th * wh) {
+                svt_fast_optimize_b(coeff, q, quant_coeff, recon_coeff, eob, txsize, tx_type);
             }
         }
+    }
+    if (!perform_rdoq) {
+        quantize_b(coeff, n_coeffs, q, quant_coeff, recon_coeff, eob, scan_order, &qparam, highbd);
     }
 
     bool light_rdoq = false;
@@ -2171,7 +1874,7 @@ uint8_t svt_aom_quantize_inv_quantize(PictureControlSet* pcs, ModeDecisionContex
                            txb_skip_context,
                            dc_sign_context,
                            (TranLow*)coeff,
-                           &candidate_plane,
+                           q,
                            quant_coeff,
                            (TranLow*)recon_coeff,
                            eob,
@@ -2199,19 +1902,25 @@ uint8_t svt_aom_quantize_inv_quantize(PictureControlSet* pcs, ModeDecisionContex
                            tx_type,
                            lambda,
                            &ctx->coeff_shaving_ctrls,
-                           pcs->scs->static_config.enable_qmpsnr ? q_matrix : NULL);
+                           pcs->scs->static_config.enable_qmpsnr ? qparam.qmatrix : NULL);
         ctx->rdoq_rate_qcoeff = NULL;
     }
 
     if (is_encode_pass && *eob != 0 && tx_type != IDTX && (component_type == COMPONENT_LUMA)) {
         svt_av1_perform_noise_normalization(
-            &candidate_plane, &qparam, (TranLow*)coeff, quant_coeff, (TranLow*)recon_coeff, txsize, tx_type, eob, pcs);
+            q, &qparam, (TranLow*)coeff, quant_coeff, (TranLow*)recon_coeff, txsize, tx_type, eob, pcs);
     }
 
     if (!ctx->rate_est_ctrls.update_skip_ctx_dc_sign_ctx) {
         return 0;
     }
 
+    // Stage 3 requantizes the surviving luma candidates. Earlier stages only need cul_level
+    // for the next transform block, which exists only at nonzero transform depths.
+    if (!is_encode_pass && component_type == COMPONENT_LUMA && ctx->pd_pass == PD_PASS_1 &&
+        (ctx->md_stage == MD_STAGE_1 || ctx->md_stage == MD_STAGE_2) && ctx->tx_depth == 0) {
+        return 0;
+    }
     // Derive cul_level
     return compute_cul_level_fast(scan_order->scan, quant_coeff, n_coeffs, eob);
 }
@@ -2345,18 +2054,17 @@ void svt_aom_full_loop_chroma_light_pd1(PictureControlSet* pcs, ModeDecisionCont
                                 ctx->blk_geom->bheight_uv);
 
         // Cb Transform
-        svt_aom_estimate_transform(pcs,
-                                   ctx,
-                                   &(((int16_t*)cand_bf->residual->u_buffer)[blk_chroma_origin_index]),
-                                   cand_bf->residual->u_stride,
-                                   &(((int32_t*)ctx->tx_coeffs->u_buffer)[0]),
-                                   NOT_USED_VALUE,
-                                   tx_size_uv,
-                                   &ctx->three_quad_energy,
-                                   SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
-                                   cand_bf->cand->transform_type_uv,
-                                   PLANE_TYPE_UV,
-                                   pf_shape);
+        const uint64_t quad_energy = svt_aom_estimate_transform(
+            pcs,
+            ctx,
+            &(((int16_t*)cand_bf->residual->u_buffer)[blk_chroma_origin_index]),
+            cand_bf->residual->u_stride,
+            &(((int32_t*)ctx->tx_coeffs->u_buffer)[0]),
+            tx_size_uv,
+            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
+            cand_bf->cand->transform_type_uv,
+            pf_shape,
+            qmpsnr);
         cand_bf->quant_dc.u[0] = svt_aom_quantize_inv_quantize(
             pcs,
             ctx,
@@ -2395,8 +2103,8 @@ void svt_aom_full_loop_chroma_light_pd1(PictureControlSet* pcs, ModeDecisionCont
             false);
 
         if (qmpsnr && (tx_width_uv == 64 || tx_height_uv == 64)) {
-            cb_full_distortion[0] += ctx->three_quad_energy;
-            cb_full_distortion[1] += ctx->three_quad_energy;
+            cb_full_distortion[0] += quad_energy;
+            cb_full_distortion[1] += quad_energy;
         }
         cb_full_distortion[DIST_CALC_RESIDUAL]   = RIGHT_SIGNED_SHIFT(cb_full_distortion[DIST_CALC_RESIDUAL],
                                                                     chroma_shift);
@@ -2449,18 +2157,17 @@ void svt_aom_full_loop_chroma_light_pd1(PictureControlSet* pcs, ModeDecisionCont
                                 ctx->blk_geom->bwidth_uv,
                                 ctx->blk_geom->bheight_uv);
         // Cr Transform
-        svt_aom_estimate_transform(pcs,
-                                   ctx,
-                                   &(((int16_t*)cand_bf->residual->v_buffer)[blk_chroma_origin_index]),
-                                   cand_bf->residual->v_stride,
-                                   &(((int32_t*)ctx->tx_coeffs->v_buffer)[0]),
-                                   NOT_USED_VALUE,
-                                   tx_size_uv,
-                                   &ctx->three_quad_energy,
-                                   SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
-                                   cand_bf->cand->transform_type_uv,
-                                   PLANE_TYPE_UV,
-                                   pf_shape);
+        const uint64_t quad_energy = svt_aom_estimate_transform(
+            pcs,
+            ctx,
+            &(((int16_t*)cand_bf->residual->v_buffer)[blk_chroma_origin_index]),
+            cand_bf->residual->v_stride,
+            &(((int32_t*)ctx->tx_coeffs->v_buffer)[0]),
+            tx_size_uv,
+            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
+            cand_bf->cand->transform_type_uv,
+            pf_shape,
+            qmpsnr);
         cand_bf->quant_dc.v[0] = svt_aom_quantize_inv_quantize(
             pcs,
             ctx,
@@ -2499,8 +2206,8 @@ void svt_aom_full_loop_chroma_light_pd1(PictureControlSet* pcs, ModeDecisionCont
             false);
 
         if (qmpsnr && (tx_width_uv == 64 || tx_height_uv == 64)) {
-            cr_full_distortion[0] += ctx->three_quad_energy;
-            cr_full_distortion[1] += ctx->three_quad_energy;
+            cr_full_distortion[0] += quad_energy;
+            cr_full_distortion[1] += quad_energy;
         }
         cr_full_distortion[DIST_CALC_RESIDUAL]   = RIGHT_SIGNED_SHIFT(cr_full_distortion[DIST_CALC_RESIDUAL],
                                                                     chroma_shift);
@@ -2541,37 +2248,31 @@ void svt_aom_full_loop_uv(PictureControlSet* pcs, ModeDecisionContext* ctx, Mode
                           uint64_t cb_full_distortion[DIST_TOTAL][DIST_CALC_TOTAL],
                           uint64_t cr_full_distortion[DIST_TOTAL][DIST_CALC_TOTAL], uint64_t* cb_coeff_bits,
                           uint64_t* cr_coeff_bits, bool is_full_loop) {
-    const int             chroma_ss = ctx->subsampling_x;
-    EB_ALIGN(16) uint64_t txb_full_distortion[DIST_TOTAL][3][DIST_CALC_TOTAL];
-    const SsimLevel       ssim_level = ctx->tune_ssim_level;
+    const int       chroma_ss  = ctx->subsampling_x;
+    const SsimLevel ssim_level = ctx->tune_ssim_level;
     if (ssim_level > SSIM_LVL_0) {
         assert(ctx->pd_pass == PD_PASS_1);
         assert(ctx->md_stage == MD_STAGE_3);
     }
     const bool residual_only = svt_aom_skip_intra_pred_dist(ctx->pd_pass, cand_bf->cand);
-    memset(txb_full_distortion[DIST_SSIM], 0, sizeof(txb_full_distortion[DIST_SSIM]));
-    cand_bf->u_has_coeff = 0;
-    cand_bf->v_has_coeff = 0;
-    int16_t* chroma_residual_ptr;
-    uint32_t full_lambda = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? ctx->full_lambda_md[EB_10_BIT_MD]
-                                                             : ctx->full_lambda_md[EB_8_BIT_MD];
-
-    ctx->three_quad_energy = 0;
+    cand_bf->u_has_coeff     = 0;
+    cand_bf->v_has_coeff     = 0;
+    uint32_t full_lambda     = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? ctx->full_lambda_md[EB_10_BIT_MD]
+                                                                 : ctx->full_lambda_md[EB_8_BIT_MD];
 
     const double effective_ac_bias = get_effective_ac_bias(
         pcs->scs->static_config.ac_bias, pcs->slice_type == I_SLICE, pcs->temporal_layer_index);
-    const uint8_t tx_depth     = cand_bf->cand->block_mi.tx_depth;
-    const TxSize  tx_size      = tx_depth_to_tx_size[tx_depth][ctx->blk_geom->bsize];
-    const TxSize  tx_size_uv   = av1_get_max_uv_txsize(ctx->blk_geom->bsize, chroma_ss, chroma_ss);
-    const int     tx_width_uv  = tx_size_wide[tx_size_uv];
-    const int     tx_height_uv = tx_size_high[tx_size_uv];
-    const bool    is_inter = (is_inter_mode(cand_bf->cand->block_mi.mode) || cand_bf->cand->block_mi.use_intrabc) ? true
-                                                                                                                  : false;
-    const bool    multi_uv = svt_aom_multi_uv_tx(ctx->blk_geom->bsize, chroma_ss);
-    const bool    intra_multi_uv = multi_uv && !is_inter;
-    const unsigned uv_depth      = multi_uv ? 1 : tx_depth;
-    const int32_t  tu_count      = svt_aom_uv_tx_count(ctx->blk_geom->bsize, chroma_ss);
-    uint32_t       txb_1d_offset = 0;
+    const uint8_t  tx_depth       = cand_bf->cand->block_mi.tx_depth;
+    const TxSize   tx_size        = tx_depth_to_tx_size[tx_depth][ctx->blk_geom->bsize];
+    const TxSize   tx_size_uv     = av1_get_max_uv_txsize(ctx->blk_geom->bsize, chroma_ss, chroma_ss);
+    const int      tx_width_uv    = tx_size_wide[tx_size_uv];
+    const int      tx_height_uv   = tx_size_high[tx_size_uv];
+    const bool     is_inter       = is_inter_mode(cand_bf->cand->block_mi.mode) || cand_bf->cand->block_mi.use_intrabc;
+    const bool     multi_uv       = svt_aom_multi_uv_tx(ctx->blk_geom->bsize, chroma_ss);
+    const bool     intra_multi_uv = multi_uv && !is_inter;
+    const unsigned uv_depth       = multi_uv ? 1 : tx_depth;
+    const int32_t  tu_count       = svt_aom_uv_tx_count(ctx->blk_geom->bsize, chroma_ss);
+    uint32_t       txb_1d_offset  = 0;
 
     int txb_itr = 0;
     do {
@@ -2583,181 +2284,187 @@ void svt_aom_full_loop_uv(PictureControlSet* pcs, ModeDecisionContext* ctx, Mode
         int32_t        cropped_tx_height_uv = MIN((uint32_t)tx_height_uv,
                                            (pcs->ppcs->aligned_height >> chroma_ss) -
                                                ((ROUND_UV_TO(ctx->blk_org_y + txb_origin_y, chroma_ss)) >> chroma_ss));
-        uint32_t       tu_cb_origin_index   = (ROUND_UV_TO(txb_origin_x, chroma_ss) +
-                                       (ROUND_UV_TO(txb_origin_y, chroma_ss) * cand_bf->residual->u_stride)) >>
-            chroma_ss;
-        uint32_t tu_cr_origin_index = (ROUND_UV_TO(txb_origin_x, chroma_ss) +
-                                       (ROUND_UV_TO(txb_origin_y, chroma_ss) * cand_bf->residual->v_stride)) >>
-            chroma_ss;
-        TxCoeffShape pf_shape = ctx->pf_ctrls.pf_shape;
+        TxCoeffShape   pf_shape             = ctx->pf_ctrls.pf_shape;
         if (ctx->md_stage == MD_STAGE_3 && ctx->use_tx_shortcuts_mds3 && ctx->chroma_complexity == COMPONENT_LUMA) {
             pf_shape = N4_SHAPE;
         }
         // for chroma path, use luma coeff info to make shortcut decisions (available even if MDS1 is skipped)
         else if (ctx->tx_shortcut_ctrls.apply_pf_on_coeffs && ctx->md_stage == MD_STAGE_3 &&
                  ctx->chroma_complexity == COMPONENT_LUMA) {
-            uint8_t use_pfn4_cond = 0;
-
             const uint16_t th = (tx_width_uv >> 4) * (tx_height_uv >> 4);
-            use_pfn4_cond     = (cand_bf->cnt_nz_coeff < th) || !cand_bf->block_has_coeff ? 1 : 0;
-
-            if (use_pfn4_cond) {
+            if (cand_bf->cnt_nz_coeff < th || !cand_bf->block_has_coeff) {
                 pf_shape = N4_SHAPE;
             }
         }
-        //    This function replaces the previous Intra Chroma mode if the LM fast
-        //    cost is better.
-        //    *Note - this might require that we have inv transform in the loop
-        if (component_type == COMPONENT_CHROMA_CB || component_type == COMPONENT_CHROMA ||
-            component_type == COMPONENT_ALL) {
-            const TxCoeffShape cb_pf_shape = svt_get_qmpsnr_coeff_shape(pcs, ctx, PLANE_U, pf_shape, false);
-            ctx->cb_txb_skip_context       = 0;
-            ctx->cb_dc_sign_context        = 0;
+#ifdef __clang__
+#pragma clang loop unroll(full)
+#endif
+        // The alpha search tests one chroma plane at a time.
+        for (int plane = PLANE_U; plane <= PLANE_V; plane++) {
+            const bool           is_u      = plane == PLANE_U;
+            const COMPONENT_TYPE component = is_u ? COMPONENT_CHROMA_CB : COMPONENT_CHROMA_CR;
+            if (component_type != component && component_type != COMPONENT_CHROMA && component_type != COMPONENT_ALL) {
+                continue;
+            }
+            int16_t* const  skip_ctx  = is_u ? &ctx->cb_txb_skip_context : &ctx->cr_txb_skip_context;
+            int16_t* const  dc_ctx    = is_u ? &ctx->cb_dc_sign_context : &ctx->cr_dc_sign_context;
+            uint16_t* const eob       = (is_u ? cand_bf->eob.u : cand_bf->eob.v) + txb_itr;
+            uint8_t* const  quant_dc  = is_u ? cand_bf->quant_dc.u : cand_bf->quant_dc.v;
+            uint8_t* const  has_coeff = is_u ? &cand_bf->u_has_coeff : &cand_bf->v_has_coeff;
+
+            uint64_t (*const full_dist)[DIST_CALC_TOTAL] = is_u ? cb_full_distortion : cr_full_distortion;
+
+            const uint32_t origin = (ROUND_UV_TO(txb_origin_x, chroma_ss) +
+                                     ROUND_UV_TO(txb_origin_y, chroma_ss) * cand_bf->residual->stride[plane]) >>
+                chroma_ss;
+            EB_ALIGN(16) uint64_t txb_full_distortion[DIST_TOTAL][DIST_CALC_TOTAL];
+            memset(txb_full_distortion[DIST_SSIM], 0, sizeof(txb_full_distortion[DIST_SSIM]));
+            const TxCoeffShape plane_shape = svt_get_qmpsnr_coeff_shape(pcs, ctx, plane, pf_shape, false);
+            *skip_ctx                      = 0;
+            *dc_ctx                        = 0;
             if (ctx->rate_est_ctrls.update_skip_ctx_dc_sign_ctx) {
                 svt_aom_get_block_txb_ctx(pcs,
                                           ctx,
-                                          1,
-                                          ctx->cb_dc_sign_level_coeff_na,
+                                          plane,
+                                          is_u ? ctx->cb_dc_sign_level_coeff_na : ctx->cr_dc_sign_level_coeff_na,
                                           ROUND_UV_TO(ctx->blk_org_x + txb_origin_x, chroma_ss) >> chroma_ss,
                                           ROUND_UV_TO(ctx->blk_org_y + txb_origin_y, chroma_ss) >> chroma_ss,
                                           ctx->blk_geom->bsize_uv,
                                           tx_size_uv,
-                                          &ctx->cb_txb_skip_context,
-                                          &ctx->cb_dc_sign_context);
+                                          skip_ctx,
+                                          dc_ctx);
             }
-            // Configure the Chroma Residual Ptr
 
             if (intra_multi_uv) {
-                svt_av1_intra_prediction_uv_txb(ctx, pcs, cand_bf, 1, txb_origin_x, txb_origin_y);
+                svt_av1_intra_prediction_uv_txb(ctx, pcs, cand_bf, plane, txb_origin_x, txb_origin_y);
                 svt_aom_residual_kernel(
-                    input_pic->u_buffer,
-                    ctx->blk_org_x + txb_origin_x + (ctx->blk_org_y + txb_origin_y) * input_pic->u_stride,
-                    input_pic->u_stride,
-                    cand_bf->pred->u_buffer,
-                    tu_cb_origin_index,
-                    cand_bf->pred->u_stride,
-                    (int16_t*)cand_bf->residual->u_buffer,
-                    tu_cb_origin_index,
-                    cand_bf->residual->u_stride,
+                    input_pic->buffer[plane],
+                    ctx->blk_org_x + txb_origin_x + (ctx->blk_org_y + txb_origin_y) * input_pic->stride[plane],
+                    input_pic->stride[plane],
+                    cand_bf->pred->buffer[plane],
+                    origin,
+                    cand_bf->pred->stride[plane],
+                    (int16_t*)cand_bf->residual->buffer[plane],
+                    origin,
+                    cand_bf->residual->stride[plane],
                     SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
                     tx_width_uv,
                     tx_height_uv);
             }
-            chroma_residual_ptr = &(((int16_t*)cand_bf->residual->u_buffer)[tu_cb_origin_index]);
+            int16_t* chroma_residual_ptr = &(((int16_t*)cand_bf->residual->buffer[plane])[origin]);
 
-            // Cb Transform
-            svt_aom_estimate_transform(pcs,
-                                       ctx,
-                                       chroma_residual_ptr,
-                                       cand_bf->residual->u_stride,
-                                       &(((int32_t*)ctx->tx_coeffs->u_buffer)[txb_1d_offset]),
-                                       NOT_USED_VALUE,
-                                       tx_size_uv,
-                                       &ctx->three_quad_energy,
-                                       SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
-                                       cand_bf->cand->transform_type_uv,
-                                       PLANE_TYPE_UV,
-                                       cb_pf_shape);
-
-            int32_t seg_qp               = pcs->ppcs->frm_hdr.segmentation_params.segmentation_enabled
-                              ? pcs->ppcs->frm_hdr.segmentation_params.feature_data[ctx->blk_ptr->segment_id][SEG_LVL_ALT_Q]
-                              : 0;
-            cand_bf->quant_dc.u[txb_itr] = svt_aom_quantize_inv_quantize(
+            const bool     qmpsnr      = svt_use_qmpsnr(pcs, ctx, plane, false);
+            const uint64_t quad_energy = svt_aom_estimate_transform(
                 pcs,
                 ctx,
-                &(((int32_t*)ctx->tx_coeffs->u_buffer)[txb_1d_offset]),
-                &(((int32_t*)cand_bf->quant->u_buffer)[txb_1d_offset]),
-                &(((int32_t*)cand_bf->rec_coeff->u_buffer)[txb_1d_offset]),
+                chroma_residual_ptr,
+                cand_bf->residual->stride[plane],
+                &(((int32_t*)ctx->tx_coeffs->buffer[plane])[txb_1d_offset]),
+                tx_size_uv,
+                SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
+                cand_bf->cand->transform_type_uv,
+                plane_shape,
+                qmpsnr);
+
+            int32_t seg_qp    = pcs->ppcs->frm_hdr.segmentation_params.segmentation_enabled
+                   ? pcs->ppcs->frm_hdr.segmentation_params.feature_data[ctx->blk_ptr->segment_id][SEG_LVL_ALT_Q]
+                   : 0;
+            quant_dc[txb_itr] = svt_aom_quantize_inv_quantize(
+                pcs,
+                ctx,
+                &(((int32_t*)ctx->tx_coeffs->buffer[plane])[txb_1d_offset]),
+                &(((int32_t*)cand_bf->quant->buffer[plane])[txb_1d_offset]),
+                &(((int32_t*)cand_bf->rec_coeff->buffer[plane])[txb_1d_offset]),
                 chroma_qindex,
                 seg_qp,
                 tx_size_uv,
-                &cand_bf->eob.u[txb_itr],
-                COMPONENT_CHROMA_CB,
+                eob,
+                component,
                 SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
                 cand_bf->cand->transform_type_uv,
-                ctx->cb_txb_skip_context,
-                ctx->cb_dc_sign_context,
+                *skip_ctx,
+                *dc_ctx,
                 cand_bf->cand->block_mi.mode,
                 full_lambda,
                 false);
 
-            const bool qmpsnr                    = svt_use_qmpsnr(pcs, ctx, PLANE_U, false);
             uint64_t   psy_dist[DIST_CALC_TOTAL] = {0};
-            if ((is_full_loop && ctx->mds_do_spatial_sse) || intra_multi_uv) {
-                uint32_t cb_has_coeff = cand_bf->eob.u[txb_itr] > 0;
+            const bool spatial                   = (is_full_loop && ctx->mds_do_spatial_sse) || intra_multi_uv;
+            if (spatial) {
+                const bool coded = *eob > 0;
 
-                if (cb_has_coeff) {
+                if (coded) {
                     svt_aom_inv_transform_recon_wrapper(pcs,
                                                         ctx,
-                                                        cand_bf->pred->u_buffer,
-                                                        tu_cb_origin_index,
-                                                        cand_bf->pred->u_stride,
-                                                        cand_bf->recon->u_buffer,
-                                                        tu_cb_origin_index,
-                                                        cand_bf->recon->u_stride,
-                                                        (int32_t*)cand_bf->rec_coeff->u_buffer,
+                                                        cand_bf->pred->buffer[plane],
+                                                        origin,
+                                                        cand_bf->pred->stride[plane],
+                                                        cand_bf->recon->buffer[plane],
+                                                        origin,
+                                                        cand_bf->recon->stride[plane],
+                                                        (int32_t*)cand_bf->rec_coeff->buffer[plane],
                                                         txb_1d_offset,
                                                         SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
                                                         tx_size_uv,
                                                         cand_bf->cand->transform_type_uv,
                                                         PLANE_TYPE_UV,
-                                                        (uint32_t)cand_bf->eob.u[txb_itr]);
+                                                        (uint32_t)*eob);
                 } else {
-                    svt_av1_picture_copy_cb(cand_bf->pred,
-                                            tu_cb_origin_index,
-                                            cand_bf->recon,
-                                            tu_cb_origin_index,
-                                            tx_width_uv,
-                                            tx_height_uv,
-                                            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md));
+                    svt_av1_picture_copy_plane(plane,
+                                               cand_bf->pred,
+                                               origin,
+                                               cand_bf->recon,
+                                               origin,
+                                               tx_width_uv,
+                                               tx_height_uv,
+                                               SVT_EFFECTIVE_HBD_MD(ctx->hbd_md));
                 }
 
                 const uint32_t input_chroma_txb_origin_index =
                     ((ROUND_UV_TO(ctx->blk_org_x + txb_origin_x, chroma_ss)) >> chroma_ss) +
-                    ((ROUND_UV_TO(ctx->blk_org_y + txb_origin_y, chroma_ss)) >> chroma_ss) * input_pic->u_stride;
+                    ((ROUND_UV_TO(ctx->blk_org_y + txb_origin_y, chroma_ss)) >> chroma_ss) * input_pic->stride[plane];
                 const int32_t txb_uv_origin_index = (ROUND_UV_TO(txb_origin_x, chroma_ss) +
                                                      (ROUND_UV_TO(txb_origin_y, chroma_ss) *
-                                                      cand_bf->quant->u_stride)) >>
+                                                      cand_bf->quant->stride[plane])) >>
                     chroma_ss;
 
-                const bool reuse_pred = !residual_only && !cb_has_coeff &&
-                    (uint32_t)txb_uv_origin_index == tu_cb_origin_index;
+                const bool reuse_pred = !residual_only && !coded && (uint32_t)txb_uv_origin_index == origin;
                 if (ssim_level == SSIM_LVL_1 || ssim_level == SSIM_LVL_3) {
                     if (!residual_only && !reuse_pred) {
-                        txb_full_distortion[DIST_SSIM][1][DIST_CALC_PREDICTION] =
-                            svt_spatial_full_distortion_ssim_kernel(input_pic->u_buffer,
-                                                                    input_chroma_txb_origin_index,
-                                                                    input_pic->u_stride,
-                                                                    cand_bf->pred->u_buffer,
-                                                                    txb_uv_origin_index,
-                                                                    cand_bf->pred->u_stride,
-                                                                    cropped_tx_width_uv,
-                                                                    cropped_tx_height_uv,
-                                                                    SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                                                                    effective_ac_bias);
+                        txb_full_distortion[DIST_SSIM][DIST_CALC_PREDICTION] = svt_spatial_full_distortion_ssim_kernel(
+                            input_pic->buffer[plane],
+                            input_chroma_txb_origin_index,
+                            input_pic->stride[plane],
+                            cand_bf->pred->buffer[plane],
+                            txb_uv_origin_index,
+                            cand_bf->pred->stride[plane],
+                            cropped_tx_width_uv,
+                            cropped_tx_height_uv,
+                            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
+                            effective_ac_bias);
                     }
-                    txb_full_distortion[DIST_SSIM][1][DIST_CALC_RESIDUAL] = svt_spatial_full_distortion_ssim_kernel(
-                        input_pic->u_buffer,
+                    txb_full_distortion[DIST_SSIM][DIST_CALC_RESIDUAL] = svt_spatial_full_distortion_ssim_kernel(
+                        input_pic->buffer[plane],
                         input_chroma_txb_origin_index,
-                        input_pic->u_stride,
-                        cand_bf->recon->u_buffer,
+                        input_pic->stride[plane],
+                        cand_bf->recon->buffer[plane],
                         txb_uv_origin_index,
-                        cand_bf->recon->u_stride,
+                        cand_bf->recon->stride[plane],
                         cropped_tx_width_uv,
                         cropped_tx_height_uv,
                         SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
                         effective_ac_bias);
 
-                    svt_aom_scale_ssim_distortion(txb_full_distortion[DIST_SSIM][1], residual_only, reuse_pred);
+                    svt_aom_scale_ssim_distortion(txb_full_distortion[DIST_SSIM], residual_only, reuse_pred);
                 }
-                txb_full_distortion[DIST_SSD][1][DIST_CALC_PREDICTION] = residual_only || qmpsnr
+                txb_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] = residual_only || qmpsnr
                     ? 0
-                    : svt_spatial_full_distortion_kernel_facade(input_pic->u_buffer,
+                    : svt_spatial_full_distortion_kernel_facade(input_pic->buffer[plane],
                                                                 input_chroma_txb_origin_index,
-                                                                input_pic->u_stride,
-                                                                cand_bf->pred->u_buffer,
+                                                                input_pic->stride[plane],
+                                                                cand_bf->pred->buffer[plane],
                                                                 txb_uv_origin_index,
-                                                                cand_bf->pred->u_stride,
+                                                                cand_bf->pred->stride[plane],
                                                                 cropped_tx_width_uv,
                                                                 cropped_tx_height_uv,
                                                                 SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
@@ -2767,32 +2474,33 @@ void svt_aom_full_loop_uv(PictureControlSet* pcs, ModeDecisionContext* ctx, Mode
                                                                 pcs->scs->static_config.ac_bias,
                                                                 pcs->scs->static_config.tx_bias);
                 if (!residual_only && effective_ac_bias) {
-                    txb_full_distortion[DIST_SSD][1][DIST_CALC_PREDICTION] += get_svt_psy_full_dist(
-                        input_pic->u_buffer,
+                    txb_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] += get_svt_psy_full_dist_cached(
+                        input_pic->buffer[plane],
                         input_chroma_txb_origin_index,
-                        input_pic->u_stride,
-                        cand_bf->pred->u_buffer,
+                        input_pic->stride[plane],
+                        cand_bf->pred->buffer[plane],
                         txb_uv_origin_index,
-                        cand_bf->pred->u_stride,
+                        cand_bf->pred->stride[plane],
                         cropped_tx_width_uv,
                         cropped_tx_height_uv,
                         SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                        effective_ac_bias);
+                        effective_ac_bias,
+                        svt_aom_get_psy_energy_cache(ctx, plane));
                 }
 
-                // With no coefficients, reconstruction is the copied prediction.
+                // Reuse the prediction only if the measured and copied regions agree.
                 if (reuse_pred) {
-                    txb_full_distortion[DIST_SSD][1][DIST_CALC_RESIDUAL] =
-                        txb_full_distortion[DIST_SSD][1][DIST_CALC_PREDICTION];
+                    txb_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] =
+                        txb_full_distortion[DIST_SSD][DIST_CALC_PREDICTION];
                 } else {
-                    txb_full_distortion[DIST_SSD][1][DIST_CALC_RESIDUAL] = qmpsnr
+                    txb_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] = qmpsnr
                         ? 0
-                        : svt_spatial_full_distortion_kernel_facade(input_pic->u_buffer,
+                        : svt_spatial_full_distortion_kernel_facade(input_pic->buffer[plane],
                                                                     input_chroma_txb_origin_index,
-                                                                    input_pic->u_stride,
-                                                                    cand_bf->recon->u_buffer,
+                                                                    input_pic->stride[plane],
+                                                                    cand_bf->recon->buffer[plane],
                                                                     txb_uv_origin_index,
-                                                                    cand_bf->recon->u_stride,
+                                                                    cand_bf->recon->stride[plane],
                                                                     cropped_tx_width_uv,
                                                                     cropped_tx_height_uv,
                                                                     SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
@@ -2802,334 +2510,71 @@ void svt_aom_full_loop_uv(PictureControlSet* pcs, ModeDecisionContext* ctx, Mode
                                                                     pcs->scs->static_config.ac_bias,
                                                                     pcs->scs->static_config.tx_bias);
                     if (effective_ac_bias) {
-                        txb_full_distortion[DIST_SSD][1][DIST_CALC_RESIDUAL] += get_svt_psy_full_dist(
-                            input_pic->u_buffer,
+                        txb_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] += get_svt_psy_full_dist_cached(
+                            input_pic->buffer[plane],
                             input_chroma_txb_origin_index,
-                            input_pic->u_stride,
-                            cand_bf->recon->u_buffer,
+                            input_pic->stride[plane],
+                            cand_bf->recon->buffer[plane],
                             txb_uv_origin_index,
-                            cand_bf->recon->u_stride,
+                            cand_bf->recon->stride[plane],
                             cropped_tx_width_uv,
                             cropped_tx_height_uv,
                             SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                            effective_ac_bias);
+                            effective_ac_bias,
+                            svt_aom_get_psy_energy_cache(ctx, plane));
                     }
                 }
-                txb_full_distortion[DIST_SSD][1][DIST_CALC_PREDICTION] <<= 4;
-                txb_full_distortion[DIST_SSD][1][DIST_CALC_RESIDUAL] <<= 4;
+                txb_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] <<= 4;
+                txb_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] <<= 4;
 
                 if (qmpsnr) {
-                    psy_dist[0] = txb_full_distortion[DIST_SSD][1][0];
-                    psy_dist[1] = txb_full_distortion[DIST_SSD][1][1];
+                    psy_dist[0] = txb_full_distortion[DIST_SSD][0];
+                    psy_dist[1] = txb_full_distortion[DIST_SSD][1];
                 }
             }
-            if (qmpsnr || !((is_full_loop && ctx->mds_do_spatial_sse) || intra_multi_uv)) {
+            if (qmpsnr || !spatial) {
                 // *Full Distortion (SSE)
                 // *Note - there are known issues with how this distortion metric is currently
                 //    calculated.  The amount of scaling between the two arrays is not
                 //    equivalent.
                 uint32_t bwidth  = tx_width_uv;
                 uint32_t bheight = tx_height_uv;
-                if (cb_pf_shape) {
-                    bwidth  = MAX((bwidth >> cb_pf_shape), 4);
-                    bheight = (bheight >> cb_pf_shape);
+                if (plane_shape) {
+                    bwidth  = MAX((bwidth >> plane_shape), 4);
+                    bheight = (bheight >> plane_shape);
                 }
                 if (qmpsnr) {
                     bwidth  = MIN(bwidth, 32);
                     bheight = MIN(bheight, 32);
                 }
                 svt_aom_picture_full_distortion32_bits_single_facade(
-                    &(((int32_t*)ctx->tx_coeffs->u_buffer)[txb_1d_offset]),
-                    &(((int32_t*)cand_bf->rec_coeff->u_buffer)[txb_1d_offset]),
+                    &(((int32_t*)ctx->tx_coeffs->buffer[plane])[txb_1d_offset]),
+                    &(((int32_t*)cand_bf->rec_coeff->buffer[plane])[txb_1d_offset]),
                     qmpsnr ? MIN(tx_width_uv, 32) : tx_width_uv,
                     bwidth,
                     bheight,
                     bwidth,
                     bheight,
-                    txb_full_distortion[DIST_SSD][1],
-                    cand_bf->eob.u[txb_itr],
+                    txb_full_distortion[DIST_SSD],
+                    *eob,
                     &(cand_bf->cand->block_mi),
                     true, // is_chroma
                     pcs->temporal_layer_index,
                     pcs->scs->static_config.ac_bias,
                     pcs->scs->static_config.tx_bias,
-                    svt_get_qmpsnr_matrix(pcs, ctx, tx_size_uv, cand_bf->cand->transform_type_uv, 1, false),
+                    svt_get_qmpsnr_matrix(pcs, ctx, tx_size_uv, cand_bf->cand->transform_type_uv, plane, false),
                     residual_only);
 
-                const uint64_t energy = qmpsnr && (tx_width_uv == 64 || tx_height_uv == 64) ? ctx->three_quad_energy
-                                                                                            : 0;
+                const uint64_t energy = qmpsnr && (tx_width_uv == 64 || tx_height_uv == 64) ? quad_energy : 0;
                 svt_aom_scale_coeff_distortion(
-                    txb_full_distortion[DIST_SSD][1], tx_size_uv, energy, psy_dist, residual_only);
+                    txb_full_distortion[DIST_SSD], tx_size_uv, energy, psy_dist, residual_only);
             }
-            cand_bf->u_has_coeff |= ((cand_bf->eob.u[txb_itr] != 0) << txb_itr);
-            cb_full_distortion[DIST_SSIM][DIST_CALC_RESIDUAL] += txb_full_distortion[DIST_SSIM][1][DIST_CALC_RESIDUAL];
-            cb_full_distortion[DIST_SSIM][DIST_CALC_PREDICTION] +=
-                txb_full_distortion[DIST_SSIM][1][DIST_CALC_PREDICTION];
+            *has_coeff |= (*eob != 0) << txb_itr;
+            full_dist[DIST_SSIM][DIST_CALC_RESIDUAL] += txb_full_distortion[DIST_SSIM][DIST_CALC_RESIDUAL];
+            full_dist[DIST_SSIM][DIST_CALC_PREDICTION] += txb_full_distortion[DIST_SSIM][DIST_CALC_PREDICTION];
 
-            cb_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] += txb_full_distortion[DIST_SSD][1][DIST_CALC_RESIDUAL];
-            cb_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] +=
-                txb_full_distortion[DIST_SSD][1][DIST_CALC_PREDICTION];
-        }
-
-        if (component_type == COMPONENT_CHROMA_CR || component_type == COMPONENT_CHROMA ||
-            component_type == COMPONENT_ALL) {
-            const TxCoeffShape cr_pf_shape = svt_get_qmpsnr_coeff_shape(pcs, ctx, PLANE_V, pf_shape, false);
-            ctx->cr_txb_skip_context       = 0;
-            ctx->cr_dc_sign_context        = 0;
-            if (ctx->rate_est_ctrls.update_skip_ctx_dc_sign_ctx) {
-                svt_aom_get_block_txb_ctx(pcs,
-                                          ctx,
-                                          2,
-                                          ctx->cr_dc_sign_level_coeff_na,
-                                          ROUND_UV_TO(ctx->blk_org_x + txb_origin_x, chroma_ss) >> chroma_ss,
-                                          ROUND_UV_TO(ctx->blk_org_y + txb_origin_y, chroma_ss) >> chroma_ss,
-                                          ctx->blk_geom->bsize_uv,
-                                          tx_size_uv,
-                                          &ctx->cr_txb_skip_context,
-                                          &ctx->cr_dc_sign_context);
-            }
-            // Configure the Chroma Residual Ptr
-
-            if (intra_multi_uv) {
-                svt_av1_intra_prediction_uv_txb(ctx, pcs, cand_bf, 2, txb_origin_x, txb_origin_y);
-                svt_aom_residual_kernel(
-                    input_pic->v_buffer,
-                    ctx->blk_org_x + txb_origin_x + (ctx->blk_org_y + txb_origin_y) * input_pic->v_stride,
-                    input_pic->v_stride,
-                    cand_bf->pred->v_buffer,
-                    tu_cr_origin_index,
-                    cand_bf->pred->v_stride,
-                    (int16_t*)cand_bf->residual->v_buffer,
-                    tu_cr_origin_index,
-                    cand_bf->residual->v_stride,
-                    SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                    tx_width_uv,
-                    tx_height_uv);
-            }
-            chroma_residual_ptr = &(((int16_t*)cand_bf->residual->v_buffer)[tu_cr_origin_index]);
-
-            // Cr Transform
-            svt_aom_estimate_transform(pcs,
-                                       ctx,
-                                       chroma_residual_ptr,
-                                       cand_bf->residual->v_stride,
-                                       &(((int32_t*)ctx->tx_coeffs->v_buffer)[txb_1d_offset]),
-                                       NOT_USED_VALUE,
-                                       tx_size_uv,
-                                       &ctx->three_quad_energy,
-                                       SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
-                                       cand_bf->cand->transform_type_uv,
-                                       PLANE_TYPE_UV,
-                                       cr_pf_shape);
-            int32_t seg_qp               = pcs->ppcs->frm_hdr.segmentation_params.segmentation_enabled
-                              ? pcs->ppcs->frm_hdr.segmentation_params.feature_data[ctx->blk_ptr->segment_id][SEG_LVL_ALT_Q]
-                              : 0;
-            cand_bf->quant_dc.v[txb_itr] = svt_aom_quantize_inv_quantize(
-                pcs,
-                ctx,
-                &(((int32_t*)ctx->tx_coeffs->v_buffer)[txb_1d_offset]),
-                &(((int32_t*)cand_bf->quant->v_buffer)[txb_1d_offset]),
-                &(((int32_t*)cand_bf->rec_coeff->v_buffer)[txb_1d_offset]),
-                chroma_qindex,
-                seg_qp,
-                tx_size_uv,
-                &cand_bf->eob.v[txb_itr],
-                COMPONENT_CHROMA_CR,
-                SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? EB_TEN_BIT : EB_EIGHT_BIT,
-                cand_bf->cand->transform_type_uv,
-                ctx->cr_txb_skip_context,
-                ctx->cr_dc_sign_context,
-                cand_bf->cand->block_mi.mode,
-                full_lambda,
-                false);
-            const bool qmpsnr                    = svt_use_qmpsnr(pcs, ctx, PLANE_V, false);
-            uint64_t   psy_dist[DIST_CALC_TOTAL] = {0};
-            if ((is_full_loop && ctx->mds_do_spatial_sse) || intra_multi_uv) {
-                uint32_t cr_has_coeff = cand_bf->eob.v[txb_itr] > 0;
-
-                if (cr_has_coeff) {
-                    svt_aom_inv_transform_recon_wrapper(pcs,
-                                                        ctx,
-                                                        cand_bf->pred->v_buffer,
-                                                        tu_cr_origin_index,
-                                                        cand_bf->pred->v_stride,
-                                                        cand_bf->recon->v_buffer,
-                                                        tu_cr_origin_index,
-                                                        cand_bf->recon->v_stride,
-                                                        (int32_t*)cand_bf->rec_coeff->v_buffer,
-                                                        txb_1d_offset,
-                                                        SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                                                        tx_size_uv,
-                                                        cand_bf->cand->transform_type_uv,
-                                                        PLANE_TYPE_UV,
-                                                        (uint32_t)cand_bf->eob.v[txb_itr]);
-                } else {
-                    svt_av1_picture_copy_cr(cand_bf->pred,
-                                            tu_cr_origin_index,
-                                            cand_bf->recon,
-                                            tu_cr_origin_index,
-                                            tx_width_uv,
-                                            tx_height_uv,
-                                            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md));
-                }
-                const uint32_t input_chroma_txb_origin_index =
-                    ((ROUND_UV_TO(ctx->blk_org_x + txb_origin_x, chroma_ss)) >> chroma_ss) +
-                    ((ROUND_UV_TO(ctx->blk_org_y + txb_origin_y, chroma_ss)) >> chroma_ss) * input_pic->v_stride;
-                const int32_t txb_uv_origin_index = (ROUND_UV_TO(txb_origin_x, chroma_ss) +
-                                                     (ROUND_UV_TO(txb_origin_y, chroma_ss) *
-                                                      cand_bf->quant->v_stride)) >>
-                    chroma_ss;
-
-                const bool reuse_pred = !residual_only && !cr_has_coeff &&
-                    (uint32_t)txb_uv_origin_index == tu_cr_origin_index;
-                if (ssim_level == SSIM_LVL_1 || ssim_level == SSIM_LVL_3) {
-                    if (!residual_only && !reuse_pred) {
-                        txb_full_distortion[DIST_SSIM][2][DIST_CALC_PREDICTION] =
-                            svt_spatial_full_distortion_ssim_kernel(input_pic->v_buffer,
-                                                                    input_chroma_txb_origin_index,
-                                                                    input_pic->v_stride,
-                                                                    cand_bf->pred->v_buffer,
-                                                                    txb_uv_origin_index,
-                                                                    cand_bf->pred->v_stride,
-                                                                    cropped_tx_width_uv,
-                                                                    cropped_tx_height_uv,
-                                                                    SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                                                                    effective_ac_bias);
-                    }
-                    txb_full_distortion[DIST_SSIM][2][DIST_CALC_RESIDUAL] = svt_spatial_full_distortion_ssim_kernel(
-                        input_pic->v_buffer,
-                        input_chroma_txb_origin_index,
-                        input_pic->v_stride,
-                        cand_bf->recon->v_buffer,
-                        txb_uv_origin_index,
-                        cand_bf->recon->v_stride,
-                        cropped_tx_width_uv,
-                        cropped_tx_height_uv,
-                        SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                        effective_ac_bias);
-
-                    svt_aom_scale_ssim_distortion(txb_full_distortion[DIST_SSIM][2], residual_only, reuse_pred);
-                }
-                txb_full_distortion[DIST_SSD][2][DIST_CALC_PREDICTION] = residual_only || qmpsnr
-                    ? 0
-                    : svt_spatial_full_distortion_kernel_facade(input_pic->v_buffer,
-                                                                input_chroma_txb_origin_index,
-                                                                input_pic->v_stride,
-                                                                cand_bf->pred->v_buffer,
-                                                                txb_uv_origin_index,
-                                                                cand_bf->pred->v_stride,
-                                                                cropped_tx_width_uv,
-                                                                cropped_tx_height_uv,
-                                                                SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                                                                &(cand_bf->cand->block_mi),
-                                                                true, // is_chroma
-                                                                pcs->temporal_layer_index,
-                                                                pcs->scs->static_config.ac_bias,
-                                                                pcs->scs->static_config.tx_bias);
-                if (!residual_only && effective_ac_bias) {
-                    txb_full_distortion[DIST_SSD][2][DIST_CALC_PREDICTION] += get_svt_psy_full_dist(
-                        input_pic->v_buffer,
-                        input_chroma_txb_origin_index,
-                        input_pic->v_stride,
-                        cand_bf->pred->v_buffer,
-                        txb_uv_origin_index,
-                        cand_bf->pred->v_stride,
-                        cropped_tx_width_uv,
-                        cropped_tx_height_uv,
-                        SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                        effective_ac_bias);
-                }
-
-                // With no coefficients, reuse prediction distortion only when its
-                // measured region matches the region copied into reconstruction.
-                if (reuse_pred) {
-                    txb_full_distortion[DIST_SSD][2][DIST_CALC_RESIDUAL] =
-                        txb_full_distortion[DIST_SSD][2][DIST_CALC_PREDICTION];
-                } else {
-                    txb_full_distortion[DIST_SSD][2][DIST_CALC_RESIDUAL] = qmpsnr
-                        ? 0
-                        : svt_spatial_full_distortion_kernel_facade(input_pic->v_buffer,
-                                                                    input_chroma_txb_origin_index,
-                                                                    input_pic->v_stride,
-                                                                    cand_bf->recon->v_buffer,
-                                                                    txb_uv_origin_index,
-                                                                    cand_bf->recon->v_stride,
-                                                                    cropped_tx_width_uv,
-                                                                    cropped_tx_height_uv,
-                                                                    SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                                                                    &(cand_bf->cand->block_mi),
-                                                                    true, // is_chroma
-                                                                    pcs->temporal_layer_index,
-                                                                    pcs->scs->static_config.ac_bias,
-                                                                    pcs->scs->static_config.tx_bias);
-                    if (effective_ac_bias) {
-                        txb_full_distortion[DIST_SSD][2][DIST_CALC_RESIDUAL] += get_svt_psy_full_dist(
-                            input_pic->v_buffer,
-                            input_chroma_txb_origin_index,
-                            input_pic->v_stride,
-                            cand_bf->recon->v_buffer,
-                            txb_uv_origin_index,
-                            cand_bf->recon->v_stride,
-                            cropped_tx_width_uv,
-                            cropped_tx_height_uv,
-                            SVT_EFFECTIVE_HBD_MD(ctx->hbd_md),
-                            effective_ac_bias);
-                    }
-                }
-                txb_full_distortion[DIST_SSD][2][DIST_CALC_PREDICTION] <<= 4;
-                txb_full_distortion[DIST_SSD][2][DIST_CALC_RESIDUAL] <<= 4;
-
-                if (qmpsnr) {
-                    psy_dist[0] = txb_full_distortion[DIST_SSD][2][0];
-                    psy_dist[1] = txb_full_distortion[DIST_SSD][2][1];
-                }
-            }
-            if (qmpsnr || !((is_full_loop && ctx->mds_do_spatial_sse) || intra_multi_uv)) {
-                // *Full Distortion (SSE)
-                // *Note - there are known issues with how this distortion metric is currently
-                //    calculated.  The amount of scaling between the two arrays is not
-                //    equivalent.
-                uint32_t bwidth  = tx_width_uv;
-                uint32_t bheight = tx_height_uv;
-                if (cr_pf_shape) {
-                    bwidth  = MAX((bwidth >> cr_pf_shape), 4);
-                    bheight = (bheight >> cr_pf_shape);
-                }
-                if (qmpsnr) {
-                    bwidth  = MIN(bwidth, 32);
-                    bheight = MIN(bheight, 32);
-                }
-                svt_aom_picture_full_distortion32_bits_single_facade(
-                    &(((int32_t*)ctx->tx_coeffs->v_buffer)[txb_1d_offset]),
-                    &(((int32_t*)cand_bf->rec_coeff->v_buffer)[txb_1d_offset]),
-                    qmpsnr ? MIN(tx_width_uv, 32) : tx_width_uv,
-                    bwidth,
-                    bheight,
-                    bwidth,
-                    bheight,
-                    txb_full_distortion[DIST_SSD][2],
-                    cand_bf->eob.v[txb_itr],
-                    &(cand_bf->cand->block_mi),
-                    true, // is_chroma
-                    pcs->temporal_layer_index,
-                    pcs->scs->static_config.ac_bias,
-                    pcs->scs->static_config.tx_bias,
-                    svt_get_qmpsnr_matrix(pcs, ctx, tx_size_uv, cand_bf->cand->transform_type_uv, 2, false),
-                    residual_only);
-
-                const uint64_t energy = qmpsnr && (tx_width_uv == 64 || tx_height_uv == 64) ? ctx->three_quad_energy
-                                                                                            : 0;
-                svt_aom_scale_coeff_distortion(
-                    txb_full_distortion[DIST_SSD][2], tx_size_uv, energy, psy_dist, residual_only);
-            }
-            cand_bf->v_has_coeff |= ((cand_bf->eob.v[txb_itr] != 0) << txb_itr);
-            cr_full_distortion[DIST_SSIM][DIST_CALC_RESIDUAL] += txb_full_distortion[DIST_SSIM][2][DIST_CALC_RESIDUAL];
-            cr_full_distortion[DIST_SSIM][DIST_CALC_PREDICTION] +=
-                txb_full_distortion[DIST_SSIM][2][DIST_CALC_PREDICTION];
-
-            cr_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL] += txb_full_distortion[DIST_SSD][2][DIST_CALC_RESIDUAL];
-            cr_full_distortion[DIST_SSD][DIST_CALC_PREDICTION] +=
-                txb_full_distortion[DIST_SSD][2][DIST_CALC_PREDICTION];
+            full_dist[DIST_SSD][DIST_CALC_RESIDUAL] += txb_full_distortion[DIST_SSD][DIST_CALC_RESIDUAL];
+            full_dist[DIST_SSD][DIST_CALC_PREDICTION] += txb_full_distortion[DIST_SSD][DIST_CALC_PREDICTION];
         }
 
         const uint32_t txb_origin_index = txb_origin_x + txb_origin_y * cand_bf->quant->y_stride;

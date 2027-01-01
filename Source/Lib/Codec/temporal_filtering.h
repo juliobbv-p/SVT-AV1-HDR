@@ -121,6 +121,25 @@ void tf_match(TfPlane p, int plane, int sub, TfChromaGrid* saved);
 int32_t svt_aom_noise_log1p_fp16(int32_t noise_level_fp16);
 int32_t svt_aom_tf_n_decay_fp10(int32_t decay_control, int32_t noise_log1p_fp16);
 
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+// Cache the filter border and up to two extra rows for the remaining vertical probes.
+#define TF_CACHE_SLOTS 4
+#define TF_CACHE_MAX_ROWS (64 + 7 + 2)
+
+typedef struct {
+    uint32_t access_count;
+
+    struct {
+        int32_t  x; // Clamped horizontal position in sixteenths.
+        int32_t  first_row; // First row relative to the block origin.
+        int32_t  row_count;
+        uint32_t last_used; // Last use, or zero for an empty slot.
+    } columns[TF_CACHE_SLOTS];
+
+    DECLARE_ALIGNED(16, uint16_t, filtered_rows[TF_CACHE_SLOTS][TF_CACHE_MAX_ROWS * 64]);
+} TfFilterCache;
+#endif
+
 typedef struct {
     uint8_t      subpel_pel_mode;
     signed short xd;
@@ -140,7 +159,15 @@ typedef struct {
     uint32_t     idx_y;
     // prepared source block for the luma distortion, or NULL
     const SrcVarCtx* sv;
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    TfFilterCache* horiz_cache;
+    int32_t        reach; // Maximum remaining displacement in eighths of a sample.
+#endif
 } TF_SUBPEL_SEARCH_PARAMS;
+
+void svt_aom_tf_predict_luma(const TF_SUBPEL_SEARCH_PARAMS* search, MacroBlockD* xd, Mv mv, const ScaleFactors* sf,
+                             const EbPictureBufferDesc* ref, EbPictureBufferDesc* pred);
+
 #ifdef __cplusplus
 }
 #endif

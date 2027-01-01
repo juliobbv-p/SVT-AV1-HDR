@@ -306,8 +306,7 @@ void AV1HighbdWarpFilterTest::RunCheckOutput(
     const highbd_warp_affine_func test_impl) {
     constexpr int w = 128, h = 128;
     constexpr int border = 16;
-    constexpr int stride8b = w + 2 * border;
-    constexpr int stride2b = w + 2 * border;
+    constexpr int stride = w + 2 * border;
     const auto param = TEST_GET_PARAM(0);
     const int is_alpha_zero = TEST_GET_PARAM(1);
     const int is_beta_zero = TEST_GET_PARAM(2);
@@ -323,10 +322,8 @@ void AV1HighbdWarpFilterTest::RunCheckOutput(
     // So to avoid a buffer overflow, we may need to pad rows to a multiple
     // of 8.
     int output_n = ((out_w + 7) & ~7) * out_h;
-    std::vector<uint8_t> input8b_(h * stride8b);
-    uint8_t *input8b = input8b_.data() + border;
-    std::vector<uint8_t> input2b_(h * stride2b);
-    uint8_t *input2b = input2b_.data() + border;
+    std::vector<uint16_t> input_(h * stride);
+    uint16_t *input = input_.data() + border;
     std::vector<uint16_t> output(output_n);
     std::vector<uint16_t> output2(output_n);
     std::array<int32_t, 8> mat;
@@ -343,15 +340,12 @@ void AV1HighbdWarpFilterTest::RunCheckOutput(
         for (int r = 0; r < h; ++r)
             for (int c = 0; c < w; ++c) {
                 uint16_t val = rnd_.Rand16() & mask;
-                input8b[r * stride8b + c] = val >> 2;
-                input2b[r * stride2b + c] = (val & 3) << 6;
+                input[r * stride + c] = val;
             }
         for (int r = 0; r < h; ++r) {
             for (int c = 0; c < border; ++c) {
-                input8b[r * stride8b - border + c] = input8b[r * stride8b];
-                input8b[r * stride8b + w + c] = input8b[r * stride8b + (w - 1)];
-                input2b[r * stride2b - border + c] = input2b[r * stride2b];
-                input2b[r * stride2b + w + c] = input2b[r * stride2b + (w - 1)];
+                input[r * stride - border + c] = input[r * stride];
+                input[r * stride + w + c] = input[r * stride + (w - 1)];
             }
         }
         const int use_no_round = rnd_.Rand8() & 1;
@@ -388,12 +382,10 @@ void AV1HighbdWarpFilterTest::RunCheckOutput(
                             }
 
                             svt_av1_highbd_warp_affine_c(mat.data(),
-                                                         input8b,
-                                                         input2b,
+                                                         input,
                                                          w,
                                                          h,
-                                                         stride8b,
-                                                         stride2b,
+                                                         stride,
                                                          output.data(),
                                                          32,
                                                          32,
@@ -424,12 +416,10 @@ void AV1HighbdWarpFilterTest::RunCheckOutput(
                                     quant_dist_lookup_table[ii][jj][1];
                             }
                             test_impl(mat.data(),
-                                      input8b,
-                                      input2b,
+                                      input,
                                       w,
                                       h,
-                                      stride8b,
-                                      stride2b,
+                                      stride,
                                       output2.data(),
                                       32,
                                       32,

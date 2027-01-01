@@ -141,6 +141,18 @@ uint64_t get_svt_psy_full_dist(const void* s, const uint32_t so, const uint32_t 
     }
 }
 
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+uint64_t get_svt_psy_full_dist_cached(const void* s, uint32_t so, uint32_t sp, const void* r, uint32_t ro, uint32_t rp,
+                                      uint32_t w, uint32_t h, uint8_t is_hbd, double ac_bias, PsyEnergyCache* cache) {
+    if (cache && is_hbd && svt_psy_distortion_hbd == svt_psy_distortion_hbd_neon) {
+        return llrint(
+            svt_psy_distortion_hbd_cached_neon((const uint16_t*)s + so, sp, (const uint16_t*)r + ro, rp, w, h, cache) *
+            ac_bias);
+    }
+    return get_svt_psy_full_dist(s, so, sp, r, ro, rp, w, h, is_hbd, ac_bias);
+}
+#endif
+
 /*
  * Light version of "AC Bias", called by the Light-PD code paths
  *
@@ -153,15 +165,11 @@ uint64_t get_svt_psy_full_dist(const void* s, const uint32_t so, const uint32_t 
  */
 uint64_t svt_psy_adjust_rate_light(const int32_t* coeff, uint64_t coeff_bits, const uint32_t width,
                                    const uint32_t height, const double ac_bias) {
-    uint64_t       energy = 0;
-    const int32_t* buf    = coeff;
-
-    for (uint32_t j = 0; j < height; j++) {
-        // Skip the DC coefficient from the calculation
-        for (uint32_t i = j ? 0 : 1; i < width; i++) {
-            energy += (uint64_t)llabs((int64_t)buf[i]);
-        }
-        buf += width;
+    // Skip DC at index 0. The transform coefficients are contiguous.
+    const size_t count  = (size_t)width * height;
+    uint64_t     energy = 0;
+    for (size_t i = 1; i < count; ++i) {
+        energy += (uint64_t)llabs((int64_t)coeff[i]);
     }
 
     if (energy > 0) {

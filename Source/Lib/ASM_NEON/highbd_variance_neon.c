@@ -67,104 +67,41 @@ static inline void highbd_variance_4xh_neon(const uint16_t* src_ptr, int src_str
     *sse = vaddvq_s32(sse_s32);
 }
 
-static inline void highbd_variance_large_neon(const uint16_t* src_ptr, int src_stride, const uint16_t* ref_ptr,
-                                              int ref_stride, int w, int h, uint64_t* sse, int64_t* sum) {
-    int32x4_t sum_s32    = vdupq_n_s32(0);
-    int32x4_t sse_s32[4] = {vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0)};
-
-    // Each signed 16-bit sum lane receives at most 32 differences:
-    // 32 * 1023 = 32736. Widen at that boundary, not once per vector.
-    const int rows_per_chunk = 512 / w;
-    for (int row = 0; row < h; row += rows_per_chunk) {
-        int16x8_t sum0 = vdupq_n_s16(0);
-        int16x8_t sum1 = vdupq_n_s16(0);
-        const int rows = AOMMIN(h - row, rows_per_chunk);
-        for (int i = 0; i < rows; i += w == 8 ? 2 : 1) {
-            for (int j = 0; j < w; j += 16) {
-                // For width eight, pair two rows without reading their padding.
-                const int       src_next = w == 8 ? src_stride : 8;
-                const int       ref_next = w == 8 ? ref_stride : 8;
-                const int16x8_t d0 = vreinterpretq_s16_u16(vsubq_u16(vld1q_u16(src_ptr + j), vld1q_u16(ref_ptr + j)));
-                const int16x8_t d1 = vreinterpretq_s16_u16(
-                    vsubq_u16(vld1q_u16(src_ptr + j + src_next), vld1q_u16(ref_ptr + j + ref_next)));
-                sum0 = vaddq_s16(sum0, d0);
-                sum1 = vaddq_s16(sum1, d1);
-                // Independent multiply-accumulate chains hide multiply latency.
-                sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(d0), vget_low_s16(d0));
-                sse_s32[1] = vmlal_high_s16(sse_s32[1], d0, d0);
-                sse_s32[2] = vmlal_s16(sse_s32[2], vget_low_s16(d1), vget_low_s16(d1));
-                sse_s32[3] = vmlal_high_s16(sse_s32[3], d1, d1);
+// Four 10-bit differences fit in each signed 16-bit lane.
+static AOM_FORCE_INLINE void highbd_variance_wxh_neon(const uint16_t* src, int src_stride, const uint16_t* ref,
+                                                      int ref_stride, int w, int h, uint64_t* sse, int64_t* sum) {
+    if (w == 4) {
+        highbd_variance_4xh_neon(src, src_stride, ref, ref_stride, h, sse, sum);
+        return;
+    }
+    const int rows  = w == 8 ? 4 : w == 16 ? 2 : 1;
+    int32x4_t e[8]  = {0};
+    int32x4_t total = vdupq_n_s32(0);
+    for (int y = 0; y < h; y += rows) {
+        for (int x = 0; x < w; x += 32) {
+            int16x8_t partial = vdupq_n_s16(0);
+            for (int k = 0; k < 4; ++k) {
+                const int        r = 8 * k / w;
+                const int        c = 8 * k % w;
+                const uint16x8_t a = vld1q_u16(src + r * src_stride + x + c);
+                const uint16x8_t b = vld1q_u16(ref + r * ref_stride + x + c);
+                const int16x8_t  d = vreinterpretq_s16_u16(vsubq_u16(a, b));
+                partial            = vaddq_s16(partial, d);
+                e[2 * k]           = vmlal_s16(e[2 * k], vget_low_s16(d), vget_low_s16(d));
+                e[2 * k + 1]       = vmlal_high_s16(e[2 * k + 1], d, d);
             }
-            src_ptr += (w == 8 ? 2 : 1) * src_stride;
-            ref_ptr += (w == 8 ? 2 : 1) * ref_stride;
+            total = vpadalq_s16(total, partial);
         }
-        sum_s32 = vpadalq_s16(sum_s32, sum0);
-        sum_s32 = vpadalq_s16(sum_s32, sum1);
+        src += rows * src_stride;
+        ref += rows * ref_stride;
     }
-
-    *sum = vaddvq_s32(sum_s32);
-    // Even at 128x128 each unsigned lane holds at most 4096 * 1023^2,
-    // below UINT32_MAX. Widen before the horizontal reduction.
-    *sse = vaddlvq_u32(
-        vreinterpretq_u32_s32(vaddq_s32(vaddq_s32(sse_s32[0], sse_s32[1]), vaddq_s32(sse_s32[2], sse_s32[3]))));
-}
-
-static inline void highbd_variance_small_neon(const uint16_t* src_ptr, int src_stride, const uint16_t* ref_ptr,
-                                              int ref_stride, int w, int h, uint64_t* sse, int64_t* sum) {
-    int32x4_t sum_s32    = vdupq_n_s32(0);
-    int32x4_t sse_s32[2] = {vdupq_n_s32(0), vdupq_n_s32(0)};
-
-    int i = h;
-    do {
-        int j = 0;
-        do {
-            const uint16x8_t s = vld1q_u16(src_ptr + j);
-            const uint16x8_t r = vld1q_u16(ref_ptr + j);
-
-            const int16x8_t diff = vreinterpretq_s16_u16(vsubq_u16(s, r));
-            sum_s32              = vpadalq_s16(sum_s32, diff);
-
-            sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff), vget_low_s16(diff));
-            sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff), vget_high_s16(diff));
-
-            j += 8;
-        } while (j < w);
-
-        src_ptr += src_stride;
-        ref_ptr += ref_stride;
-    } while (--i != 0);
-
-    *sum = vaddvq_s32(sum_s32);
-    *sse = vaddlvq_u32(vreinterpretq_u32_s32(vaddq_s32(sse_s32[0], sse_s32[1])));
-}
-
-static inline void highbd_variance_8xh_neon(const uint16_t* src, int src_stride, const uint16_t* ref, int ref_stride,
-                                            int h, uint64_t* sse, int64_t* sum) {
-    if (h <= 8) {
-        highbd_variance_small_neon(src, src_stride, ref, ref_stride, 8, h, sse, sum);
-    } else {
-        highbd_variance_large_neon(src, src_stride, ref, ref_stride, 8, h, sse, sum);
+    // At 128x128 each lane holds at most 4096 * 1023^2, which fits in uint32_t.
+    for (int i = 1; i < 8; ++i) {
+        e[0] = vaddq_s32(e[0], e[i]);
     }
-}
-
-static inline void highbd_variance_16xh_neon(const uint16_t* src, int src_stride, const uint16_t* ref, int ref_stride,
-                                             int h, uint64_t* sse, int64_t* sum) {
-    highbd_variance_large_neon(src, src_stride, ref, ref_stride, 16, h, sse, sum);
-}
-
-static inline void highbd_variance_32xh_neon(const uint16_t* src, int src_stride, const uint16_t* ref, int ref_stride,
-                                             int h, uint64_t* sse, int64_t* sum) {
-    highbd_variance_large_neon(src, src_stride, ref, ref_stride, 32, h, sse, sum);
-}
-
-static inline void highbd_variance_64xh_neon(const uint16_t* src, int src_stride, const uint16_t* ref, int ref_stride,
-                                             int h, uint64_t* sse, int64_t* sum) {
-    highbd_variance_large_neon(src, src_stride, ref, ref_stride, 64, h, sse, sum);
-}
-
-static inline void highbd_variance_128xh_neon(const uint16_t* src, int src_stride, const uint16_t* ref, int ref_stride,
-                                              int h, uint64_t* sse, int64_t* sum) {
-    highbd_variance_large_neon(src, src_stride, ref, ref_stride, 128, h, sse, sum);
+    const uint32x4_t sq = vreinterpretq_u32_s32(e[0]);
+    *sse                = w * h <= 4096 ? vaddvq_u32(sq) : vaddlvq_u32(sq);
+    *sum                = vaddvq_s32(total);
 }
 
 #define HBD_VARIANCE_WXH_10_NEON(w, h)                                                                   \
@@ -174,7 +111,7 @@ static inline void highbd_variance_128xh_neon(const uint16_t* src, int src_strid
         int64_t   sum_long = 0;                                                                          \
         uint16_t* src      = CONVERT_TO_SHORTPTR(src_ptr);                                               \
         uint16_t* ref      = CONVERT_TO_SHORTPTR(ref_ptr);                                               \
-        highbd_variance_##w##xh_neon(src, src_stride, ref, ref_stride, h, &sse_long, &sum_long);         \
+        highbd_variance_wxh_neon(src, src_stride, ref, ref_stride, w, h, &sse_long, &sum_long);          \
         *sse        = (uint32_t)ROUND_POWER_OF_TWO(sse_long, 4);                                         \
         int     sum = (int)ROUND_POWER_OF_TWO(sum_long, 2);                                              \
         int64_t var = (int64_t)*sse - (((int64_t)sum * sum) / (w * h));                                  \

@@ -67,15 +67,6 @@ int32_t svt_av1_mv_bit_cost(const Mv mv, const Mv ref, const int32_t* mvjcost, c
 }
 
 /////////////////////////////COEFFICIENT CALCULATION //////////////////////////////////////////////
-static INLINE int32_t get_golomb_cost(int32_t abs_qc) {
-    if (abs_qc >= 1 + NUM_BASE_LEVELS + COEFF_BASE_RANGE) {
-        const int32_t r      = abs_qc - COEFF_BASE_RANGE - NUM_BASE_LEVELS;
-        const int32_t length = get_msb(r) + 1;
-        return av1_cost_literal(2 * length - 1);
-    }
-    return 0;
-}
-
 void svt_av1_txb_init_levels_c(const TranLow* const coeff, const int32_t width, const int32_t height,
                                uint8_t* const levels) {
     uint8_t* ls = levels;
@@ -205,33 +196,23 @@ static INLINE int32_t av1_cost_skip_txb(ModeDecisionContext* ctx, uint8_t allow_
     return coeff_costs->txb_skip_cost[txb_skip_ctx][1];
 }
 
-static INLINE int32_t av1_cost_coeffs_txb_loop_cost_one_eob(const TranLow* const qcoeff, int8_t* const coeff_contexts,
-                                                            const LvMapCoeffCost* coeff_costs, int16_t dc_sign_ctx) {
-    const TranLow v         = qcoeff[0];
-    const int32_t level     = abs(v);
-    const int32_t coeff_ctx = coeff_contexts[0];
+static INLINE int32_t coeff_range_cost(const LvMapCoeffCost* costs, int ctx, int level) {
+    assert(level > NUM_BASE_LEVELS);
+    const int range = level - 1 - NUM_BASE_LEVELS;
+    if (range < COEFF_BASE_RANGE) {
+        return costs->lps_cost[ctx][range];
+    }
+    const int golomb_bits = 2 * get_msb(range - COEFF_BASE_RANGE + 1) + 1;
+    return costs->lps_cost[ctx][COEFF_BASE_RANGE] + av1_cost_literal(golomb_bits);
+}
 
-    assert((AOMMIN(level, 3) - 1) >= 0);
-    int32_t cost = coeff_costs->base_eob_cost[coeff_ctx][AOMMIN(level, 3) - 1];
-
-    if (v != 0) {
-        const int32_t sign = (v < 0) ? 1 : 0;
-        // sign bit cost
-        cost += coeff_costs->dc_sign_cost[dc_sign_ctx][sign];
-
-        if (level > NUM_BASE_LEVELS) {
-            const int32_t base_range = level - 1 - NUM_BASE_LEVELS;
-
-            if (base_range < COEFF_BASE_RANGE) {
-                cost += coeff_costs->lps_cost[0][base_range];
-            } else {
-                cost += coeff_costs->lps_cost[0][COEFF_BASE_RANGE];
-            }
-
-            if (level >= 1 + NUM_BASE_LEVELS + COEFF_BASE_RANGE) {
-                cost += get_golomb_cost(level);
-            }
-        }
+static INLINE int32_t av1_cost_coeffs_txb_loop_cost_one_eob(const TranLow* const qcoeff, const LvMapCoeffCost* costs,
+                                                            int16_t dc_sign_ctx) {
+    const int level = abs(qcoeff[0]);
+    assert(level);
+    int cost = costs->base_eob_cost[0][AOMMIN(level, 3) - 1] + costs->dc_sign_cost[dc_sign_ctx][qcoeff[0] < 0];
+    if (level > NUM_BASE_LEVELS) {
+        cost += coeff_range_cost(costs, 0, level);
     }
     return cost;
 }
@@ -250,13 +231,8 @@ static AOM_FORCE_INLINE int32_t cost_coeffs_mid(const int16_t* const scan, const
         nz += level != 0;
         cost += coeff_costs->base_cost[coeff_contexts[pos]][AOMMIN(level, 3)];
         if (level > NUM_BASE_LEVELS) {
-            const int32_t ctx        = get_br_ctx(levels, pos, bwl, tx_class);
-            const int32_t base_range = level - 1 - NUM_BASE_LEVELS;
-            if (base_range < COEFF_BASE_RANGE) {
-                cost += coeff_costs->lps_cost[ctx][base_range];
-            } else {
-                cost += get_golomb_cost(level) + coeff_costs->lps_cost[ctx][COEFF_BASE_RANGE];
-            }
+            const int32_t ctx = get_br_ctx(levels, pos, bwl, tx_class);
+            cost += coeff_range_cost(coeff_costs, ctx, level);
         }
     }
     return cost + nz * av1_cost_literal(1);
@@ -276,6 +252,53 @@ COST_COEFFS_MID(TX_CLASS_2D)
 COST_COEFFS_MID(TX_CLASS_HORIZ)
 COST_COEFFS_MID(TX_CLASS_VERT)
 #undef COST_COEFFS_MID
+
+// Unpadded qcoeff needs explicit right and bottom boundary checks.
+// The context saturates at a sum of 11, so clipping magnitudes to 127 is safe.
+static inline int raw_br_2d(const TranLow* q, int pos, int bwl, int height) {
+    const int w     = 1 << bwl;
+    const int right = (pos & (w - 1)) != w - 1;
+    uint64_t  mag   = right ? (unsigned)abs(q[pos + 1]) : 0;
+    if ((pos >> bwl) + 1 < height) {
+        mag += (unsigned)abs(q[pos + w]);
+        if (right) {
+            mag += (unsigned)abs(q[pos + w + 1]);
+        }
+    }
+    return get_br_ctx_eob(pos, bwl, TX_CLASS_2D) + (int)AOMMIN(6u, (mag + 1) >> 1);
+}
+
+#if defined(ARCH_AARCH64)
+int svt_av1_cost_coeffs_base_2d_neon(const int16_t* iscan, const int8_t* offsets, const TranLow* qcoeff,
+                                     const uint8_t* ac_cost_2d_bytes, int bwl, int height, int diag, int ac_end,
+                                     int32_t* cost, uint16_t* big_start, uint64_t* big_mask);
+
+// Accumulate base costs in raster order and add range costs for the marked coefficients.
+static AOM_FORCE_INLINE int32_t cost_coeffs_mid_raster_2d_neon(const int16_t* const scan, const int16_t* const iscan,
+                                                               const TranLow* const qcoeff, const int8_t* const offsets,
+                                                               const LvMapCoeffCost* coeff_costs, const int32_t bwl,
+                                                               int32_t height, int32_t ac_end) {
+    uint16_t      big_start[64];
+    uint64_t      big_mask[64];
+    const int32_t last = scan[ac_end];
+    const int32_t diag = (last >> bwl) + (last & ((1 << bwl) - 1));
+    int32_t       cost;
+    const int32_t groups = svt_av1_cost_coeffs_base_2d_neon(
+        iscan, offsets, qcoeff, coeff_costs->ac_cost_2d_bytes, bwl, height, diag, ac_end, &cost, big_start, big_mask);
+    for (int32_t g = 0; g < groups; ++g) {
+        // one bit per position
+        uint64_t big = big_mask[g] & 0x1111111111111111ULL;
+        do {
+            const int32_t pos   = big_start[g] + (svt_ctzll(big) >> 2);
+            const int32_t level = abs(qcoeff[pos]);
+            const int32_t ctx   = raw_br_2d(qcoeff, pos, bwl, height);
+            cost += coeff_range_cost(coeff_costs, ctx, level);
+            big &= big - 1;
+        } while (big);
+    }
+    return cost;
+}
+#endif // ARCH_AARCH64
 
 #if EN_AVX512_SUPPORT
 #include <immintrin.h>
@@ -326,13 +349,10 @@ static NOINLINE TARGET_AVX512 int32_t cost_coeffs_mid_raster_2d(const int16_t* c
         nz += _mm_popcnt_u32(m & _mm512_test_epi16_mask(lvl, lvl));
         uint32_t big = m & _mm512_cmpgt_epu16_mask(lvl, two);
         while (big) {
-            const int32_t pos        = p + svt_ctz(big);
-            const int32_t level      = abs(qcoeff[pos]);
-            const int32_t ctx        = get_br_ctx(levels, pos, bwl, TX_CLASS_2D);
-            const int32_t base_range = level - 1 - NUM_BASE_LEVELS;
-            cost += base_range < COEFF_BASE_RANGE
-                ? coeff_costs->lps_cost[ctx][base_range]
-                : get_golomb_cost(level) + coeff_costs->lps_cost[ctx][COEFF_BASE_RANGE];
+            const int32_t pos   = p + svt_ctz(big);
+            const int32_t level = abs(qcoeff[pos]);
+            const int32_t ctx   = get_br_ctx(levels, pos, bwl, TX_CLASS_2D);
+            cost += coeff_range_cost(coeff_costs, ctx, level);
             big &= big - 1;
         }
     }
@@ -346,76 +366,47 @@ static NOINLINE TARGET_AVX512 int32_t cost_coeffs_mid_raster_2d(const int16_t* c
 static AOM_FORCE_INLINE int32_t av1_cost_coeffs_txb_loop_cost_eob(
     ModeDecisionContext* md_ctx, uint16_t eob, const int16_t* const scan, const TranLow* const qcoeff,
     int8_t* const coeff_contexts, const LvMapCoeffCost* coeff_costs, int16_t dc_sign_ctx, uint8_t* const levels,
-    const int32_t bwl, TxClass tx_class, const int16_t* const iscan, int32_t height) {
+    const int32_t bwl, TxClass tx_class, const int16_t* const iscan, TxSize tx_size) {
     const uint32_t cost_literal = av1_cost_literal(1);
     int32_t        cost         = 0;
 
-    //Optimized/simplified function when eob is 1
     if (eob == 1) {
-        return av1_cost_coeffs_txb_loop_cost_one_eob(qcoeff, coeff_contexts, coeff_costs, dc_sign_ctx);
+        return av1_cost_coeffs_txb_loop_cost_one_eob(qcoeff, coeff_costs, dc_sign_ctx);
     }
 
-    //  first (eob - 1) index
-    {
-        const int32_t pos       = scan[eob - 1];
-        const TranLow v         = qcoeff[pos];
-        const int32_t level     = abs(v);
-        const int32_t coeff_ctx = coeff_contexts[pos];
-
-        assert((AOMMIN(level, 3) - 1) >= 0);
-        cost += coeff_costs->base_eob_cost[coeff_ctx][AOMMIN(level, 3) - 1];
-
-        if (v != 0) {
-            cost += cost_literal;
-            if (level > NUM_BASE_LEVELS) {
-                int32_t       ctx        = get_br_ctx(levels, pos, bwl, tx_class);
-                const int32_t base_range = level - 1 - NUM_BASE_LEVELS;
-
-                if (base_range < COEFF_BASE_RANGE) {
-                    cost += coeff_costs->lps_cost[ctx][base_range];
-                } else {
-                    cost += coeff_costs->lps_cost[ctx][COEFF_BASE_RANGE];
-                }
-
-                if (level >= 1 + NUM_BASE_LEVELS + COEFF_BASE_RANGE) {
-                    cost += get_golomb_cost(level);
-                }
-            }
-        }
+    const int height = get_txb_high(tx_size);
+    // Include both endpoints when shortening the AC scan.
+    const int32_t c_start = MIN(eob - 2,
+                                eob / MAX(1, (int)(md_ctx->mds_fast_coeff_est_level - md_ctx->mds_subres_step)));
+#if defined(ARCH_AARCH64)
+    // Only 2D transforms have a fixed DC context and can bypass the levels buffer.
+    const bool direct = tx_class == TX_CLASS_2D && coeff_costs->base_cost16_ok &&
+        svt_av1_get_nz_map_contexts == svt_av1_get_nz_map_contexts_neon;
+#else
+    const bool direct = false;
+#endif
+    if (!direct) {
+        svt_av1_txb_init_levels(qcoeff, 1 << bwl, get_levels_rows(scan, eob, bwl, height, tx_class), levels);
+        svt_av1_get_nz_map_contexts(levels, scan, eob, tx_size, tx_class, coeff_contexts);
     }
-    // last (0) index
-    {
-        const TranLow v         = qcoeff[0];
-        const int32_t level     = abs(v);
-        const int32_t coeff_ctx = coeff_contexts[0];
-
-        cost += coeff_costs->base_cost[coeff_ctx][AOMMIN(level, 3)];
-
-        if (v != 0) {
-            const int32_t sign = (v < 0) ? 1 : 0;
-            // sign bit cost
-
-            cost += coeff_costs->dc_sign_cost[dc_sign_ctx][sign];
-
-            if (level > NUM_BASE_LEVELS) {
-                int32_t       ctx        = get_br_ctx(levels, 0, bwl, tx_class);
-                const int32_t base_range = level - 1 - NUM_BASE_LEVELS;
-
-                if (base_range < COEFF_BASE_RANGE) {
-                    cost += coeff_costs->lps_cost[ctx][base_range];
-                } else {
-                    cost += coeff_costs->lps_cost[ctx][COEFF_BASE_RANGE];
-                }
-
-                if (level >= 1 + NUM_BASE_LEVELS + COEFF_BASE_RANGE) {
-                    cost += get_golomb_cost(level);
-                }
-            }
-        }
+    const int last    = scan[eob - 1];
+    const int ac      = abs(qcoeff[last]);
+    const int eob_ctx = get_lower_levels_ctx_eob(bwl, height, eob - 1);
+    assert(ac);
+    cost += coeff_costs->base_eob_cost[eob_ctx][AOMMIN(ac, 3) - 1] + cost_literal;
+    if (ac > NUM_BASE_LEVELS) {
+        cost += coeff_range_cost(
+            coeff_costs, direct ? raw_br_2d(qcoeff, last, bwl, height) : get_br_ctx(levels, last, bwl, tx_class), ac);
     }
-    /* Optimized Loop, omitted first (eob - 1) and last (0) index */
-    // Estimate the rate of the first(eob / fast_coeff_est_level) coeff(s), DC and last coeff only
-    int32_t c_start = MIN(eob - 2, eob / MAX(1, (int)(md_ctx->mds_fast_coeff_est_level - md_ctx->mds_subres_step)));
+
+    const int dc  = abs(qcoeff[0]);
+    const int ctx = tx_class == TX_CLASS_2D ? 0 : coeff_contexts[0];
+    cost += coeff_costs->base_cost[ctx][AOMMIN(dc, 3)];
+    cost += dc ? coeff_costs->dc_sign_cost[dc_sign_ctx][qcoeff[0] < 0] : 0;
+    if (dc > NUM_BASE_LEVELS) {
+        cost += coeff_range_cost(
+            coeff_costs, direct ? raw_br_2d(qcoeff, 0, bwl, height) : get_br_ctx(levels, 0, bwl, tx_class), dc);
+    }
 #if CONFIG_ENABLE_FAST_DECODE_3
     // Decoder-complexity rate of the positions this estimate skips (c_start + 1 .. eob - 2)
     if (md_ctx->dec_cost_ctrls.enabled && c_start < eob - 2) {
@@ -427,6 +418,14 @@ static AOM_FORCE_INLINE int32_t av1_cost_coeffs_txb_loop_cost_eob(
     }
     switch (tx_class) {
     case TX_CLASS_2D:
+#if defined(ARCH_AARCH64)
+        if (direct) {
+            cost += cost_coeffs_mid_raster_2d_neon(
+                scan, iscan, qcoeff, eb_av1_nz_map_ctx_offset[tx_size], coeff_costs, bwl, height, c_start);
+            break;
+        }
+#endif
+
 #if EN_AVX512_SUPPORT
         if (svt_aom_use_avx512 && c_start == eob - 2 && coeff_costs->base_cost16_ok) {
             cost += cost_coeffs_mid_raster_2d(iscan,
@@ -441,7 +440,6 @@ static AOM_FORCE_INLINE int32_t av1_cost_coeffs_txb_loop_cost_eob(
         }
 #else
         (void)iscan;
-        (void)height;
 #endif
         cost += cost_coeffs_mid_TX_CLASS_2D(scan, qcoeff, coeff_contexts, coeff_costs, levels, bwl, c_start);
         break;
@@ -470,9 +468,6 @@ uint64_t svt_av1_cost_coeffs_txb(ModeDecisionContext* ctx, uint8_t allow_update_
                                  int16_t txb_skip_ctx, int16_t dc_sign_ctx, bool reduced_transform_set_flag)
 
 {
-    //Note: there is a different version of this function in AOM that seems to be efficient as its name is:
-    //warehouse_efficients_txb
-
     const TxSize  txs_ctx  = get_txsize_entropy_ctx(transform_size);
     const TxClass tx_class = tx_type_to_class[transform_type];
     int32_t       cost;
@@ -500,9 +495,6 @@ uint64_t svt_av1_cost_coeffs_txb(ModeDecisionContext* ctx, uint8_t allow_update_
     // RDOQ already counted the eob, level and sign bits of these coefficients
     const bool reuse_rdoq_rate = !allow_update_cdf && qcoeff == ctx->rdoq_rate_qcoeff && eob == ctx->rdoq_rate_eob &&
         ctx->rdoq_rate_key == get_rdoq_rate_key(transform_size, transform_type, plane_type, txb_skip_ctx, dc_sign_ctx);
-    if (eob > 1 && (!reuse_rdoq_rate || CHECK_RDOQ_RATE_REUSE)) {
-        svt_av1_txb_init_levels(qcoeff, width, get_levels_rows(scan, eob, bwl, height, tx_class), levels);
-    }
     const bool is_inter = is_inter_mode(cand_bf->cand->block_mi.mode);
     // Transform type bit estimation
     cost += plane_type > PLANE_TYPE_Y ? 0
@@ -524,15 +516,12 @@ uint64_t svt_av1_cost_coeffs_txb(ModeDecisionContext* ctx, uint8_t allow_update_
     if (allow_update_cdf) {
         update_eob_context(eob, transform_size, tx_class, plane_type, ec_ctx);
     }
-    // Transform non-zero coeff bit estimation
-    svt_av1_get_nz_map_contexts(levels,
-                                scan,
-                                eob,
-                                transform_size,
-                                tx_class,
-                                coeff_contexts); // NM - Assembly version is available in AOM
     assert(eob <= width * height);
     if (allow_update_cdf) {
+        if (eob > 1) {
+            svt_av1_txb_init_levels(qcoeff, width, get_levels_rows(scan, eob, bwl, height, tx_class), levels);
+        }
+        svt_av1_get_nz_map_contexts(levels, scan, eob, transform_size, tx_class, coeff_contexts);
         for (int c = eob - 1; c >= 0; --c) {
             const int     pos       = scan[c];
             const int     coeff_ctx = coeff_contexts[pos];
@@ -543,12 +532,6 @@ uint64_t svt_av1_cost_coeffs_txb(ModeDecisionContext* ctx, uint8_t allow_update_
                 update_cdf(ec_ctx->coeff_base_eob_cdf[txs_ctx][plane_type][coeff_ctx], AOMMIN(level, 3) - 1, 3);
             } else {
                 update_cdf(ec_ctx->coeff_base_cdf[txs_ctx][plane_type][coeff_ctx], AOMMIN(level, 3), 4);
-            }
-
-            {
-                if (c == eob - 1) {
-                    assert(coeff_ctx < 4);
-                }
             }
 
             if (level > NUM_BASE_LEVELS) {
@@ -563,11 +546,6 @@ uint64_t svt_av1_cost_coeffs_txb(ModeDecisionContext* ctx, uint8_t allow_update_
                 for (int idx = 0; idx < COEFF_BASE_RANGE; idx += BR_CDF_SIZE - 1) {
                     const int k = AOMMIN(base_range - idx, BR_CDF_SIZE - 1);
                     update_cdf(ec_ctx->coeff_br_cdf[AOMMIN(txs_ctx, TX_32X32)][plane_type][br_ctx], k, BR_CDF_SIZE);
-                    for (int lps = 0; lps < BR_CDF_SIZE - 1; lps++) {
-                        if (lps == k) {
-                            break;
-                        }
-                    }
                     if (k < BR_CDF_SIZE - 1) {
                         break;
                     }
@@ -578,8 +556,6 @@ uint64_t svt_av1_cost_coeffs_txb(ModeDecisionContext* ctx, uint8_t allow_update_
         if (qcoeff[0] != 0) {
             update_cdf(ec_ctx->dc_sign_cdf[plane_type][dc_sign_ctx], qcoeff[0] < 0, 2);
         }
-
-        //TODO: CHKN  for 128x128 where we need more than one TXb, we need to update the txb_context(dc_sign+skip_ctx) in a Txb basis.
 
         return 0;
     }
@@ -597,7 +573,7 @@ uint64_t svt_av1_cost_coeffs_txb(ModeDecisionContext* ctx, uint8_t allow_update_
                                                   bwl,               \
                                                   tx_class_literal,  \
                                                   scan_order->iscan, \
-                                                  height);           \
+                                                  transform_size);   \
         break;
     switch (tx_class) {
         COST_TXB_EOB_CASE(TX_CLASS_2D);
@@ -1494,7 +1470,7 @@ EbErrorType svt_aom_full_cost_pd0(ModeDecisionContext* ctx, ModeDecisionCandidat
     const uint64_t partition_rate = ctx->blk_geom->bsize == BLOCK_4X4
         ? 0
         : ctx->md_rate_est_ctx->partition_fac_bits[0][PARTITION_NONE];
-    *(cand_bf->full_cost)         = RDCOST(lambda, coeff_rate + partition_rate, y_distortion[0]);
+    cand_bf->full_cost            = RDCOST(lambda, coeff_rate + partition_rate, y_distortion[0]);
     return return_error;
 }
 
@@ -1614,13 +1590,13 @@ void svt_aom_full_cost(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDec
     }
 
     // Assign full cost
-    *(cand_bf->full_cost) = mode_cost;
-    cand_bf->total_rate   = mode_rate;
-    cand_bf->full_dist    = (uint32_t)mode_distortion;
+    cand_bf->full_cost  = mode_cost;
+    cand_bf->total_rate = mode_rate;
+    cand_bf->full_dist  = (uint32_t)mode_distortion;
     if (update_full_cost_ssim) {
         assert(ctx->pd_pass == PD_PASS_1);
         assert(ctx->md_stage == MD_STAGE_3);
-        *(cand_bf->full_cost_ssim) = RDCOST(lambda, mode_rate, mode_ssim_distortion);
+        cand_bf->full_cost_ssim = RDCOST(lambda, mode_rate, mode_ssim_distortion);
     }
 #if CONFIG_ENABLE_FAST_DECODE_3
     // Decoder-complexity cost of the additional luma transform blocks; affects decisions only, not total_rate
@@ -1628,9 +1604,9 @@ void svt_aom_full_cost(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDec
         const uint32_t txb_count = tx_blocks_per_depth[ctx->blk_geom->bsize][cand_bf->cand->block_mi.tx_depth];
         if (txb_count > 1) {
             const uint64_t dec_cost = RDCOST(lambda, ctx->dec_cost_ctrls.txsplit_rate * (txb_count - 1), 0);
-            *(cand_bf->full_cost) += dec_cost;
+            cand_bf->full_cost += dec_cost;
             if (update_full_cost_ssim) {
-                *(cand_bf->full_cost_ssim) += dec_cost;
+                cand_bf->full_cost_ssim += dec_cost;
             }
         }
     }
@@ -1913,36 +1889,44 @@ static uint64_t cost_selected_tx_size(const MacroBlockD* xd, MdRateEstimationCon
     return bits;
 }
 
+static INLINE bool signals_tx_size(PictureControlSet* pcs, uint8_t segment_id, TxMode tx_mode, BlockSize bsize,
+                                   bool is_inter, bool skip) {
+    return tx_mode == TX_MODE_SELECT && block_signals_txsize(bsize) && !(is_inter && skip) &&
+        !svt_av1_is_lossless_segment(pcs, segment_id);
+}
+
+static uint64_t cost_inter_tx_size(MacroBlockD* xd, const MbModeInfo* mbmi, BlockSize bsize,
+                                   MdRateEstimationContext* md_rate_est_ctx, FRAME_CONTEXT* ec_ctx,
+                                   uint8_t allow_update_cdf) {
+    uint64_t     bits        = 0;
+    const TxSize max_tx_size = get_vartx_max_txsize(bsize, 0);
+    const int    txbh        = eb_tx_size_high_unit[max_tx_size];
+    const int    txbw        = eb_tx_size_wide_unit[max_tx_size];
+    const int    width       = block_size_wide[bsize] >> tx_size_wide_log2[0];
+    const int    height      = block_size_high[bsize] >> tx_size_high_log2[0];
+    for (int idy = 0; idy < height; idy += txbh) {
+        for (int idx = 0; idx < width; idx += txbw) {
+            bits += cost_tx_size_vartx(xd, mbmi, max_tx_size, 0, idy, idx, md_rate_est_ctx, ec_ctx, allow_update_cdf);
+        }
+    }
+    return bits;
+}
+
 /* Get the TXS rate and update the txfm context.  If allow_update_cdf is true, the TX size CDFs will
 be updated. */
 uint64_t svt_aom_tx_size_bits(PictureControlSet* pcs, uint8_t segment_id, MdRateEstimationContext* md_rate_est_ctx,
                               MacroBlockD* xd, const MbModeInfo* mbmi, TxSize tx_size, TxMode tx_mode, BlockSize bsize,
                               uint8_t skip, FRAME_CONTEXT* ec_ctx, uint8_t allow_update_cdf) {
-    uint64_t bits        = 0;
-    int      is_inter_tx = is_inter_block(&mbmi->block_mi);
-    if (tx_mode == TX_MODE_SELECT && block_signals_txsize(bsize) && !(is_inter_tx && skip) &&
-        !svt_av1_is_lossless_segment(pcs, segment_id)) {
-        if (is_inter_tx) { // This implies skip flag is 0.
-            const TxSize max_tx_size = get_vartx_max_txsize(/*xd,*/ bsize, 0);
-            const int    txbh        = eb_tx_size_high_unit[max_tx_size];
-            const int    txbw        = eb_tx_size_wide_unit[max_tx_size];
-            const int    width       = block_size_wide[bsize] >> tx_size_wide_log2[0];
-            const int    height      = block_size_high[bsize] >> tx_size_high_log2[0];
-            int          idx, idy;
-            for (idy = 0; idy < height; idy += txbh) {
-                for (idx = 0; idx < width; idx += txbw) {
-                    bits += cost_tx_size_vartx(
-                        xd, mbmi, max_tx_size, 0, idy, idx, md_rate_est_ctx, ec_ctx, allow_update_cdf);
-                }
-            }
-        } else {
-            bits += cost_selected_tx_size(xd, md_rate_est_ctx, tx_size, ec_ctx, allow_update_cdf);
-            set_txfm_ctxs(tx_size, xd->n8_w, xd->n8_h, 0, xd);
-        }
-    } else {
-        set_txfm_ctxs(tx_size, xd->n8_w, xd->n8_h, skip && is_inter_block(&mbmi->block_mi), xd);
+    const bool is_inter = is_inter_block(&mbmi->block_mi);
+    if (!signals_tx_size(pcs, segment_id, tx_mode, bsize, is_inter, skip)) {
+        set_txfm_ctxs(tx_size, xd->n8_w, xd->n8_h, skip && is_inter, xd);
+        return 0;
     }
-
+    if (is_inter) {
+        return cost_inter_tx_size(xd, mbmi, bsize, md_rate_est_ctx, ec_ctx, allow_update_cdf);
+    }
+    const uint64_t bits = cost_selected_tx_size(xd, md_rate_est_ctx, tx_size, ec_ctx, allow_update_cdf);
+    set_txfm_ctxs(tx_size, xd->n8_w, xd->n8_h, 0, xd);
     return bits;
 }
 
@@ -1950,18 +1934,11 @@ uint64_t svt_aom_tx_size_bits(PictureControlSet* pcs, uint8_t segment_id, MdRate
 future blocks. */
 uint64_t svt_aom_get_tx_size_bits(ModeDecisionCandidateBuffer* candidateBuffer, ModeDecisionContext* ctx,
                                   PictureControlSet* pcs, uint8_t tx_depth, bool block_has_coeff) {
-    NeighborArrayUnit* txfm_context_array = ctx->txfm_context_array;
-    const uint8_t*     txfm_above_ptr     = svt_aom_na_top_ptr_pu(txfm_context_array, ctx->blk_org_x);
-    const uint8_t*     txfm_left_ptr      = svt_aom_na_left_ptr_pu(txfm_context_array, ctx->blk_org_y);
-
     TxMode       tx_mode = pcs->ppcs->frm_hdr.tx_mode;
     MacroBlockD* xd      = ctx->blk_ptr->av1xd;
     BlockSize    bsize   = ctx->blk_geom->bsize;
     const TxSize tx_size = tx_depth_to_tx_size[tx_depth][bsize];
     MbModeInfo*  mbmi    = xd->mi[0];
-
-    svt_memcpy(ctx->above_txfm_context, txfm_above_ptr, (ctx->blk_geom->bwidth >> MI_SIZE_LOG2) * sizeof(TXFM_CONTEXT));
-    svt_memcpy(ctx->left_txfm_context, txfm_left_ptr, (ctx->blk_geom->bheight >> MI_SIZE_LOG2) * sizeof(TXFM_CONTEXT));
 
     xd->above_txfm_context      = ctx->above_txfm_context;
     xd->left_txfm_context       = ctx->left_txfm_context;
@@ -1970,18 +1947,26 @@ uint64_t svt_aom_get_tx_size_bits(ModeDecisionCandidateBuffer* candidateBuffer, 
     mbmi->block_mi.ref_frame[0] = candidateBuffer->cand->block_mi.ref_frame[0];
     mbmi->block_mi.tx_depth     = tx_depth;
 
-    const uint64_t bits = svt_aom_tx_size_bits(pcs,
-                                               ctx->blk_ptr->segment_id,
-                                               ctx->md_rate_est_ctx,
-                                               xd,
-                                               mbmi,
-                                               tx_size,
-                                               tx_mode,
-                                               bsize,
-                                               !block_has_coeff,
-                                               NULL,
-                                               0);
-    return bits;
+    const bool is_inter = is_inter_block(&mbmi->block_mi);
+    if (!signals_tx_size(pcs, ctx->blk_ptr->segment_id, tx_mode, bsize, is_inter, !block_has_coeff)) {
+        return 0;
+    }
+
+    NeighborArrayUnit* txfm_context_array = ctx->txfm_context_array;
+    const uint8_t*     txfm_above_ptr     = svt_aom_na_top_ptr_pu(txfm_context_array, ctx->blk_org_x);
+    const uint8_t*     txfm_left_ptr      = svt_aom_na_left_ptr_pu(txfm_context_array, ctx->blk_org_y);
+    // Intra needs only the first neighbor on each edge. Inter updates scratch recursively.
+    if (!is_inter) {
+        ctx->above_txfm_context[0] = txfm_above_ptr[0];
+        ctx->left_txfm_context[0]  = txfm_left_ptr[0];
+        return cost_selected_tx_size(xd, ctx->md_rate_est_ctx, tx_size, NULL, 0);
+    }
+    svt_aom_na_memcpy_small(
+        ctx->above_txfm_context, txfm_above_ptr, (ctx->blk_geom->bwidth >> MI_SIZE_LOG2) * sizeof(TXFM_CONTEXT));
+    svt_aom_na_memcpy_small(
+        ctx->left_txfm_context, txfm_left_ptr, (ctx->blk_geom->bheight >> MI_SIZE_LOG2) * sizeof(TXFM_CONTEXT));
+
+    return cost_inter_tx_size(xd, mbmi, bsize, ctx->md_rate_est_ctx, NULL, 0);
 }
 
 /*

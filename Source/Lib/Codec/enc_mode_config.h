@@ -11,9 +11,10 @@
 uint16_t svt_aom_get_max_can_count(EncMode enc_mode, bool rtc);
 void     svt_aom_md_pme_search_controls(ModeDecisionContext* ctx, uint8_t md_pme_level);
 
+uint32_t svt_aom_max_nics(const SequenceControlSet* scs, EncMode enc_mode, bool allintra, bool rtc_tune);
+
 void    svt_aom_set_txt_controls(ModeDecisionContext* ctx, uint8_t txt_level);
 void    svt_aom_set_wm_controls(ModeDecisionContext* ctx, uint8_t wm_level);
-uint8_t svt_aom_set_nic_controls(ModeDecisionContext* ctx, uint8_t nic_level);
 uint8_t svt_aom_set_chroma_controls(ModeDecisionContext* ctx, uint8_t uv_level);
 uint8_t svt_aom_get_update_cdf_level_default(EncMode enc_mode, SliceType is_islice, uint8_t is_base);
 uint8_t svt_aom_get_update_cdf_level_rtc(EncMode enc_mode, SliceType is_islice);

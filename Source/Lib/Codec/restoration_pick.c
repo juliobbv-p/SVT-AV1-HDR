@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at https://www.aomedia.org/license/patent-license.
  */
 
+#include <stdio.h>
 #include <math.h>
 
 #include "svt_psnr.h"
@@ -30,31 +31,7 @@
 // Working precision for Wiener filter coefficients
 #define WIENER_TAP_SCALE_FACTOR ((int64_t)1 << 16)
 
-typedef int64_t (*SsePartExtractorType)(const Yv12BufferConfig* a, const Yv12BufferConfig* b, int32_t hstart,
-                                        int32_t width, int32_t vstart, int32_t height);
-
-#define NUM_EXTRACTORS (3 * (1 + 1))
-
-static const SsePartExtractorType sse_part_extractors[NUM_EXTRACTORS] = {
-    svt_aom_get_y_sse_part,
-    svt_aom_get_u_sse_part,
-    svt_aom_get_v_sse_part,
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-    svt_aom_highbd_get_y_sse_part,
-    svt_aom_highbd_get_u_sse_part,
-    svt_aom_highbd_get_v_sse_part,
-#endif
-};
-static int64_t sse_restoration_unit(const RestorationTileLimits* limits, const Yv12BufferConfig* src,
-                                    const Yv12BufferConfig* dst, int32_t plane, int32_t highbd) {
-    return sse_part_extractors[3 * highbd + plane](
-        src, dst, limits->h_start, limits->h_end - limits->h_start, limits->v_start, limits->v_end - limits->v_start);
-}
-
 typedef struct {
-    const Yv12BufferConfig* src;
-    Yv12BufferConfig*       dst;
-
     Av1Common*          cm;
     const Macroblock*   x;
     int32_t             plane;
@@ -63,7 +40,6 @@ typedef struct {
     RestUnitSearchInfo* rusi;
     RestUnitSearchInfo* rusi_pic;
     uint32_t            pic_num;
-    Yv12BufferConfig*   org_frame_to_show;
     int32_t*            tmpbuf;
 
     uint8_t*       dgd_buffer;
@@ -74,39 +50,24 @@ typedef struct {
     // sse and bits are initialised by reset_rsc in search_rest_type
     int64_t sse;
     int64_t bits;
-    int32_t tile_y0, tile_stripe0;
-
-    // sgrproj and wiener are initialised by rsc_on_tile when starting the first
-    // tile in the frame.
+    // Previous filter coefficients for coding cost estimation.
     SgrprojInfo sgrproj;
     WienerInfo  wiener;
 } RestSearchCtxt;
 
-static void rsc_on_tile(int32_t tile_row, int32_t tile_col, void* priv) {
-    (void)tile_col;
-
-    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+static void reset_rsc(RestSearchCtxt* rsc) {
     set_default_sgrproj(&rsc->sgrproj);
     set_default_wiener(&rsc->wiener);
-
-    rsc->tile_stripe0 = (tile_row == 0) ? 0 : rsc->cm->child_pcs->rst_end_stripe[tile_row - 1];
-}
-
-static void reset_rsc(RestSearchCtxt* rsc) {
     rsc->sse  = 0;
     rsc->bits = 0;
 }
 
 static void init_rsc_seg(Yv12BufferConfig* org_fts, const Yv12BufferConfig* src, Av1Common* cm, const Macroblock* x,
-                         int32_t plane, RestUnitSearchInfo* rusi, Yv12BufferConfig* dst, RestSearchCtxt* rsc) {
-    rsc->src   = src;
-    rsc->dst   = dst;
+                         int32_t plane, RestUnitSearchInfo* rusi, RestSearchCtxt* rsc) {
     rsc->cm    = cm;
     rsc->x     = x;
     rsc->plane = plane;
     rsc->rusi  = rusi;
-
-    rsc->org_frame_to_show = org_fts;
 
     const Yv12BufferConfig* dgd   = org_fts;
     const int32_t           is_uv = plane != PLANE_Y;
@@ -120,42 +81,37 @@ static void init_rsc_seg(Yv12BufferConfig* org_fts, const Yv12BufferConfig* src,
     assert(src->crop_heights[is_uv] == dgd->crop_heights[is_uv]);
 }
 
+static int64_t sse_restoration_unit(const RestSearchCtxt* rsc, const RestorationTileLimits* limits, const uint8_t* dst,
+                                    int stride) {
+    const uint8_t* src = rsc->src_buffer + limits->v_start * rsc->src_stride + limits->h_start;
+    const int      w   = limits->h_end - limits->h_start;
+    const int      h   = limits->v_end - limits->v_start;
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH
+    if (rsc->cm->use_highbitdepth) {
+        return svt_aom_highbd_get_sse(src, rsc->src_stride, dst, stride, w, h);
+    }
+#endif
+    return svt_aom_get_sse(src, rsc->src_stride, dst, stride, w, h);
+}
+
 static int64_t try_restoration_unit_seg(const RestSearchCtxt* rsc, const RestorationTileLimits* limits,
                                         const Av1PixelRect* tile_rect, const RestorationUnitInfo* rui) {
-    const Av1Common* const cm    = rsc->cm;
-    const int32_t          plane = rsc->plane;
-    const int32_t          is_uv = plane > 0;
-    const RestorationInfo* rsi   = &cm->child_pcs->rst_info[plane];
-    RestorationLineBuffers rlbs;
-    const int32_t          bit_depth = cm->bit_depth;
-    const int32_t          highbd    = cm->use_highbitdepth;
-
-    const Yv12BufferConfig* fts = rsc->org_frame_to_show;
-
-    const int32_t optimized_lr = 0;
-
-    // If boundaries are enabled for filtering, recon gets updated using setup/restore
-    // processing_stripe_bounadaries.  Many threads doing so will result in race condition.
-    // Only use boundaries during the filter search if a copy of recon is made for each
-    // thread (controlled with scs->seq_header.use_boundaries_in_rest_search).
-    svt_av1_loop_restoration_filter_unit(cm->use_boundaries_in_rest_search,
-                                         limits,
-                                         rui,
-                                         &rsi->boundaries,
-                                         &rlbs,
-                                         tile_rect,
-                                         rsc->tile_stripe0,
-                                         is_uv && cm->subsampling_x,
-                                         is_uv && cm->subsampling_y,
-                                         highbd,
-                                         bit_depth,
-                                         fts->buffers[plane],
-                                         fts->strides[is_uv],
-                                         rsc->dst->buffers[plane],
-                                         rsc->dst->strides[is_uv],
-                                         rsc->tmpbuf,
-                                         optimized_lr);
-    return sse_restoration_unit(limits, rsc->src, rsc->dst, plane, highbd);
+    const Av1Common* cm    = rsc->cm;
+    const int        is_uv = rsc->plane != PLANE_Y;
+    const uint8_t*   dst   = svt_av1_loop_restoration_filter_unit(limits,
+                                                              rui,
+                                                              NULL,
+                                                              NULL,
+                                                              tile_rect,
+                                                              is_uv && cm->subsampling_x,
+                                                              is_uv && cm->subsampling_y,
+                                                              cm->use_highbitdepth,
+                                                              cm->bit_depth,
+                                                              rsc->dgd_buffer,
+                                                              rsc->dgd_stride,
+                                                              rsc->tmpbuf,
+                                                              0);
+    return sse_restoration_unit(rsc, limits, dst, RESTORATION_UNIT_STRIDE);
 }
 
 int64_t svt_av1_lowbd_pixel_proj_error_c(const uint8_t* src8, int32_t width, int32_t height, int32_t src_stride,
@@ -298,125 +254,69 @@ int64_t svt_av1_highbd_pixel_proj_error_c(const uint8_t* src8, int32_t width, in
 }
 #endif
 
-static int64_t get_pixel_proj_error(const uint8_t* src8, int32_t width, int32_t height, int32_t src_stride,
-                                    const uint8_t* dat8, int32_t dat_stride, int32_t use_highbitdepth, int32_t* flt0,
-                                    int32_t flt0_stride, int32_t* flt1, int32_t flt1_stride, int32_t* xqd,
-                                    const SgrParamsType* params) {
+static int64_t get_pixel_proj_error(const uint8_t* src, int w, int h, int src_stride, const uint8_t* dat,
+                                    int dat_stride, bool highbd, int32_t* flt0, int32_t* flt1, int stride,
+                                    const int32_t* xqd, const SgrParamsType* params) {
     int32_t xq[2];
     svt_decode_xq(xqd, xq, params);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
-    if (!use_highbitdepth)
-#else
-    UNUSED(use_highbitdepth);
-#endif
-    {
-        return svt_av1_lowbd_pixel_proj_error(
-            src8, width, height, src_stride, dat8, dat_stride, flt0, flt0_stride, flt1, flt1_stride, xq, params);
-    }
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-    else {
+    if (highbd) {
         return svt_av1_highbd_pixel_proj_error(
-            src8, width, height, src_stride, dat8, dat_stride, flt0, flt0_stride, flt1, flt1_stride, xq, params);
+            src, w, h, src_stride, dat, dat_stride, flt0, stride, flt1, stride, xq, params);
     }
+#else
+    UNUSED(highbd);
 #endif
+    return svt_av1_lowbd_pixel_proj_error(
+        src, w, h, src_stride, dat, dat_stride, flt0, stride, flt1, stride, xq, params);
 }
 
-static int64_t finer_search_pixel_proj_error(const uint8_t* src8, int32_t width, int32_t height, int32_t src_stride,
-                                             const uint8_t* dat8, int32_t dat_stride, int32_t use_highbitdepth,
-                                             int32_t* flt0, int32_t flt0_stride, int32_t* flt1, int32_t flt1_stride,
-                                             int32_t start_step, int32_t* xqd, int8_t do_refine,
-                                             const SgrParamsType* params) {
-    int64_t err = get_pixel_proj_error(src8,
-                                       width,
-                                       height,
-                                       src_stride,
-                                       dat8,
-                                       dat_stride,
-                                       use_highbitdepth,
-                                       flt0,
-                                       flt0_stride,
-                                       flt1,
-                                       flt1_stride,
-                                       xqd,
-                                       params);
-    if (!do_refine) {
-        return err;
+static int64_t finer_search_pixel_proj_error(const uint8_t* src, int w, int h, int src_stride, const uint8_t* dat,
+                                             int dat_stride, bool highbd, int32_t* flt0, int32_t* flt1, int stride,
+                                             int32_t* xqd, bool refine, const SgrParamsType* params) {
+    int64_t best = get_pixel_proj_error(
+        src, w, h, src_stride, dat, dat_stride, highbd, flt0, flt1, stride, xqd, params);
+    if (!refine) {
+        return best;
     }
 
-    (void)start_step;
-    int64_t       err2;
-    const int32_t tap_min[] = {SGRPROJ_PRJ_MIN0, SGRPROJ_PRJ_MIN1};
-    const int32_t tap_max[] = {SGRPROJ_PRJ_MAX0, SGRPROJ_PRJ_MAX1};
-    for (int32_t s = start_step; s >= 1; s >>= 1) {
-        for (int32_t p = 0; p < 2; ++p) {
-            if ((params->r[0] == 0 && p == 0) || (params->r[1] == 0 && p == 1)) {
+    const int lower[] = {SGRPROJ_PRJ_MIN0, SGRPROJ_PRJ_MIN1};
+    const int upper[] = {SGRPROJ_PRJ_MAX0, SGRPROJ_PRJ_MAX1};
+    for (int step = 2; step; --step) {
+        for (int p = 0; p < 2; ++p) {
+            if (!params->r[p]) {
                 continue;
             }
-            int32_t skip = 0;
-            do {
-                if (xqd[p] - s >= tap_min[p]) {
-                    xqd[p] -= s;
-                    err2 = get_pixel_proj_error(src8,
-                                                width,
-                                                height,
-                                                src_stride,
-                                                dat8,
-                                                dat_stride,
-                                                use_highbitdepth,
-                                                flt0,
-                                                flt0_stride,
-                                                flt1,
-                                                flt1_stride,
-                                                xqd,
-                                                params);
-                    if (err2 > err) {
-                        xqd[p] += s;
-                    } else {
-                        err  = err2;
-                        skip = 1;
-                        // At the highest step size continue moving in the same direction
-                        if (s == start_step) {
-                            continue;
-                        }
+
+            const int start = xqd[p];
+            for (int sign = -1; sign <= 1; sign += 2) {
+                const int delta = sign * step;
+                // Only the coarse search continues in the same direction on a tie or improvement.
+                do {
+                    const int next = xqd[p] + delta;
+                    if (next < lower[p] || next > upper[p]) {
+                        break;
                     }
+                    xqd[p]            = next;
+                    const int64_t err = get_pixel_proj_error(
+                        src, w, h, src_stride, dat, dat_stride, highbd, flt0, flt1, stride, xqd, params);
+                    if (err > best) {
+                        xqd[p] -= delta;
+                        break;
+                    }
+                    best = err;
+                } while (step == 2);
+                if (xqd[p] != start) {
+                    break;
                 }
-                break;
-            } while (1);
-            if (skip) {
+            }
+            // A move in the negative direction ends this step for both parameters.
+            if (xqd[p] < start) {
                 break;
             }
-            do {
-                if (xqd[p] + s <= tap_max[p]) {
-                    xqd[p] += s;
-                    err2 = get_pixel_proj_error(src8,
-                                                width,
-                                                height,
-                                                src_stride,
-                                                dat8,
-                                                dat_stride,
-                                                use_highbitdepth,
-                                                flt0,
-                                                flt0_stride,
-                                                flt1,
-                                                flt1_stride,
-                                                xqd,
-                                                params);
-                    if (err2 > err) {
-                        xqd[p] -= s;
-                    } else {
-                        err = err2;
-                        // At the highest step size continue moving in the same direction
-                        if (s == start_step) {
-                            continue;
-                        }
-                    }
-                }
-                break;
-            } while (1);
         }
     }
-
-    return err;
+    return best;
 }
 
 void svt_get_proj_subspace_c(const uint8_t* src8, int32_t width, int32_t height, int32_t src_stride,
@@ -551,12 +451,56 @@ static INLINE void apply_sgr(int32_t sgr_params_idx, const uint8_t* dat8, int32_
     }
 }
 
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH
+// Compute the projection SSE from the saved filter outputs.
+static int64_t sgrproj_filtered_sse_highbd(const uint8_t* src8, int32_t width, int32_t height, int32_t src_stride,
+                                           const uint8_t* dat8, int32_t dat_stride, const int32_t* flt0,
+                                           const int32_t* flt1, int32_t flt_stride, const int32_t* xqd,
+                                           const SgrParamsType* params, int32_t bit_depth) {
+    const uint16_t* src = CONVERT_TO_SHORTPTR(src8);
+    const uint16_t* dat = CONVERT_TO_SHORTPTR(dat8);
+
+    int32_t xq[2];
+    svt_decode_xq(xqd, xq, params);
+    if (params->r[0] <= 0) {
+        xq[0] = 0;
+    }
+    if (params->r[1] <= 0) {
+        xq[1] = 0;
+    }
+    int64_t err = 0;
+    for (int32_t i = 0; i < height; ++i) {
+        for (int32_t j = 0; j < width; ++j) {
+            const int32_t u = (int32_t)dat[j] << SGRPROJ_RST_BITS;
+
+            int32_t v = u << SGRPROJ_PRJ_BITS;
+            if (xq[0]) {
+                v += xq[0] * (flt0[j] - u);
+            }
+            if (xq[1]) {
+                v += xq[1] * (flt1[j] - u);
+            }
+            const int16_t w = (int16_t)ROUND_POWER_OF_TWO(v, SGRPROJ_PRJ_BITS + SGRPROJ_RST_BITS);
+            const int32_t e = (int32_t)clip_pixel_highbd(w, bit_depth) - src[j];
+            err += e * e;
+        }
+        dat += dat_stride;
+        src += src_stride;
+        flt0 += flt_stride;
+        flt1 += flt_stride;
+    }
+    return err;
+}
+#endif
+
+// Set unit_sse to -1 if the caller needs to filter the unit to obtain the SSE.
 static SgrprojInfo search_selfguided_restoration(const uint8_t* dat8, int32_t width, int32_t height, int32_t dat_stride,
                                                  const uint8_t* src8, int32_t src_stride, int32_t use_highbitdepth,
                                                  int32_t bit_depth, int32_t pu_width, int32_t pu_height,
-                                                 int32_t* rstbuf, SgFilterCtrls* ctrls, int32_t plane) {
-    int32_t* flt0 = rstbuf;
-    int32_t* flt1 = flt0 + RESTORATION_UNITPELS_MAX;
+                                                 int32_t* rstbuf, SgFilterCtrls* ctrls, int32_t plane,
+                                                 int64_t* unit_sse) {
+    int32_t* trial = rstbuf;
+    int32_t* best  = rstbuf + 2 * RESTORATION_UNITPELS_MAX;
     int32_t  ep, bestep = 0;
     int64_t  besterr = -1;
     int32_t  exqd[2], bestxqd[2] = {0, 0};
@@ -569,7 +513,9 @@ static SgrprojInfo search_selfguided_restoration(const uint8_t* dat8, int32_t wi
     int8_t ep_inc    = ctrls->ep_inc[plane];
     int8_t do_refine = ctrls->refine[plane];
     for (ep = start_ep; ep < end_ep; ep += ep_inc) {
-        int32_t exq[2];
+        int32_t* flt0 = trial;
+        int32_t* flt1 = trial + RESTORATION_UNITPELS_MAX;
+        int32_t  exq[2];
         apply_sgr(ep,
                   dat8,
                   width,
@@ -599,27 +545,47 @@ static SgrprojInfo search_selfguided_restoration(const uint8_t* dat8, int32_t wi
                               params);
 
         encode_xq(exq, exqd, params);
-        int64_t err = finer_search_pixel_proj_error(src8,
+        const int64_t err = finer_search_pixel_proj_error(src8,
+                                                          width,
+                                                          height,
+                                                          src_stride,
+                                                          dat8,
+                                                          dat_stride,
+                                                          use_highbitdepth,
+                                                          flt0,
+                                                          flt1,
+                                                          flt_stride,
+                                                          exqd,
+                                                          do_refine,
+                                                          params);
+        if (besterr == -1 || err < besterr) {
+            bestep       = ep;
+            besterr      = err;
+            bestxqd[0]   = exqd[0];
+            bestxqd[1]   = exqd[1];
+            int32_t* tmp = best;
+            best         = trial;
+            trial        = tmp;
+        }
+    }
+    if (unit_sse) {
+        *unit_sse = -1;
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH
+        if (use_highbitdepth && besterr != -1) {
+            *unit_sse = sgrproj_filtered_sse_highbd(src8,
                                                     width,
                                                     height,
                                                     src_stride,
                                                     dat8,
                                                     dat_stride,
-                                                    use_highbitdepth,
-                                                    flt0,
+                                                    best,
+                                                    best + RESTORATION_UNITPELS_MAX,
                                                     flt_stride,
-                                                    flt1,
-                                                    flt_stride,
-                                                    2,
-                                                    exqd,
-                                                    do_refine,
-                                                    params);
-        if (besterr == -1 || err < besterr) {
-            bestep     = ep;
-            besterr    = err;
-            bestxqd[0] = exqd[0];
-            bestxqd[1] = exqd[1];
+                                                    bestxqd,
+                                                    &svt_aom_eb_sgr_params[bestep],
+                                                    bit_depth);
         }
+#endif
     }
 
     SgrprojInfo ret;
@@ -1251,6 +1217,8 @@ static void search_sgrproj_seg(const RestorationTileLimits* limits, const Av1Pix
     const int32_t ss_y            = is_uv && cm->subsampling_y;
     const int32_t procunit_width  = RESTORATION_PROC_UNIT_SIZE >> ss_x;
     const int32_t procunit_height = RESTORATION_PROC_UNIT_SIZE >> ss_y;
+    const bool    use_search_sse  = highbd;
+    int64_t       unit_sse        = -1;
 
     rusi->sgrproj = search_selfguided_restoration(dgd_start,
                                                   limits->h_end - limits->h_start,
@@ -1264,12 +1232,18 @@ static void search_sgrproj_seg(const RestorationTileLimits* limits, const Av1Pix
                                                   procunit_height,
                                                   rsc->tmpbuf,
                                                   &cm->sg_filter_ctrls,
-                                                  rsc->plane);
+                                                  rsc->plane,
+                                                  use_search_sse ? &unit_sse : NULL);
     RestorationUnitInfo rui;
     rui.restoration_type = RESTORE_SGRPROJ;
     rui.sgrproj_info     = rusi->sgrproj;
 
-    rusi->sse[RESTORE_SGRPROJ] = try_restoration_unit_seg(rsc, limits, tile, &rui);
+    // Without stripe boundary substitution the search and final filter read identical pixels.
+    if (unit_sse >= 0) {
+        rusi->sse[RESTORE_SGRPROJ] = unit_sse;
+    } else {
+        rusi->sse[RESTORE_SGRPROJ] = try_restoration_unit_seg(rsc, limits, tile, &rui);
+    }
 }
 
 /* Get the cost/SSE/rate of using self-guided filtering for a given restoration unit. */
@@ -1436,8 +1410,10 @@ static void search_norestore_seg(const RestorationTileLimits* limits, const Av1P
     RestSearchCtxt*     rsc  = (RestSearchCtxt*)priv;
     RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
 
-    const int32_t highbd    = rsc->cm->use_highbitdepth;
-    rusi->sse[RESTORE_NONE] = sse_restoration_unit(limits, rsc->src, rsc->cm->frame_to_show, rsc->plane, highbd);
+    const Yv12BufferConfig* frame  = rsc->cm->frame_to_show;
+    const int               stride = frame->strides[rsc->plane != PLANE_Y];
+    const uint8_t*          pixels = frame->buffers[rsc->plane] + limits->v_start * stride + limits->h_start;
+    rusi->sse[RESTORE_NONE]        = sse_restoration_unit(rsc, limits, pixels, stride);
 }
 
 // Get the SSE for a resotration unit with no filtering applied
@@ -1463,7 +1439,7 @@ static double search_rest_type_finish(RestSearchCtxt* rsc, RestorationType rtype
 
     reset_rsc(rsc);
 
-    svt_aom_foreach_rest_unit_in_frame(rsc->cm, rsc->plane, rsc_on_tile, funs[rtype], rsc);
+    svt_aom_foreach_rest_unit_in_frame(rsc->cm, rsc->plane, funs[rtype], rsc, 1, 1, 0);
 
     return RDCOST_DBL(rsc->x->rdmult, rsc->bits >> 4, rsc->sse);
 }
@@ -1474,7 +1450,7 @@ static double search_rest_type_finish(RestSearchCtxt* rsc, RestorationType rtype
    to be used in the final decision for filtering the frame.
 */
 void restoration_seg_search(int32_t* rst_tmpbuf, Yv12BufferConfig* org_fts, const Yv12BufferConfig* src,
-                            Yv12BufferConfig* trial_frame_rst, PictureControlSet* pcs, uint32_t segment_index) {
+                            PictureControlSet* pcs, uint32_t segment_index) {
     Av1Common* const cm = pcs->ppcs->av1_cm;
     Macroblock*      x  = pcs->ppcs->av1x;
 
@@ -1496,7 +1472,7 @@ void restoration_seg_search(int32_t* rst_tmpbuf, Yv12BufferConfig* org_fts, cons
     for (int32_t plane = plane_start; plane <= plane_end; ++plane) {
         RestUnitSearchInfo* rusi = pcs->rusi_picture[plane];
 
-        init_rsc_seg(org_fts, src, cm, x, plane, rusi, trial_frame_rst, &rsc);
+        init_rsc_seg(org_fts, src, cm, x, plane, rusi, &rsc);
 
         rsc_p->tmpbuf = rst_tmpbuf;
 
@@ -1524,35 +1500,32 @@ void restoration_seg_search(int32_t* rst_tmpbuf, Yv12BufferConfig* org_fts, cons
         }
         svt_release_mutex(pcs->rest_search_mutex);
 
-        svt_aom_foreach_rest_unit_in_frame_seg(rsc_p->cm,
+        svt_aom_foreach_rest_unit_in_frame(rsc_p->cm,
+                                           rsc_p->plane,
+                                           search_norestore_seg,
+                                           rsc_p,
+                                           pcs->rest_segments_column_count,
+                                           pcs->rest_segments_row_count,
+                                           segment_index);
+
+        if (cm->wn_filter_ctrls.enabled && (!plane || cm->wn_filter_ctrls.use_chroma)) {
+            svt_aom_foreach_rest_unit_in_frame(rsc_p->cm,
                                                rsc_p->plane,
-                                               rsc_on_tile,
-                                               search_norestore_seg,
+                                               search_wiener_seg,
                                                rsc_p,
                                                pcs->rest_segments_column_count,
                                                pcs->rest_segments_row_count,
                                                segment_index);
-
-        if (cm->wn_filter_ctrls.enabled && (!plane || cm->wn_filter_ctrls.use_chroma)) {
-            svt_aom_foreach_rest_unit_in_frame_seg(rsc_p->cm,
-                                                   rsc_p->plane,
-                                                   rsc_on_tile,
-                                                   search_wiener_seg,
-                                                   rsc_p,
-                                                   pcs->rest_segments_column_count,
-                                                   pcs->rest_segments_row_count,
-                                                   segment_index);
         }
 
         if (SVT_EFFECTIVE_SGRPROJ(cm->sg_filter_ctrls.enabled) && (!plane || cm->sg_filter_ctrls.use_chroma)) {
-            svt_aom_foreach_rest_unit_in_frame_seg(rsc_p->cm,
-                                                   rsc_p->plane,
-                                                   rsc_on_tile,
-                                                   search_sgrproj_seg,
-                                                   rsc_p,
-                                                   pcs->rest_segments_column_count,
-                                                   pcs->rest_segments_row_count,
-                                                   segment_index);
+            svt_aom_foreach_rest_unit_in_frame(rsc_p->cm,
+                                               rsc_p->plane,
+                                               search_sgrproj_seg,
+                                               rsc_p,
+                                               pcs->rest_segments_column_count,
+                                               pcs->rest_segments_row_count,
+                                               segment_index);
         }
     }
 }

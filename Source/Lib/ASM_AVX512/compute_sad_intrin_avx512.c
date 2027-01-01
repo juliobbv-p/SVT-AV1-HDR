@@ -1963,13 +1963,14 @@ static INLINE __m512i sea_costs(const uint8_t* src, int ss, const uint8_t* ref, 
 }
 
 void svt_sad_loop_16xh_sea_avx512(const uint8_t* src, uint32_t ss, const uint8_t* ref, uint32_t rs, uint32_t h,
-                                  const uint16_t* sea, uint32_t lower, uint64_t* best_sad, int16_t* bx, int16_t* by,
-                                  uint32_t raw, uint8_t skip, int16_t w, int16_t rows) {
+                                  const uint16_t* sea, uint64_t* best_sad, int16_t* bx, int16_t* by, uint32_t raw,
+                                  uint8_t skip, int16_t w, int16_t rows) {
     if (!sea || (h != 8 && h != 16)) {
-        svt_sad_loop_16xh_sea_c(src, ss, ref, rs, h, sea, lower, best_sad, bx, by, raw, skip, w, rows);
+        svt_sad_loop_16xh_sea_c(src, ss, ref, rs, h, sea, best_sad, bx, by, raw, skip, w, rows);
         return;
     }
-    __m512i boxes[4];
+    const uint32_t lower = 8 * raw;
+    __m512i        boxes[4];
     for (int half = 0; half < 2; ++half) {
         __m128i sums = _mm_setzero_si128();
         for (unsigned r = 0; r < h / 2; ++r) {

@@ -92,8 +92,6 @@ void svt_aom_assert_err(uint32_t condition, char* err_msg);
 
 #define INVALID_LUMA 256
 
-#define NEAREST_NEAR_MV_CNT 4 // 1 nearest + 3 near
-
 typedef struct SharpnessCtrls {
     uint8_t scene_transition;
     uint8_t tf;
@@ -344,8 +342,6 @@ enum {
 #define SB_STRIDE_UV (MAX_SB_SIZE >> 1)
 
 #define INTERPOLATION_OFFSET 8
-#define STRIDE_PACK (MAX_SB_SIZE + (INTERPOLATION_OFFSET << 1))
-#define PACKED_BUFFER_SIZE ((MAX_SB_SIZE + (INTERPOLATION_OFFSET << 1)) * (MAX_SB_SIZE + (INTERPOLATION_OFFSET << 1)))
 
 // Min superblock size
 #define MIN_SB_SIZE 64
@@ -414,6 +410,7 @@ one more than the minimum. */
 #define MIN_TX_SIZE_LOG2 2
 #define MIN_TX_SIZE (1 << MIN_TX_SIZE_LOG2)
 #define MAX_TX_SQUARE (MAX_TX_SIZE * MAX_TX_SIZE)
+#define MAX_CODED_TX_SQUARE (32 * 32) // At most 32 coefficients per axis are coded.
 
 // Pad 4 extra columns to remove horizontal availability check.
 #define TX_PAD_HOR_LOG2 2
@@ -776,13 +773,6 @@ typedef enum CandClass {
 
 typedef enum MdStage { MD_STAGE_0, MD_STAGE_1, MD_STAGE_2, MD_STAGE_3, MD_STAGE_TOTAL, INVALID_MD_STAGE } MdStage;
 
-typedef enum MdStagingMode {
-    MD_STAGING_MODE_0,
-    MD_STAGING_MODE_1,
-    MD_STAGING_MODE_2,
-    MD_STAGING_MODE_TOTAL
-} MdStagingMode;
-
 static INLINE bool is_intra_class(CandClass c) {
     return (c == CAND_CLASS_0 || c == CAND_CLASS_3 || c == CAND_CLASS_4);
 }
@@ -859,13 +849,13 @@ typedef enum IfsLevel {
     IFS_OFF, // IFS OFF
     IFS_MDS0, // IFS @ md_stage_0()
     IFS_MDS1, // IFS @ md_stage_1()
-    IFS_MDS2, // IFS @ md_stage_2()
+    IFS_MDS2, // Deferred to md_stage_3()
     IFS_MDS3, // IFS @ md_stage_3()
 } IfsLevel;
 
 typedef enum SpatialSseLevel {
     SSSE_MDS1, // Spatial SSE @ md_stage_1() and beyond
-    SSSE_MDS2, // Spatial SSE @ md_stage_2() and beyond
+    SSSE_MDS2, // Deferred to md_stage_3()
     SSSE_MDS3, // Spatial SSE @ md_stage_3() and beyond
     SSSE_OFF // Spatial SSE OFF
 } SpatialSseLevel;
@@ -2188,9 +2178,6 @@ typedef struct StatStruct {
     uint8_t    worst_qindex;
     uint8_t    temporal_layer_index;
 } StatStruct;
-
-extern const uint8_t me_idx_85_8x8_to_16x16_conversion[64];
-extern const uint8_t me_idx_16x16_to_parent_32x32_conversion[16];
 
 typedef enum IntrabcMotionDirection
 {

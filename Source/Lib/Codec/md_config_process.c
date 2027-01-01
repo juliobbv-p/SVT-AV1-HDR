@@ -100,12 +100,8 @@ static void set_global_motion_field(PictureControlSet* pcs) {
     }
 }
 
-void svt_av1_build_quantizer(PictureParentControlSet* pcs, EbBitDepth bit_depth, int32_t y_dc_delta_q,
-                             int32_t u_dc_delta_q, int32_t u_ac_delta_q, int32_t v_dc_delta_q, int32_t v_ac_delta_q,
-                             Quants* const quants, Dequants* const deq) {
-    int32_t i, q, quant_qtx;
-
-    for (q = 0; q < QINDEX_RANGE; q++) {
+void svt_av1_build_quantizer(const PictureParentControlSet* pcs, EbBitDepth bit_depth, Quantizer* table) {
+    for (int q = 0; q < QINDEX_RANGE; q++) {
         int32_t qzbin_factor     = svt_aom_get_qzbin_factor(q, bit_depth);
         int32_t qrounding_factor = q == 0 ? 64 : 48;
         //  diff: q-range diff based on current quantizer
@@ -125,57 +121,24 @@ void svt_av1_build_quantizer(PictureParentControlSet* pcs, EbBitDepth bit_depth,
             qrounding_factor = CLIP3(1, 256, qrounding_factor);
         }
 
-        for (i = 0; i < 2; ++i) {
-            int32_t qrounding_factor_fp = 64;
-            quant_qtx                   = i == 0 ? svt_aom_dc_quant_qtx(q, y_dc_delta_q, bit_depth)
-                                                 : svt_aom_ac_quant_qtx(q, 0, bit_depth);
-            svt_aom_invert_quant(&quants->y_quant[q][i], &quants->y_quant_shift[q][i], quant_qtx);
-            quants->y_quant_fp[q][i] = (int16_t)((1 << 16) / quant_qtx);
-            quants->y_round_fp[q][i] = (int16_t)((qrounding_factor_fp * quant_qtx) >> 7);
-            quants->y_zbin[q][i]     = (int16_t)ROUND_POWER_OF_TWO(qzbin_factor * quant_qtx, 7);
-            quants->y_round[q][i]    = (int16_t)((qrounding_factor * quant_qtx) >> 7);
-            deq->y_dequant_qtx[q][i] = (int16_t)quant_qtx;
-            quant_qtx                = i == 0 ? svt_aom_dc_quant_qtx(q, u_dc_delta_q, bit_depth)
-                                              : svt_aom_ac_quant_qtx(q, u_ac_delta_q, bit_depth);
-            svt_aom_invert_quant(&quants->u_quant[q][i], &quants->u_quant_shift[q][i], quant_qtx);
-            quants->u_quant_fp[q][i] = (int16_t)((1 << 16) / quant_qtx);
-            quants->u_round_fp[q][i] = (int16_t)((qrounding_factor_fp * quant_qtx) >> 7);
-            quants->u_zbin[q][i]     = (int16_t)ROUND_POWER_OF_TWO(qzbin_factor * quant_qtx, 7);
-            quants->u_round[q][i]    = (int16_t)((qrounding_factor * quant_qtx) >> 7);
-            deq->u_dequant_qtx[q][i] = (int16_t)quant_qtx;
-            quant_qtx                = i == 0 ? svt_aom_dc_quant_qtx(q, v_dc_delta_q, bit_depth)
-                                              : svt_aom_ac_quant_qtx(q, v_ac_delta_q, bit_depth);
-            svt_aom_invert_quant(&quants->v_quant[q][i], &quants->v_quant_shift[q][i], quant_qtx);
-            quants->v_quant_fp[q][i] = (int16_t)((1 << 16) / quant_qtx);
-            quants->v_round_fp[q][i] = (int16_t)((qrounding_factor_fp * quant_qtx) >> 7);
-            quants->v_zbin[q][i]     = (int16_t)ROUND_POWER_OF_TWO(qzbin_factor * quant_qtx, 7);
-            quants->v_round[q][i]    = (int16_t)((qrounding_factor * quant_qtx) >> 7);
-            deq->v_dequant_qtx[q][i] = (int16_t)quant_qtx;
+        Quantizer* const row = &table[q];
+        for (int i = 0; i < 2; ++i) {
+            const int step = i == 0 ? svt_aom_dc_quant_qtx(q, 0, bit_depth) : svt_aom_ac_quant_qtx(q, 0, bit_depth);
+            svt_aom_invert_quant(&row->quant_qtx[i], &row->quant_shift_qtx[i], step);
+            row->quant_fp_qtx[i] = (int16_t)((1 << 16) / step);
+            row->round_fp_qtx[i] = (int16_t)(step >> 1);
+            row->zbin_qtx[i]     = (int16_t)ROUND_POWER_OF_TWO(qzbin_factor * step, 7);
+            row->round_qtx[i]    = (int16_t)((qrounding_factor * step) >> 7);
+            row->dequant_qtx[i]  = (int16_t)step;
         }
-
-        for (i = 2; i < 8; i++) { // 8: SIMD width
-            quants->y_quant[q][i]       = quants->y_quant[q][1];
-            quants->y_quant_fp[q][i]    = quants->y_quant_fp[q][1];
-            quants->y_round_fp[q][i]    = quants->y_round_fp[q][1];
-            quants->y_quant_shift[q][i] = quants->y_quant_shift[q][1];
-            quants->y_zbin[q][i]        = quants->y_zbin[q][1];
-            quants->y_round[q][i]       = quants->y_round[q][1];
-            deq->y_dequant_qtx[q][i]    = deq->y_dequant_qtx[q][1];
-
-            quants->u_quant[q][i]       = quants->u_quant[q][1];
-            quants->u_quant_fp[q][i]    = quants->u_quant_fp[q][1];
-            quants->u_round_fp[q][i]    = quants->u_round_fp[q][1];
-            quants->u_quant_shift[q][i] = quants->u_quant_shift[q][1];
-            quants->u_zbin[q][i]        = quants->u_zbin[q][1];
-            quants->u_round[q][i]       = quants->u_round[q][1];
-            deq->u_dequant_qtx[q][i]    = deq->u_dequant_qtx[q][1];
-            quants->v_quant[q][i]       = quants->v_quant[q][1];
-            quants->v_quant_fp[q][i]    = quants->v_quant_fp[q][1];
-            quants->v_round_fp[q][i]    = quants->v_round_fp[q][1];
-            quants->v_quant_shift[q][i] = quants->v_quant_shift[q][1];
-            quants->v_zbin[q][i]        = quants->v_zbin[q][1];
-            quants->v_round[q][i]       = quants->v_round[q][1];
-            deq->v_dequant_qtx[q][i]    = deq->v_dequant_qtx[q][1];
+        for (int i = 2; i < 8; ++i) {
+            row->quant_qtx[i]       = row->quant_qtx[1];
+            row->quant_shift_qtx[i] = row->quant_shift_qtx[1];
+            row->zbin_qtx[i]        = row->zbin_qtx[1];
+            row->round_qtx[i]       = row->round_qtx[1];
+            row->quant_fp_qtx[i]    = row->quant_fp_qtx[1];
+            row->round_fp_qtx[i]    = row->round_fp_qtx[1];
+            row->dequant_qtx[i]     = row->dequant_qtx[1];
         }
     }
 }

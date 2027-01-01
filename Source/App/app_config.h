@@ -121,7 +121,6 @@ typedef struct MemMapFile {
     int      fd; //file descriptor
     size_t   y4m_seq_hdr; //y4m seq length
     size_t   y4m_frm_hdr; //y4m frame length
-    uint64_t file_frame_it; //frame iterator within the input file
 #ifdef _WIN32
     HANDLE map_handle; //file mapping handle
 #endif
@@ -154,6 +153,7 @@ typedef struct EbConfig {
     FILE*       output_stat_file;
     bool        y4m_input;
     char        y4m_buf[9];
+    uint8_t     input_probe_size; // Raw bytes already read from a pipe when checking for a Y4M header
 
     uint8_t progress; // 0 = no progress output, 1 = normal, 2 = detailed progress
     /****************************************

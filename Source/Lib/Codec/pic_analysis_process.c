@@ -1528,14 +1528,18 @@ bool svt_aom_is_input_luma_dominant(const EbPictureBufferDesc* input_pic) {
  * 1/4 & 1/16 input picture downsampling (filtering)
  ************************************************/
 #if defined(ARCH_X86_64) || defined(ARCH_AARCH64)
-// Box sums for the HME successive elimination (see EbPictureBufferDesc::sea_sub), over the padded picture
+// Compute box sums over the padded picture for HME successive elimination.
 static void compute_sea_planes(EbPictureBufferDesc* pic) {
     const int stride = pic->y_stride;
     const int b      = pic->border;
     const int w      = pic->width + 2 * b;
     const int h      = pic->height + 2 * b;
     // a pooled picture can be re-described larger after a resolution change
+#if defined(ARCH_AARCH64)
+    const size_t size = (size_t)stride * h;
+#else
     const size_t size = (size_t)2 * stride * h;
+#endif
     if (pic->sea_alloc_size < size) {
         EB_FREE_ARRAY(pic->sea_alloc);
         pic->sea_alloc_size = 0;
@@ -1546,41 +1550,54 @@ static void compute_sea_planes(EbPictureBufferDesc* pic) {
         }
         pic->sea_alloc_size = size;
     }
-    uint16_t* hsum;
-    EB_MALLOC_ARRAY_NO_CHECK(hsum, (size_t)stride * h);
-    if (!hsum) {
-        pic->sea_sub = pic->sea_full = NULL;
-        return;
-    }
-    uint16_t* const      sub  = pic->sea_alloc;
-    uint16_t* const      full = sub + (size_t)stride * h;
-    const uint8_t* const src  = pic->y_buffer - b * stride - b;
-    for (int y = 0; y < h; y++) {
-        const uint8_t* r = src + y * stride;
-        uint16_t*      o = hsum + y * stride;
-        uint16_t       a = 0;
-        for (int x = 0; x < 8; x++) {
-            a += r[x];
-        }
-        o[0] = a;
-        for (int x = 1; x <= w - 8; x++) {
-            a    = a - r[x - 1] + r[x + 7];
-            o[x] = a;
+    uint16_t* const      sub = pic->sea_alloc;
+    const uint8_t* const src = pic->y_buffer - b * stride - b;
+#if defined(ARCH_AARCH64)
+    uint16_t* const boxes = sub;
+#else
+    uint16_t* const boxes = sub + (size_t)stride * h;
+#endif
+
+    // Sum rows 0 and 2 of each 4x4 box.
+    for (int y = 0; y + 2 < h; ++y) {
+        const uint8_t* r0 = src + y * stride;
+        const uint8_t* r2 = r0 + 2 * stride;
+        uint16_t*      s  = boxes + y * stride;
+        for (int x = 0; x <= w - 4; ++x) {
+            s[x] = r0[x] + r0[x + 1] + r0[x + 2] + r0[x + 3] + r2[x] + r2[x + 1] + r2[x + 2] + r2[x + 3];
         }
     }
-    for (int y = 0; y + 8 <= h; y++) {
-        const uint16_t* r = hsum + y * stride;
-        uint16_t*       s = sub + y * stride;
-        uint16_t*       f = full + y * stride;
-        for (int x = 0; x <= w - 8; x++) {
-            const uint16_t even = r[x] + r[x + 2 * stride] + r[x + 4 * stride] + r[x + 6 * stride];
-            s[x]                = even;
-            f[x]                = even + r[x + stride] + r[x + 3 * stride] + r[x + 5 * stride] + r[x + 7 * stride];
+
+    pic->sea_sub = sub + b * stride + b;
+#if defined(ARCH_AARCH64)
+    // Merge adjacent boxes in place. NEON adds in the odd rows on demand.
+    for (int y = 0; y + 2 < h; ++y) {
+        uint16_t* row = boxes + y * stride;
+        for (int x = 0; x <= w - 8; ++x) {
+            row[x] += row[x + 4];
         }
     }
-    EB_FREE_ARRAY(hsum);
-    pic->sea_sub  = sub + b * stride + b;
-    pic->sea_full = full + b * stride + b;
+    pic->sea_full = pic->sea_sub;
+#else
+    for (int y = 0; y + 6 < h; ++y) {
+        const uint16_t* r0 = boxes + y * stride;
+        const uint16_t* r4 = r0 + 4 * stride;
+        uint16_t*       s  = sub + y * stride;
+        for (int x = 0; x <= w - 8; ++x) {
+            s[x] = r0[x] + r0[x + 4] + r4[x] + r4[x + 4];
+        }
+    }
+
+    // Reuse the second plane for full 8x8 boxes by adding the odd rows.
+    for (int y = 0; y + 7 < h; ++y) {
+        const uint16_t* r = sub + y * stride;
+        uint16_t*       f = boxes + y * stride;
+        for (int x = 0; x <= w - 8; ++x) {
+            f[x] = r[x] + r[x + stride];
+        }
+    }
+    pic->sea_full = boxes + b * stride + b;
+#endif
 }
 #endif
 

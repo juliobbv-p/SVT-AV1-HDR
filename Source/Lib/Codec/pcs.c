@@ -77,52 +77,6 @@ EbErrorType segmentation_map_ctor(SegmentationNeighborMap* seg_neighbor_map, uin
     return EB_ErrorNone;
 }
 
-static void me_sb_results_dctor(EbPtr p) {
-    // me_mv_array / me_candidate_array / total_me_candidate_index are borrowed from per-parent-PCS
-    // pools (freed in the parent-PCS dctor).
-    (void)p;
-}
-
-/*
-  controls how many references are needed for ME results allocation
-*/
-void svt_aom_get_max_allocated_me_refs(uint8_t ref_count_used_list0, uint8_t ref_count_used_list1,
-                                       uint8_t* max_ref_to_alloc, uint8_t* max_cand_to_alloc) {
-    *max_ref_to_alloc  = ref_count_used_list0 + ref_count_used_list1;
-    *max_cand_to_alloc = ref_count_used_list0 + ref_count_used_list1 + (ref_count_used_list0 * ref_count_used_list1) +
-        (ref_count_used_list0 - 1) + (ref_count_used_list1 == 3 ? 1 : 0);
-}
-
-EbErrorType svt_aom_me_sb_results_ctor(MeSbResults* obj_ptr, PictureControlSetInitData* init_data_ptr,
-                                       MotionEstimationData* me_data, uint16_t sb_index, uint16_t all_sb) {
-    obj_ptr->dctor = me_sb_results_dctor;
-
-    uint8_t max_ref_to_alloc, max_cand_to_alloc;
-    svt_aom_get_max_allocated_me_refs(init_data_ptr->ref_count_used_list0,
-                                      init_data_ptr->ref_count_used_list1,
-                                      &max_ref_to_alloc,
-                                      &max_cand_to_alloc);
-    ResolutionRange resolution;
-    svt_aom_derive_input_resolution(&resolution, init_data_ptr->picture_width * init_data_ptr->picture_height);
-    uint8_t number_of_pus = svt_aom_get_enable_me_16x16(init_data_ptr->enc_mode)
-        ? svt_aom_get_enable_me_8x8(init_data_ptr->enc_mode, resolution, init_data_ptr->static_config.rtc)
-            ? SQUARE_PU_COUNT
-            : MAX_SB64_PU_COUNT_NO_8X8
-        : MAX_SB64_PU_COUNT_WO_16X16;
-
-    // All SBs resolve to identical number_of_pus, so back the whole me_results array with one
-    // allocation each (created on the first SB) and hand each SB a slice.
-    if (sb_index == 0) {
-        EB_MALLOC_ARRAY(me_data->me_sb_mv_pool, (size_t)all_sb * number_of_pus * max_ref_to_alloc);
-        EB_MALLOC_ARRAY(me_data->me_sb_cand_pool, (size_t)all_sb * number_of_pus * max_cand_to_alloc);
-        EB_MALLOC_ARRAY(me_data->me_sb_totidx_pool, (size_t)all_sb * number_of_pus);
-    }
-    obj_ptr->me_mv_array              = me_data->me_sb_mv_pool + (size_t)sb_index * number_of_pus * max_ref_to_alloc;
-    obj_ptr->me_candidate_array       = me_data->me_sb_cand_pool + (size_t)sb_index * number_of_pus * max_cand_to_alloc;
-    obj_ptr->total_me_candidate_index = me_data->me_sb_totidx_pool + (size_t)sb_index * number_of_pus;
-    return EB_ErrorNone;
-}
-
 void recon_coef_dctor(EbPtr p) {
     EncDecSet* obj = (EncDecSet*)p;
     EB_DELETE(obj->recon_pic_16bit);
@@ -218,11 +172,7 @@ static void picture_control_set_dctor(EbPtr p) {
     EB_FREE_ARRAY(obj->cdef_sb_index);
     EB_FREE_ARRAY(obj->cdef_mse_ptr[0]);
     EB_FREE_ARRAY(obj->cdef_mse_ptr[1]);
-    svt_aom_free(obj->cdef_row_cdef);
-    for (int cdef_p = 0; cdef_p < 3; cdef_p++) {
-        svt_aom_free(obj->cdef_linebuf[cdef_p]);
-        svt_aom_free(obj->cdef_colbuf[cdef_p]);
-    }
+    svt_aom_free(obj->cdef_lines);
     EB_FREE_ARRAY(obj->mi_grid_base);
     EB_FREE_ARRAY(obj->mip);
     EB_FREE_ARRAY(obj->md_rate_est_ctx);
@@ -513,10 +463,9 @@ static EbErrorType picture_control_set_ctor(PictureControlSet* object_ptr, EbPtr
     coeff_buffer_desc_init_data.split_mode        = false;
     coeff_buffer_desc_init_data.is_16bit_pipeline = SVT_EFFECTIVE_IS_16BIT_PIPELINE(init_data_ptr->is_16bit_pipeline);
     object_ptr->color_format                      = init_data_ptr->color_format;
-    object_ptr->temp_lf_recon_pic_16bit           = NULL;
-    object_ptr->temp_lf_recon_pic                 = NULL;
     object_ptr->scaled_input_pic                  = NULL;
-    bool enable_restoration                       = allintra
+
+    bool enable_restoration = allintra
         ? svt_aom_get_enable_restoration_allintra(init_data_ptr->enc_mode,
                                                   init_data_ptr->static_config.enable_restoration_filtering)
         : rtc_tune ? svt_aom_get_enable_restoration_rtc(init_data_ptr->static_config.enable_restoration_filtering,
@@ -1160,9 +1109,6 @@ static void picture_parent_control_set_dctor(EbPtr ptr) {
     EB_FREE_ARRAY(obj->me_8x8_cost_variance);
     if (obj->av1_cm) {
         EB_FREE_ARRAY(obj->av1_cm->frame_to_show);
-        if (obj->av1_cm->rst_frame.buffer_alloc_sz) {
-            EB_FREE_ARRAY(obj->av1_cm->rst_frame.buffer_alloc);
-        }
         EB_FREE_ARRAY(obj->av1_cm);
     }
 
@@ -1352,9 +1298,6 @@ static EbErrorType picture_parent_control_set_ctor(PictureParentControlSet* obje
     object_ptr->av1_cm->mi_cols = init_data_ptr->picture_width >> MI_SIZE_LOG2;
     object_ptr->av1_cm->mi_rows = init_data_ptr->picture_height >> MI_SIZE_LOG2;
 
-    object_ptr->av1_cm->byte_alignment = 0;
-    memset(&object_ptr->av1_cm->rst_frame, 0, sizeof(Yv12BufferConfig));
-
     EB_MALLOC_ARRAY(object_ptr->av1x, 1);
 
     //Jing: need to know the tile split info at pcs initialize stage
@@ -1393,39 +1336,14 @@ static EbErrorType picture_parent_control_set_ctor(PictureParentControlSet* obje
 
 static void me_dctor(EbPtr p) {
     MotionEstimationData* obj = (MotionEstimationData*)p;
-    EB_DELETE_PTR_ARRAY(obj->me_results, obj->init_b64_total_count);
-    // Per-SB ME pools backing the MeSbResults arrays (borrowed by each SB).
     EB_FREE_ARRAY(obj->me_sb_mv_pool);
-    EB_FREE_ARRAY(obj->me_sb_cand_pool);
-    EB_FREE_ARRAY(obj->me_sb_totidx_pool);
-    if (obj->tpl_stats) {
-        EB_FREE_2D(obj->tpl_stats);
-    }
-    if (obj->tpl_beta) {
-        EB_FREE_ARRAY(obj->tpl_beta);
-    }
-    if (obj->tpl_rdmult_scaling_factors) {
-        EB_FREE_ARRAY(obj->tpl_rdmult_scaling_factors);
-    }
-    if (obj->tpl_sb_rdmult_scaling_factors) {
-        EB_FREE_ARRAY(obj->tpl_sb_rdmult_scaling_factors);
-    }
-    if (obj->tpl_src_stats_buffer) {
-        EB_FREE_ARRAY(obj->tpl_src_stats_buffer);
-    }
-    if (obj->ssim_rdmult_scaling_factors) {
-        EB_FREE_ARRAY(obj->ssim_rdmult_scaling_factors);
-    }
-}
-
-/*
-me_update_param: update the parameters in MotionEstimationData for changing the resolution on the fly
-*/
-EbErrorType me_update_param(MotionEstimationData* me_data, SequenceControlSet* scs) {
-    EbErrorType return_error = EB_ErrorNone;
-    me_data->b64_total_count = scs->b64_total_count;
-
-    return return_error;
+    EB_FREE_ARRAY(obj->me_list_indices);
+    EB_FREE_ARRAY(obj->tpl_stats);
+    EB_FREE_ARRAY(obj->tpl_beta);
+    EB_FREE_ARRAY(obj->tpl_rdmult_scaling_factors);
+    EB_FREE_ARRAY(obj->tpl_sb_rdmult_scaling_factors);
+    EB_FREE_ARRAY(obj->tpl_src_stats_buffer);
+    EB_FREE_ARRAY(obj->ssim_rdmult_scaling_factors);
 }
 
 /*
@@ -1448,53 +1366,39 @@ static EbErrorType me_ctor(MotionEstimationData* object_ptr, EbPtr object_init_d
     const uint16_t picture_b64_height = (uint16_t)DIVIDE_AND_CEIL(init_data_ptr->picture_height,
                                                                   init_data_ptr->b64_size);
     uint32_t       sb_total_count     = picture_b64_width * picture_b64_height;
-    object_ptr->b64_total_count       = sb_total_count;
-    object_ptr->init_b64_total_count  = sb_total_count;
 
     if (!init_data_ptr->allintra) {
-        EB_ALLOC_PTR_ARRAY(object_ptr->me_results, sb_total_count);
-
-        for (uint16_t sb_index = 0; sb_index < sb_total_count; ++sb_index) {
-            EB_NEW(object_ptr->me_results[sb_index],
-                   svt_aom_me_sb_results_ctor,
-                   init_data_ptr,
-                   object_ptr,
-                   sb_index,
-                   sb_total_count);
-        }
+        ResolutionRange resolution;
+        svt_aom_derive_input_resolution(&resolution, init_data_ptr->picture_width * init_data_ptr->picture_height);
+        const EncMode mode       = init_data_ptr->enc_mode;
+        const bool    enable_8x8 = svt_aom_get_enable_me_8x8(mode, resolution, init_data_ptr->static_config.rtc);
+        const int     pus        = svt_aom_me_pu_count(enable_8x8, svt_aom_get_enable_me_16x16(mode));
+        const uint8_t refs       = init_data_ptr->ref_count_used_list0 + init_data_ptr->ref_count_used_list1;
+        object_ptr->pus_per_sb   = pus;
+        EB_MALLOC_ARRAY(object_ptr->me_sb_mv_pool, (size_t)sb_total_count * pus * refs);
+        EB_CALLOC_ARRAY(object_ptr->me_list_indices, (size_t)sb_total_count * pus);
     }
-    uint16_t adaptive_picture_width_in_mb  = (uint16_t)((init_data_ptr->picture_width + 15) / 16);
-    uint16_t adaptive_picture_height_in_mb = (uint16_t)((init_data_ptr->picture_height + 15) / 16);
+    const uint32_t width  = init_data_ptr->picture_width;
+    const uint32_t height = init_data_ptr->picture_height;
+    const uint32_t blocks = tpl_grid_size(width, 16) * tpl_grid_size(height, 16);
     if (init_data_ptr->static_config.tune == TUNE_SSIM || init_data_ptr->static_config.tune == TUNE_IQ ||
         init_data_ptr->static_config.tune == TUNE_MS_SSIM) {
-        EB_MALLOC_ARRAY(object_ptr->ssim_rdmult_scaling_factors,
-                        adaptive_picture_width_in_mb * adaptive_picture_height_in_mb);
+        EB_MALLOC_ARRAY(object_ptr->ssim_rdmult_scaling_factors, blocks);
     } else {
         object_ptr->ssim_rdmult_scaling_factors = NULL;
     }
     if (init_data_ptr->enable_tpl_la) {
-        const uint16_t picture_width_in_mb  = (uint16_t)((init_data_ptr->picture_width + 15) / 16);
-        const uint16_t picture_height_in_mb = (uint16_t)((init_data_ptr->picture_height + 15) / 16);
-        if (init_data_ptr->tpl_synth_size == 8) {
-            adaptive_picture_width_in_mb  = adaptive_picture_width_in_mb << 1;
-            adaptive_picture_height_in_mb = adaptive_picture_height_in_mb << 1;
-        } else if (init_data_ptr->tpl_synth_size == 32) {
-            adaptive_picture_width_in_mb  = (uint16_t)((init_data_ptr->picture_width + 31) / 32);
-            adaptive_picture_height_in_mb = (uint16_t)((init_data_ptr->picture_height + 31) / 32);
-        }
-        EB_MALLOC_2D(
-            object_ptr->tpl_stats, (uint32_t)((adaptive_picture_width_in_mb) * (adaptive_picture_height_in_mb)), 1);
+        const uint8_t  cell  = init_data_ptr->tpl_synth_size;
+        const uint32_t cells = tpl_grid_size(width, cell) * tpl_grid_size(height, cell);
+        EB_MALLOC_ARRAY(object_ptr->tpl_stats, cells);
         if (init_data_ptr->tpl_lad_mg > 0) {
-            EB_MALLOC_ARRAY(object_ptr->tpl_src_stats_buffer,
-                            (uint32_t)picture_width_in_mb * (uint32_t)picture_height_in_mb);
+            EB_MALLOC_ARRAY(object_ptr->tpl_src_stats_buffer, blocks);
         } else {
             object_ptr->tpl_src_stats_buffer = NULL;
         }
         EB_MALLOC_ARRAY(object_ptr->tpl_beta, sb_total_count);
-        EB_MALLOC_ARRAY(object_ptr->tpl_rdmult_scaling_factors,
-                        adaptive_picture_width_in_mb * adaptive_picture_height_in_mb);
-        EB_MALLOC_ARRAY(object_ptr->tpl_sb_rdmult_scaling_factors,
-                        adaptive_picture_width_in_mb * adaptive_picture_height_in_mb);
+        EB_MALLOC_ARRAY(object_ptr->tpl_rdmult_scaling_factors, cells);
+        EB_MALLOC_ARRAY(object_ptr->tpl_sb_rdmult_scaling_factors, cells);
     } else {
         object_ptr->tpl_stats                     = NULL;
         object_ptr->tpl_beta                      = NULL;

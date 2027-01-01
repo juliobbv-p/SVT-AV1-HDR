@@ -238,102 +238,43 @@ static void correspondence_from_corners(GmControls* gm_ctrls, uint8_t* frm_buffe
 
 static void correspondence_from_mvs(PictureParentControlSet* pcs, Correspondence* correspondences,
                                     int* num_correspondences, uint8_t list_idx, uint8_t ref_idx) {
-    int count_correspondences = 0;
-    // 0: 64x64, 1: 32x32, 2: 16x16, 3: 8x8
-    const CorrespondenceMethod mv_search_lvl = pcs->gm_ctrls.correspondence_method;
-    assert(mv_search_lvl < CORNERS);
-    const int      block_size        = 64 >> mv_search_lvl;
-    const int      blocks_per_line   = 1 << mv_search_lvl;
-    const int      num_blocks_per_sb = blocks_per_line * blocks_per_line;
-    const int      starting_n_idx    = mv_search_lvl == MV_64x64 ? 0
-        : mv_search_lvl == MV_32x32                              ? 1
-        : mv_search_lvl == MV_16x16                              ? 5
-                                                                 : 21 /*MV_8x8*/;
-    const uint16_t pic_b64_width     = (uint16_t)((pcs->aligned_width + pcs->scs->b64_size - 1) / pcs->scs->b64_size);
-    const uint16_t pic_b64_height    = (uint16_t)((pcs->aligned_height + pcs->scs->b64_size - 1) / pcs->scs->b64_size);
-    assert(pcs->b64_total_count == pic_b64_width * pic_b64_height);
+    const int level = pcs->gm_ctrls.correspondence_method;
+    assert(level < CORNERS);
+    const int step      = 64 >> level;
+    const int min_log2  = svt_aom_me_min_log2_size(pcs->enable_me_8x8, pcs->enable_me_16x16);
+    const int log2_size = AOMMAX(6 - level, min_log2);
+    const int shift     = pcs->gm_downsample_level == GM_DOWN ? 1 : pcs->gm_downsample_level == GM_DOWN16 ? 2 : 0;
+    const int b64_size  = pcs->scs->b64_size;
+    const int cols      = (pcs->aligned_width + b64_size - 1) / b64_size;
+    const int rows      = (pcs->aligned_height + b64_size - 1) / b64_size;
+    assert(pcs->b64_total_count == cols * rows);
 
-    for (uint16_t b64_y = 0; b64_y < pic_b64_height; b64_y++) {
-        for (uint16_t b64_x = 0; b64_x < pic_b64_width; b64_x++) {
-            uint16_t b64_idx = b64_y * pic_b64_width + b64_x;
-            for (int i = 0; i < num_blocks_per_sb; i++) {
-                // If the starting x/y position is outside the frame, don't include it
-                if ((b64_x * pcs->scs->b64_size) + (i % blocks_per_line) * block_size >= pcs->aligned_width ||
-                    (b64_y * pcs->scs->b64_size) + (i / blocks_per_line) * block_size >= pcs->aligned_height) {
-                    continue;
-                }
-                uint8_t n_idx = starting_n_idx + i;
-
-                if (!pcs->enable_me_8x8) {
-                    if (n_idx >= MAX_SB64_PU_COUNT_NO_8X8) {
-                        n_idx = me_idx_85_8x8_to_16x16_conversion[n_idx - MAX_SB64_PU_COUNT_NO_8X8];
+    const int ref   = (list_idx ? pcs->pa_me_data->max_l0 : 0) + ref_idx;
+    const int mask  = 1 << (4 * list_idx + ref_idx);
+    int       count = 0;
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < cols; ++col) {
+            const MeSbResults sb    = svt_aom_me_sb(pcs->pa_me_data, row * cols + col);
+            const int         x0    = col * b64_size;
+            const int         y0    = row * b64_size;
+            const int         x_end = AOMMIN(x0 + 64, pcs->aligned_width);
+            const int         y_end = AOMMIN(y0 + 64, pcs->aligned_height);
+            for (int y = y0; y < y_end; y += step) {
+                for (int x = x0; x < x_end; x += step) {
+                    const int pu = svt_aom_me_pu_index(x - x0, y - y0, log2_size);
+                    if (svt_aom_me_list(sb, pu)->single_ref_mask & mask) {
+                        const Mv        mv    = sb.me_mv_array[pu * pcs->pa_me_data->max_refs + ref];
+                        Correspondence* match = &correspondences[count++];
+                        match->x              = x >> shift;
+                        match->y              = y >> shift;
+                        match->rx             = (x + mv.x) >> shift;
+                        match->ry             = (y + mv.y) >> shift;
                     }
-                    if (!pcs->enable_me_16x16) {
-                        if (n_idx >= MAX_SB64_PU_COUNT_WO_16X16) {
-                            n_idx = me_idx_16x16_to_parent_32x32_conversion[n_idx - MAX_SB64_PU_COUNT_WO_16X16];
-                        }
-                    }
-                }
-
-                uint8_t      total_me_cnt  = pcs->pa_me_data->me_results[b64_idx]->total_me_candidate_index[n_idx];
-                MeCandidate* me_cand_array = &(
-                    pcs->pa_me_data->me_results[b64_idx]->me_candidate_array[n_idx * pcs->pa_me_data->max_cand]);
-
-                // Find MV for the block for the appropriate reference frame
-                Mv   mv;
-                bool found_mv = false;
-                for (uint32_t me_cand_i = 0; me_cand_i < total_me_cnt; ++me_cand_i) {
-                    const MeCandidate* me_cand = &me_cand_array[me_cand_i];
-                    assert(me_cand->direction <= 2);
-
-                    // don't consider bipred candidates
-                    if (me_cand->direction == 2) {
-                        continue;
-                    }
-
-                    if (me_cand->direction == 0) {
-                        if (list_idx == me_cand->ref0_list && ref_idx == me_cand->ref_idx_l0) {
-                            mv.as_int = pcs->pa_me_data->me_results[b64_idx]
-                                            ->me_mv_array[n_idx * pcs->pa_me_data->max_refs +
-                                                          (list_idx ? pcs->pa_me_data->max_l0 : 0) + ref_idx]
-                                            .as_int;
-                            found_mv  = true;
-                            break;
-                        }
-                    }
-                    if (me_cand->direction == 1) {
-                        if (list_idx == me_cand->ref1_list && ref_idx == me_cand->ref_idx_l1) {
-                            mv.as_int = pcs->pa_me_data->me_results[b64_idx]
-                                            ->me_mv_array[n_idx * pcs->pa_me_data->max_refs +
-                                                          (list_idx ? pcs->pa_me_data->max_l0 : 0) + ref_idx]
-                                            .as_int;
-                            found_mv  = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (found_mv) {
-                    // clang-format off
-                    const int shift = pcs->gm_downsample_level == GM_DOWN ? 1
-                                    : pcs->gm_downsample_level == GM_DOWN16 ? 2
-                                    : 0;
-                    const uint8_t b64_size = pcs->scs->b64_size;
-                    correspondences[count_correspondences].x =
-                        ((b64_x * b64_size) + (i % blocks_per_line) * block_size) >> shift; // x
-                    correspondences[count_correspondences].y =
-                        ((b64_y * b64_size) + (i / blocks_per_line) * block_size) >> shift; // y
-                    correspondences[count_correspondences].rx =
-                        ((b64_x * b64_size) + (i % blocks_per_line) * block_size + mv.x) >> shift; // rx
-                    correspondences[count_correspondences].ry =
-                        ((b64_y * b64_size) + (i / blocks_per_line) * block_size + mv.y) >> shift; // ry
-                    count_correspondences++;
-                    // clang-format on
                 }
             }
         }
     }
-    *num_correspondences = count_correspondences;
+    *num_correspondences = count;
 }
 
 // Generate the corresponding points for the current ref frame. The corners of the current frame are input.

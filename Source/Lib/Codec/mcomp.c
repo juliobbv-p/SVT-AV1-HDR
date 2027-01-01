@@ -20,6 +20,8 @@
 #include "av1me.h"
 #include "aom_dsp_rtcd.h"
 #include "rd_cost.h"
+#include "filter.h"
+#include "inter_prediction.h"
 
 // =============================================================================
 //  Subpixel Motion Search: Translational
@@ -54,9 +56,123 @@ static INLINE const uint8_t* svt_get_buf_from_mv(const struct svt_buf_2d* buf, c
     return &buf->buf[offset];
 }
 
+#if defined(ARCH_AARCH64)
+// Give the quarter-pel phases separate slots. Other phases can evict them,
+// so compare the full horizontal position on lookup.
+#define SUBPEL_CACHE_SLOTS 3
+#define SUBPEL_CACHE_PAD 4
+#define SUBPEL_CACHE_ROWS (64 + 8 + 2 * SUBPEL_CACHE_PAD + 4)
+#define SUBPEL_CACHE_STRIDE 72
+
+typedef struct {
+    int x; // horizontal position in eighths
+    int first_row; // reference row at the start of the buffer
+    int valid_start, valid_end; // reference rows already filtered, [valid_start, valid_end)
+} SubpelColumn;
+
+typedef struct SubpelFilterCache {
+    int          pair_center; // full-pel center in eighths, or INT_MAX
+    SubpelColumn columns[SUBPEL_CACHE_SLOTS];
+    DECLARE_ALIGNED(16, uint8_t, filtered_rows[SUBPEL_CACHE_SLOTS][SUBPEL_CACHE_ROWS * SUBPEL_CACHE_STRIDE]);
+} SubpelFilterCache;
+
+static inline const InterpFilterParams* subpel_search_filter(int subpel_search) {
+    switch (subpel_search) {
+    case USE_2_TAPS:
+        return &av1_interp_filter_params_list[BILINEAR];
+    case USE_4_TAPS:
+        return &av1_interp_4tap[EIGHTTAP_REGULAR];
+    default:
+        assert(subpel_search == USE_8_TAPS);
+        return &av1_interp_filter_params_list[EIGHTTAP_REGULAR];
+    }
+}
+
+static INLINE void subpel_filter_rows(const uint8_t* src, int stride, uint8_t* dst, const int16_t* kernel, int w, int h,
+                                      bool pair) {
+    svt_aom_convolve8_horiz(src, stride, dst, SUBPEL_CACHE_STRIDE, kernel, 16, NULL, -1, w, h);
+    if (pair) {
+        // The left and right half-pel predictors differ by one column. Overlap the last load
+        // to stay within the right predictor.
+        svt_aom_convolve8_horiz(src + w - 7, stride, dst + w - 7, SUBPEL_CACHE_STRIDE, kernel, 16, NULL, -1, 8, h);
+    }
+}
+
+static const uint8_t* subpel_get_filtered_rows(SubpelFilterCache* cache, const struct svt_buf_2d* ref, Mv mv, int w,
+                                               int h, const int16_t* kernel_x, int above, int below) {
+    const int      row   = mv.y >> 3;
+    const int      start = row - above, end = row + h + below;
+    const bool     right  = mv.x - 4 == cache->pair_center;
+    const int      x      = mv.x - 8 * right;
+    const bool     pair   = x + 4 == cache->pair_center;
+    const int      slot   = ((x & 7) * SUBPEL_CACHE_SLOTS) >> 3;
+    SubpelColumn*  col    = &cache->columns[slot];
+    uint8_t* const buf    = cache->filtered_rows[slot];
+    const int      stride = ref->stride;
+    const uint8_t* src    = ref->buf + (x >> 3);
+
+    // Horizontal kernels can write a final group of four rows.
+    if (col->x != x || start < col->first_row || end > col->first_row + SUBPEL_CACHE_ROWS - 4) {
+        *col = (SubpelColumn){x, start - SUBPEL_CACHE_PAD, start, end};
+        subpel_filter_rows(
+            src + start * stride, stride, buf + SUBPEL_CACHE_PAD * SUBPEL_CACHE_STRIDE, kernel_x, w, end - start, pair);
+    } else {
+        if (start < col->valid_start) {
+            subpel_filter_rows(src + start * stride,
+                               stride,
+                               buf + (start - col->first_row) * SUBPEL_CACHE_STRIDE,
+                               kernel_x,
+                               w,
+                               col->valid_start - start,
+                               pair);
+            col->valid_start = start;
+        }
+        if (end > col->valid_end) {
+            // Round backwards into known rows to avoid reading below the request.
+            const int n     = (end - col->valid_end + 3) & ~3;
+            const int first = AOMMAX(end - n, col->valid_start);
+            subpel_filter_rows(src + first * stride,
+                               stride,
+                               buf + (first - col->first_row) * SUBPEL_CACHE_STRIDE,
+                               kernel_x,
+                               w,
+                               end - first,
+                               pair);
+            col->valid_end = end;
+        }
+    }
+    return buf + (row - col->first_row) * SUBPEL_CACHE_STRIDE + right;
+}
+#endif
+
+// Each round moves at most twice per axis, or 2 * (4 + 2 + 1) eighths in total.
+// Allow two pixels for bilinear filtering and two more for the six-tap filter.
+static bool subpel_constant_reference(const SUBPEL_SEARCH_VAR_PARAMS* vp, const SubpelMvLimits* limits, Mv start,
+                                      int pad) {
+    if (((start.x | start.y) & 7) || start.x - 8 * pad < limits->col_min || start.x + 8 * pad > limits->col_max ||
+        start.y - 8 * pad < limits->row_min || start.y + 8 * pad > limits->row_max) {
+        return false;
+    }
+    const svt_buf_2d* ref   = vp->ms_buffers.ref;
+    const uint8_t*    top   = svt_get_buf_from_mv(ref, start) - pad * (ref->stride + 1);
+    const int         width = vp->w + 2 * pad;
+    if (memcmp(top, top + 1, width - 1)) {
+        return false;
+    }
+    for (int y = 1; y < vp->h + 2 * pad; ++y) {
+        if (memcmp(top, top + y * ref->stride, width)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Calculates the variance of prediction residue.
-static int svt_upsampled_pref_error(MacroBlockD* xd, const struct AV1Common* const cm, Mv this_mv,
-                                    const SUBPEL_SEARCH_VAR_PARAMS* var_params) {
+static AOM_FORCE_INLINE int svt_upsampled_pref_error(MacroBlockD* xd, const struct AV1Common* const cm, Mv this_mv,
+                                                     const SUBPEL_SEARCH_VAR_PARAMS* var_params) {
+    if (var_params->constant_reference) {
+        return 0;
+    }
     const AomVarianceFnPtr*  vfp                = var_params->vfp;
     const SUBPEL_SEARCH_TYPE subpel_search_type = var_params->subpel_search_type;
 
@@ -67,29 +183,49 @@ static int svt_upsampled_pref_error(MacroBlockD* xd, const struct AV1Common* con
     const int        ref_stride  = ms_buffers->ref->stride;
     const int        w           = var_params->w;
     const int        h           = var_params->h;
-    const int        mi_row      = xd->mi_row;
-    const int        mi_col      = xd->mi_col;
     const int        subpel_x_q3 = svt_get_subpel_part(this_mv.x);
     const int        subpel_y_q3 = svt_get_subpel_part(this_mv.y);
-
-    unsigned int besterr;
-    {
-        DECLARE_ALIGNED(16, uint8_t, pred[MAX_SB_SQUARE]);
-
-        {
-            svt_aom_upsampled_pred(
-                xd, cm, mi_row, mi_col, pred, w, h, subpel_x_q3, subpel_y_q3, ref, ref_stride, subpel_search_type);
+    unsigned int     sse;
+#if defined(ARCH_AARCH64)
+    if (var_params->horiz_cache) {
+        const InterpFilterParams* filter = subpel_search_filter(subpel_search_type);
+        const uint8_t*            rows   = ref;
+        int                       stride = ref_stride;
+        if (subpel_x_q3) {
+            const int16_t* kernel_x = av1_get_interp_filter_subpel_kernel(*filter, subpel_x_q3 << 1);
+            const int      above    = subpel_y_q3 ? (filter->taps >> 1) - 1 : 0;
+            const int      below    = subpel_y_q3 ? filter->taps - 1 - above : 0;
+            rows                    = subpel_get_filtered_rows(
+                var_params->horiz_cache, ms_buffers->ref, this_mv, w, h, kernel_x, above, below);
+            stride = SUBPEL_CACHE_STRIDE;
         }
-        unsigned int sse;
-        besterr = vfp->vf(pred, w, src, src_stride, &sse);
+        if (!subpel_y_q3) {
+            return vfp->vf(rows, stride, src, src_stride, &sse);
+        }
+        const int16_t* kernel_y = av1_get_interp_filter_subpel_kernel(*filter, subpel_y_q3 << 1);
+#if HAVE_NEON_DOTPROD
+        if (w >= 16 && subpel_search_type == USE_8_TAPS && subpel_y_q3 >= 2 && subpel_y_q3 <= 6 &&
+            svt_aom_variance16x16 == svt_aom_variance16x16_neon_dotprod) {
+            return svt_aom_variance_vert_6tap_neon_dotprod(rows, stride, src, src_stride, w, h, kernel_y);
+        }
+#endif
+        DECLARE_ALIGNED(16, uint8_t, pred[64 * 64]);
+        svt_aom_convolve8_vert(rows, stride, pred, w, NULL, -1, kernel_y, 16, w, h);
+        return vfp->vf(pred, w, src, src_stride, &sse);
     }
-
-    return besterr;
+#endif
+    DECLARE_ALIGNED(16, uint8_t, pred[MAX_SB_SQUARE]);
+    svt_aom_upsampled_pred(
+        xd, cm, xd->mi_row, xd->mi_col, pred, w, h, subpel_x_q3, subpel_y_q3, ref, ref_stride, subpel_search_type);
+    return vfp->vf(pred, w, src, src_stride, &sse);
 }
 
 // Estimates the variance of prediction residue using bilinear filter for fast
 // search.
 static INLINE int svt_estimated_pref_error(Mv this_mv, const SUBPEL_SEARCH_VAR_PARAMS* var_params) {
+    if (var_params->constant_reference) {
+        return 0;
+    }
     const AomVarianceFnPtr* vfp = var_params->vfp;
 
     const MSBuffers* ms_buffers = &var_params->ms_buffers;
@@ -148,28 +284,30 @@ static INLINE unsigned int svt_check_better_fast(Mv this_mv, Mv* best_mv, const 
 
 // Checks whether this_mv is better than best_mv. This function incorporates
 // both prediction error and residue into account.
+static AOM_FORCE_INLINE unsigned int subpel_cost(Mv this_mv, Mv* best_mv, const SUBPEL_SEARCH_VAR_PARAMS* var_params,
+                                                 const svt_mv_cost_param* mv_cost_params, unsigned int* besterr,
+                                                 unsigned int variance) {
+    const unsigned int cost        = svt_aom_fp_mv_err_cost(this_mv, mv_cost_params) + variance;
+    uint64_t           biased_cost = cost;
+    if (var_params->bias_fp && best_mv->x % 8 == 0 && best_mv->y % 8 == 0) {
+        biased_cost = ((uint64_t)cost * var_params->bias_fp) / 100;
+    }
+    if (biased_cost < *besterr) {
+        *besterr = cost;
+        *best_mv = this_mv;
+    }
+    return cost;
+}
+
 static AOM_FORCE_INLINE unsigned int svt_check_better(MacroBlockD* xd, const struct AV1Common* const cm, Mv this_mv,
                                                       Mv* best_mv, const SubpelMvLimits* mv_limits,
                                                       const SUBPEL_SEARCH_VAR_PARAMS* var_params,
                                                       const svt_mv_cost_param* mv_cost_params, unsigned int* besterr) {
-    unsigned int cost;
-    if (svt_av1_is_subpelmv_in_range(mv_limits, this_mv)) {
-        int thismse;
-        thismse = svt_upsampled_pref_error(xd, cm, this_mv, var_params);
-        cost    = svt_aom_fp_mv_err_cost(this_mv, mv_cost_params);
-        cost += thismse;
-        uint64_t biased_cost = cost;
-        if (var_params->bias_fp && best_mv->x % 8 == 0 && best_mv->y % 8 == 0) {
-            biased_cost = ((uint64_t)cost * var_params->bias_fp) / 100;
-        }
-        if (biased_cost < *besterr) {
-            *besterr = cost;
-            *best_mv = this_mv;
-        }
-    } else {
-        cost = INT_MAX;
+    if (!svt_av1_is_subpelmv_in_range(mv_limits, this_mv)) {
+        return INT_MAX;
     }
-    return cost;
+    return subpel_cost(
+        this_mv, best_mv, var_params, mv_cost_params, besterr, svt_upsampled_pref_error(xd, cm, this_mv, var_params));
 }
 
 static INLINE Mv get_best_diag_step(int step_size, unsigned int left_cost, unsigned int right_cost,
@@ -189,13 +327,43 @@ static AOM_FORCE_INLINE Mv svt_first_level_check(MacroBlockD* xd, const struct A
     const Mv top_mv    = {{this_mv.x, this_mv.y - hstep}};
     const Mv bottom_mv = {{this_mv.x, this_mv.y + hstep}};
 
+#if defined(ARCH_AARCH64) && HAVE_NEON_DOTPROD
+    // Preserve the integer MV bias and the order of comparisons.
+    SubpelFilterCache* cache = var_params->horiz_cache;
+    const bool pair = hstep == 4 && cache && !var_params->constant_reference && !((this_mv.x | this_mv.y) & 7) &&
+        var_params->w >= 16 && var_params->subpel_search_type == USE_8_TAPS &&
+        svt_aom_variance16x16 == svt_aom_variance16x16_neon_dotprod &&
+        svt_av1_is_subpelmv_in_range(mv_limits, left_mv) && svt_av1_is_subpelmv_in_range(mv_limits, right_mv) &&
+        svt_av1_is_subpelmv_in_range(mv_limits, top_mv) && svt_av1_is_subpelmv_in_range(mv_limits, bottom_mv);
+    if (pair) {
+        cache->pair_center = this_mv.x;
+    }
+#endif
+
     const unsigned int left = svt_check_better(
         xd, cm, left_mv, best_mv, mv_limits, var_params, mv_cost_params, besterr);
     const unsigned int right = svt_check_better(
         xd, cm, right_mv, best_mv, mv_limits, var_params, mv_cost_params, besterr);
-    const unsigned int up   = svt_check_better(xd, cm, top_mv, best_mv, mv_limits, var_params, mv_cost_params, besterr);
-    const unsigned int down = svt_check_better(
-        xd, cm, bottom_mv, best_mv, mv_limits, var_params, mv_cost_params, besterr);
+    unsigned int up, down;
+#if defined(ARCH_AARCH64) && HAVE_NEON_DOTPROD
+    if (pair) {
+        const MSBuffers* ms = &var_params->ms_buffers;
+        uint32_t         var[2];
+        svt_aom_variance_halfpel_pair_neon_dotprod(svt_get_buf_from_mv(ms->ref, this_mv),
+                                                   ms->ref->stride,
+                                                   ms->src->buf,
+                                                   ms->src->stride,
+                                                   var_params->w,
+                                                   var_params->h,
+                                                   var);
+        up   = subpel_cost(top_mv, best_mv, var_params, mv_cost_params, besterr, var[0]);
+        down = subpel_cost(bottom_mv, best_mv, var_params, mv_cost_params, besterr, var[1]);
+    } else
+#endif
+    {
+        up   = svt_check_better(xd, cm, top_mv, best_mv, mv_limits, var_params, mv_cost_params, besterr);
+        down = svt_check_better(xd, cm, bottom_mv, best_mv, mv_limits, var_params, mv_cost_params, besterr);
+    }
 
     const Mv diag_step = get_best_diag_step(hstep, left, right, up, down);
     const Mv diag_mv   = {{this_mv.x + diag_step.x, this_mv.y + diag_step.y}};
@@ -243,15 +411,31 @@ static AOM_FORCE_INLINE void svt_second_level_check_v2(MacroBlockD* xd, const st
     }
 }
 
-// Gets the error at the beginning when the mv has fullpel precision
-static unsigned int svt_upsampled_setup_center_error(const Mv bestmv, const SUBPEL_SEARCH_VAR_PARAMS* var_params,
-                                                     const svt_mv_cost_param* mv_cost_params,
-                                                     unsigned int*            distortion) {
-    const MSBuffers* ms_buffers = &var_params->ms_buffers;
-    const uint8_t*   ref        = svt_get_buf_from_mv(ms_buffers->ref, bestmv);
-    *distortion                 = var_params->vfp->vf(
-        ref, ms_buffers->ref->stride, ms_buffers->src->buf, ms_buffers->src->stride, distortion);
-    return *distortion + svt_aom_fp_mv_err_cost(bestmv, mv_cost_params);
+static INLINE unsigned center_variance(const ModeDecisionContext* ctx, Mv mv,
+                                       const SUBPEL_MOTION_SEARCH_PARAMS* params) {
+    uint32_t var, sse;
+    if (ctx) {
+        const int              list = params->list_idx;
+        const int              ref  = params->ref_idx;
+        const MvReferenceFrame rf   = svt_get_ref_frame_type(list, ref);
+        if ((ctx->fp_mvp_valid_mask & (1 << rf)) &&
+            mv.as_int == ctx->mvp_array[list][ref][ctx->best_fp_mvp_idx[list][ref]].as_int) {
+            return ctx->best_fp_mvp_dist[list][ref];
+        }
+        if (get_pd0_fullpel_var(ctx, rf, mv, &var, &sse)) {
+            return var;
+        }
+    }
+    const SUBPEL_SEARCH_VAR_PARAMS* p  = &params->var_params;
+    const MSBuffers*                ms = &p->ms_buffers;
+    return p->vfp->vf(svt_get_buf_from_mv(ms->ref, mv), ms->ref->stride, ms->src->buf, ms->src->stride, &sse);
+}
+
+static INLINE unsigned center_error(const ModeDecisionContext* ctx, Mv mv, const SUBPEL_MOTION_SEARCH_PARAMS* params,
+                                    int* distortion) {
+    const unsigned var = center_variance(ctx, mv, params);
+    *distortion        = (int)var;
+    return var + svt_aom_fp_mv_err_cost(mv, &params->mv_cost_params);
 }
 
 // Searches the four cardinal direction for a better mv, then follows up with a
@@ -272,8 +456,8 @@ static AOM_FORCE_INLINE Mv first_level_check_fast(const Mv this_mv, Mv* best_mv,
     const int w = var_params->w;
     const int h = var_params->h;
     // Half-pel cross around a full-pel centre: all four bilinear errors in one pass
-    if (svt_aom_use_avx512 && hstep == 4 && !(this_mv.x & 7) && !(this_mv.y & 7) && (w == 16 || w == 32 || w == 64) &&
-        h >= 8 && h <= 64 && svt_av1_is_subpelmv_in_range(mv_limits, left_mv) &&
+    if (!var_params->constant_reference && svt_aom_use_avx512 && hstep == 4 && !(this_mv.x & 7) && !(this_mv.y & 7) &&
+        (w == 16 || w == 32 || w == 64) && h >= 8 && h <= 64 && svt_av1_is_subpelmv_in_range(mv_limits, left_mv) &&
         svt_av1_is_subpelmv_in_range(mv_limits, right_mv) && svt_av1_is_subpelmv_in_range(mv_limits, top_mv) &&
         svt_av1_is_subpelmv_in_range(mv_limits, bottom_mv)) {
         const MSBuffers* ms_buffers = &var_params->ms_buffers;
@@ -286,6 +470,31 @@ static AOM_FORCE_INLINE Mv first_level_check_fast(const Mv this_mv, Mv* best_mv,
                                                      h,
                                                      var,
                                                      sse);
+        left  = check_better_fast_in_range(left_mv, best_mv, var_params, mv_cost_params, besterr, distortion, &var[0]);
+        right = check_better_fast_in_range(right_mv, best_mv, var_params, mv_cost_params, besterr, distortion, &var[1]);
+        up    = check_better_fast_in_range(top_mv, best_mv, var_params, mv_cost_params, besterr, distortion, &var[2]);
+        down = check_better_fast_in_range(bottom_mv, best_mv, var_params, mv_cost_params, besterr, distortion, &var[3]);
+    } else
+#endif
+#if defined(ARCH_AARCH64) && HAVE_NEON_DOTPROD
+        if (!var_params->constant_reference &&
+            ((hstep == 4 && !((this_mv.x | this_mv.y) & 7)) || (hstep == 2 && !((this_mv.x | this_mv.y) & 3))) &&
+            (var_params->w == 8 || var_params->w == 16 || var_params->w == 32 || var_params->w == 64) &&
+            var_params->h <= 64 && svt_aom_variance16x16 == svt_aom_variance16x16_neon_dotprod &&
+            svt_av1_is_subpelmv_in_range(mv_limits, left_mv) && svt_av1_is_subpelmv_in_range(mv_limits, right_mv) &&
+            svt_av1_is_subpelmv_in_range(mv_limits, top_mv) && svt_av1_is_subpelmv_in_range(mv_limits, bottom_mv)) {
+        const MSBuffers* ms_buffers = &var_params->ms_buffers;
+        uint32_t         var[4];
+        svt_aom_sub_pixel_variance_cross_neon_dotprod(svt_get_buf_from_mv(ms_buffers->ref, this_mv),
+                                                      ms_buffers->ref->stride,
+                                                      this_mv.x & 7,
+                                                      this_mv.y & 7,
+                                                      ms_buffers->src->buf,
+                                                      ms_buffers->src->stride,
+                                                      var_params->w,
+                                                      var_params->h,
+                                                      var,
+                                                      hstep);
         left  = check_better_fast_in_range(left_mv, best_mv, var_params, mv_cost_params, besterr, distortion, &var[0]);
         right = check_better_fast_in_range(right_mv, best_mv, var_params, mv_cost_params, besterr, distortion, &var[1]);
         up    = check_better_fast_in_range(top_mv, best_mv, var_params, mv_cost_params, besterr, distortion, &var[2]);
@@ -391,26 +600,14 @@ int svt_av1_find_best_sub_pixel_tree_pruned(void* ictx, MacroBlockD* xd, const s
 
     (void)xd;
     (void)cm;
-    uint32_t pd0_var, pd0_sse;
-    if (ictx != NULL &&
-        get_pd0_fullpel_var((ModeDecisionContext*)ictx,
-                            svt_get_ref_frame_type(ms_params->list_idx, ms_params->ref_idx),
-                            *bestmv,
-                            &pd0_var,
-                            &pd0_sse)) {
-        *distortion = (int)pd0_var;
-        besterr     = pd0_var + svt_aom_fp_mv_err_cost(*bestmv, mv_cost_params);
-    } else {
-        besterr = svt_upsampled_setup_center_error(*bestmv, var_params, mv_cost_params, (unsigned int*)distortion);
-    }
-
+    besterr = center_error(ictx, *bestmv, ms_params, distortion);
     if (ictx != NULL && ms_params->search_stage == SPEL_ME) {
         ModeDecisionContext* ctx                                 = (ModeDecisionContext*)ictx;
         ctx->fp_me_dist[ms_params->list_idx][ms_params->ref_idx] = besterr;
     }
 
     const uint32_t th_normalizer = var_params->w * var_params->h * ms_params->abs_th_mult;
-    if (besterr < th_normalizer) {
+    if (!besterr || besterr < th_normalizer) {
         return besterr;
     }
     // How many steps to take. A round of 0 means fullpel search only, 1 means
@@ -433,6 +630,9 @@ int svt_av1_find_best_sub_pixel_tree_pruned(void* ictx, MacroBlockD* xd, const s
             return besterr;
         }
     }
+    // For an exact match on a constant reference only the MV cost can change.
+    ms_params->var_params.constant_reference = *distortion == 0 &&
+        subpel_constant_reference(var_params, mv_limits, start_mv, 2);
     if (ms_params->skip_diag_refinement >= 4) {
         org_error = 0;
     } else {
@@ -467,8 +667,33 @@ int svt_av1_find_best_sub_pixel_tree_pruned(void* ictx, MacroBlockD* xd, const s
     return besterr;
 }
 
+static int find_best_sub_pixel_tree(void* ictx, MacroBlockD* xd, const struct AV1Common* const cm,
+                                    SUBPEL_MOTION_SEARCH_PARAMS* ms_params, Mv start_mv, Mv* bestmv, BlockSize bsize);
+
 int svt_av1_find_best_sub_pixel_tree(void* ictx, MacroBlockD* xd, const struct AV1Common* const cm,
                                      SUBPEL_MOTION_SEARCH_PARAMS* ms_params, Mv start_mv, Mv* bestmv, BlockSize bsize) {
+    ms_params->var_params.horiz_cache = NULL;
+#if defined(ARCH_AARCH64)
+    SubpelFilterCache horiz_cache;
+
+    const SUBPEL_SEARCH_VAR_PARAMS* vp = &ms_params->var_params;
+    if (svt_aom_upsampled_pred == svt_aom_upsampled_pred_neon && vp->w >= 4 && vp->w <= 64 && vp->h >= 4 &&
+        vp->h <= 64) {
+        horiz_cache.pair_center = INT_MAX;
+        for (int i = 0; i < SUBPEL_CACHE_SLOTS; i++) {
+            horiz_cache.columns[i].x = INT_MAX;
+        }
+        ms_params->var_params.horiz_cache = &horiz_cache;
+    }
+#endif
+    const int ret = find_best_sub_pixel_tree(ictx, xd, cm, ms_params, start_mv, bestmv, bsize);
+
+    ms_params->var_params.horiz_cache = NULL;
+    return ret;
+}
+
+static int find_best_sub_pixel_tree(void* ictx, MacroBlockD* xd, const struct AV1Common* const cm,
+                                    SUBPEL_MOTION_SEARCH_PARAMS* ms_params, Mv start_mv, Mv* bestmv, BlockSize bsize) {
     ModeDecisionContext* ctx            = (ModeDecisionContext*)ictx;
     const int            allow_hp       = ms_params->allow_hp;
     const int            forced_stop    = ms_params->forced_stop;
@@ -488,7 +713,7 @@ int svt_av1_find_best_sub_pixel_tree(void* ictx, MacroBlockD* xd, const struct A
     int*         distortion         = &distortion_storage;
 
     *bestmv = start_mv;
-    besterr = svt_upsampled_setup_center_error(*bestmv, var_params, mv_cost_params, (unsigned int*)distortion);
+    besterr = center_error(ctx, *bestmv, ms_params, distortion);
     if (ctx != NULL && ms_params->search_stage == SPEL_ME) {
         ctx->fp_me_dist[ms_params->list_idx][ms_params->ref_idx] = besterr;
         if (ctx->pd_pass == PD_PASS_1 && ctx->md_subpel_me_ctrls.mvp_th) {
@@ -508,7 +733,7 @@ int svt_av1_find_best_sub_pixel_tree(void* ictx, MacroBlockD* xd, const struct A
         }
     }
     const uint32_t th_normalizer = var_params->w * var_params->h * ms_params->abs_th_mult;
-    if (besterr < th_normalizer) {
+    if (!besterr || besterr < th_normalizer) {
         return besterr;
     }
 
@@ -528,6 +753,8 @@ int svt_av1_find_best_sub_pixel_tree(void* ictx, MacroBlockD* xd, const struct A
             return besterr;
         }
     }
+    ms_params->var_params.constant_reference = *distortion == 0 &&
+        subpel_constant_reference(var_params, mv_limits, start_mv, 4);
     for (int iter = 0; iter < round; ++iter) {
         Mv iter_center_mv = *bestmv;
         Mv diag_step;

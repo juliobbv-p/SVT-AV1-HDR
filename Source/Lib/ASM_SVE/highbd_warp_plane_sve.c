@@ -224,18 +224,15 @@ static AOM_FORCE_INLINE int32x4x2_t vertical_filter_8x1_f8(const int16x8_t* tmp,
     return ret;
 }
 
-void svt_av1_highbd_warp_affine_sve(const int32_t* mat, const uint8_t* ref8b, const uint8_t* ref2b, int width,
-                                    int height, int stride8b, int stride2b, uint16_t* pred, int p_col, int p_row,
-                                    int p_width, int p_height, int p_stride, int subsampling_x, int subsampling_y,
-                                    int bd, ConvolveParams* conv_params, int16_t alpha, int16_t beta, int16_t gamma,
-                                    int16_t delta) {
+void svt_av1_highbd_warp_affine_sve(const int32_t* mat, const uint16_t* samples, int width, int height, int stride,
+                                    uint16_t* pred, int p_col, int p_row, int p_width, int p_height, int p_stride,
+                                    int subsampling_x, int subsampling_y, int bd, ConvolveParams* conv_params,
+                                    int16_t alpha, int16_t beta, int16_t gamma, int16_t delta) {
     highbd_warp_affine_common(mat,
-                              ref8b,
-                              ref2b,
+                              samples,
                               width,
                               height,
-                              stride8b,
-                              stride2b,
+                              stride,
                               pred,
                               p_col,
                               p_row,
@@ -250,6 +247,5 @@ void svt_av1_highbd_warp_affine_sve(const int32_t* mat, const uint8_t* ref8b, co
                               beta,
                               gamma,
                               delta,
-                              warp_affine_horizontal,
-                              warp_affine_vertical);
+                              warp_affine_horizontal);
 }

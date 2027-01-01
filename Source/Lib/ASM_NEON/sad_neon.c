@@ -16,23 +16,17 @@
 #include "sum_neon.h"
 
 int svt_aom_satd_neon(const TranLow* coeff, int length) {
-    const int32x4_t zero  = vdupq_n_s32(0);
-    int32x4_t       accum = zero;
+    const int32x4_t zero = vdupq_n_s32(0);
+    int32x4_t       sum0 = zero, sum1 = zero, sum2 = zero, sum3 = zero;
     do {
-        const int32x4_t src0  = vld1q_s32(&coeff[0]);
-        const int32x4_t src8  = vld1q_s32(&coeff[4]);
-        const int32x4_t src16 = vld1q_s32(&coeff[8]);
-        const int32x4_t src24 = vld1q_s32(&coeff[12]);
-        accum                 = vabaq_s32(accum, src0, zero);
-        accum                 = vabaq_s32(accum, src8, zero);
-        accum                 = vabaq_s32(accum, src16, zero);
-        accum                 = vabaq_s32(accum, src24, zero);
-        length -= 16;
+        sum0 = vabaq_s32(sum0, vld1q_s32(coeff), zero);
+        sum1 = vabaq_s32(sum1, vld1q_s32(coeff + 4), zero);
+        sum2 = vabaq_s32(sum2, vld1q_s32(coeff + 8), zero);
+        sum3 = vabaq_s32(sum3, vld1q_s32(coeff + 12), zero);
         coeff += 16;
+        length -= 16;
     } while (length != 0);
-
-    // satd: 26 bits, dynamic range [-32640 * 1024, 32640 * 1024]
-    return vaddvq_s32(accum);
+    return vaddvq_s32(vaddq_s32(vaddq_s32(sum0, sum1), vaddq_s32(sum2, sum3)));
 }
 
 static AOM_FORCE_INLINE uint32x4_t compute8xh_sad_kernel_dual_neon(uint8_t* restrict src_ptr, uint32_t src_stride,
@@ -173,9 +167,7 @@ static AOM_FORCE_INLINE void svt_ext_eight_sad_calculation_8x8_16x16_neon(
 void svt_ext_all_sad_calculation_8x8_16x16_neon(uint8_t* src, uint32_t src_stride, uint8_t* ref, uint32_t ref_stride,
                                                 uint32_t mv, uint32_t* p_best_sad_8x8, uint32_t* p_best_sad_16x16,
                                                 uint32_t* p_best_mv8x8, uint32_t* p_best_mv16x16,
-                                                uint32_t p_eight_sad16x16[16][8], uint32_t p_eight_sad8x8[64][8],
-                                                bool sub_sad) {
-    (void)p_eight_sad8x8;
+                                                uint32_t p_eight_sad16x16[16][8], bool sub_sad) {
     static const char offsets[16] = {0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15};
 
     // Prefetch the cold part of the ref window. Successive ME calls slide the ref

@@ -18,180 +18,178 @@
 #include <arm_neon.h>
 #include <assert.h>
 
-#include "mem_neon.h"
+#include "highbd_jnt_convolve_neon.h"
 
-// All AV1 interpolation coefficients are even and sum to 128. Split the
-// half-filter into a simple center predictor B and a zero-sum residual G.
-// Choose B=(64,0), (0,64), or (32,32) so the positive and negative weight sums of G have magnitude <=31.
-// For ten-bit pixels every partial residual MAC is bounded by 31*1023=31713.
-// Since B's weights are divisible by four, the original horizontal pass is
-// exactly 8192 + B*pixels/4 + round(G*pixels/4). The result and all intermediate
-// sums fit signed 16 bits. Keep the vertical pass and its rounding unchanged.
-
-static inline uint16x8_t highbd_10_convolve6_8_h(const int16x8_t s[6], int16x8_t filter, int16x4_t base,
-                                                 int16x8_t offset) {
-    const int16x4_t f0    = vget_low_s16(filter);
-    const int16x4_t f1    = vget_high_s16(filter);
-    int16x8_t       delta = vmulq_lane_s16(s[0], f0, 1);
-    delta                 = vmlaq_lane_s16(delta, s[1], f0, 2);
-    delta                 = vmlaq_lane_s16(delta, s[2], f0, 3);
-    delta                 = vmlaq_lane_s16(delta, s[3], f1, 0);
-    delta                 = vmlaq_lane_s16(delta, s[4], f1, 1);
-    delta                 = vmlaq_lane_s16(delta, s[5], f1, 2);
-    int16x8_t predictor   = vmulq_lane_s16(s[2], base, 0);
-    predictor             = vmlaq_lane_s16(predictor, s[3], base, 1);
-    return vreinterpretq_u16_s16(vaddq_s16(offset, vaddq_s16(predictor, vrshrq_n_s16(delta, 2))));
+// Keep Clang from adding the constant after each multiply-accumulate chain.
+static AOM_FORCE_INLINE int16x8_t highbd_10_seed(int16_t value) {
+    int16x8_t v = vdupq_n_s16(value);
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__("" : "+w"(v));
+#endif
+    return v;
 }
 
-static inline void highbd_10_convolve_2d_horiz_6tap_neon(const uint16_t* src_ptr, int src_stride, uint16_t* dst_ptr,
-                                                         int dst_stride, int w, int h, int16x8_t x_filter,
-                                                         int16x4_t base) {
-    // The smallest block height is 4, and the horizontal convolution needs to
-    // process an extra (filter_taps/2 - 1) lines for the vertical convolution.
-    assert(h >= 5);
-
-    int height = h;
-
-    do {
-        int            width = w;
-        const int16_t* s     = (const int16_t*)src_ptr;
-        uint16_t*      d     = dst_ptr;
-
-        do {
-            int16x8_t s0[6], s1[6], s2[6], s3[6];
-            load_s16_8x6(s + 0 * src_stride, 1, &s0[0], &s0[1], &s0[2], &s0[3], &s0[4], &s0[5]);
-            load_s16_8x6(s + 1 * src_stride, 1, &s1[0], &s1[1], &s1[2], &s1[3], &s1[4], &s1[5]);
-            load_s16_8x6(s + 2 * src_stride, 1, &s2[0], &s2[1], &s2[2], &s2[3], &s2[4], &s2[5]);
-            load_s16_8x6(s + 3 * src_stride, 1, &s3[0], &s3[1], &s3[2], &s3[3], &s3[4], &s3[5]);
-
-            uint16x8_t d0 = highbd_10_convolve6_8_h(s0, x_filter, base, vdupq_n_s16(8192));
-            uint16x8_t d1 = highbd_10_convolve6_8_h(s1, x_filter, base, vdupq_n_s16(8192));
-            uint16x8_t d2 = highbd_10_convolve6_8_h(s2, x_filter, base, vdupq_n_s16(8192));
-            uint16x8_t d3 = highbd_10_convolve6_8_h(s3, x_filter, base, vdupq_n_s16(8192));
-
-            store_u16_8x4(d, dst_stride, d0, d1, d2, d3);
-
-            s += 8;
-            d += 8;
-            width -= 8;
-        } while (width != 0);
-        src_ptr += 4 * src_stride;
-        dst_ptr += 4 * dst_stride;
-        height -= 4;
-    } while (height > 4);
-
-    do {
-        int            width = w;
-        const int16_t* s     = (const int16_t*)src_ptr;
-        uint16_t*      d     = dst_ptr;
-
-        do {
-            int16x8_t s0[6];
-            load_s16_8x6(s, 1, &s0[0], &s0[1], &s0[2], &s0[3], &s0[4], &s0[5]);
-
-            uint16x8_t d0 = highbd_10_convolve6_8_h(s0, x_filter, base, vdupq_n_s16(8192));
-            vst1q_u16(d, d0);
-
-            s += 8;
-            d += 8;
-            width -= 8;
-        } while (width != 0);
-        src_ptr += src_stride;
-        dst_ptr += dst_stride;
-    } while (--height != 0);
+// Split the halved filter into a center predictor and a zero-sum residual.
+// Positive and negative residual weights each sum to at most 31 in magnitude.
+static AOM_FORCE_INLINE void highbd_10_filter_split(const int16_t* filter, int16x8_t* residual, int16x4_t* base) {
+    // At most one central tap can reach 110 for an AV1 filter.
+    const unsigned       mode         = (filter[3] < 110) + (filter[4] >= 110);
+    static const int16_t centre[3][8] = {
+        {0, 0, 0, 64, 0, 0, 0, 0}, {0, 0, 0, 32, 32, 0, 0, 0}, {0, 0, 0, 0, 64, 0, 0, 0}};
+    const int16x8_t correction = vld1q_s16(centre[mode]);
+    *base                      = vshr_n_s16(vld1_s16(centre[mode] + 3), 2);
+    *residual                  = vsubq_s16(vshrq_n_s16(vld1q_s16(filter), 1), correction);
 }
 
-static inline uint16x8_t highbd_10_convolve8_8_h(const int16x8_t s[8], int16x8_t filter, int16x4_t base,
-                                                 int16x8_t offset) {
-    const int16x4_t f0    = vget_low_s16(filter);
-    const int16x4_t f1    = vget_high_s16(filter);
-    int16x8_t       delta = vmulq_lane_s16(s[0], f0, 0);
-    delta                 = vmlaq_lane_s16(delta, s[1], f0, 1);
-    delta                 = vmlaq_lane_s16(delta, s[2], f0, 2);
-    delta                 = vmlaq_lane_s16(delta, s[3], f0, 3);
-    delta                 = vmlaq_lane_s16(delta, s[4], f1, 0);
-    delta                 = vmlaq_lane_s16(delta, s[5], f1, 1);
-    delta                 = vmlaq_lane_s16(delta, s[6], f1, 2);
-    delta                 = vmlaq_lane_s16(delta, s[7], f1, 3);
-    int16x8_t predictor   = vmulq_lane_s16(s[3], base, 0);
-    predictor             = vmlaq_lane_s16(predictor, s[4], base, 1);
-    return vreinterpretq_u16_s16(vaddq_s16(offset, vaddq_s16(predictor, vrshrq_n_s16(delta, 2))));
+// For filter sum S, S / 2 = 4*C + D with 0 <= C <= 16368 and abs(D) <= 31 * 1023.
+// Return seed + C and store D in delta.
+static AOM_FORCE_INLINE int16x8_t highbd_10_chains6(int16x8_t s0, int16x8_t s1, int16x8_t s2, int16x8_t s3,
+                                                    int16x8_t s4, int16x8_t s5, int16x8_t f, int16x4_t base,
+                                                    int16x8_t seed, int16x8_t* delta) {
+    const int16x4_t f0 = vget_low_s16(f);
+    const int16x4_t f1 = vget_high_s16(f);
+
+    int16x8_t d      = vmulq_lane_s16(s0, f0, 1);
+    d                = vmlaq_lane_s16(d, s1, f0, 2);
+    d                = vmlaq_lane_s16(d, s2, f0, 3);
+    d                = vmlaq_lane_s16(d, s3, f1, 0);
+    d                = vmlaq_lane_s16(d, s4, f1, 1);
+    d                = vmlaq_lane_s16(d, s5, f1, 2);
+    *delta           = d;
+    int16x8_t centre = vmlaq_lane_s16(seed, s2, base, 0);
+    return vmlaq_lane_s16(centre, s3, base, 1);
 }
 
-static inline void highbd_10_convolve_2d_horiz_8tap_neon(const uint16_t* src_ptr, int src_stride, uint16_t* dst_ptr,
-                                                         int dst_stride, int w, int h, int16x8_t x_filter,
-                                                         int16x4_t base) {
-    // The smallest block height is 4, and the horizontal convolution needs to
-    // process an extra (filter_taps/2 - 1) lines for the vertical convolution.
-    assert(h >= 5);
+static AOM_FORCE_INLINE int16x8_t highbd_10_chains8(int16x8_t s0, int16x8_t s1, int16x8_t s2, int16x8_t s3,
+                                                    int16x8_t s4, int16x8_t s5, int16x8_t s6, int16x8_t s7, int16x8_t f,
+                                                    int16x4_t base, int16x8_t seed, int16x8_t* delta) {
+    const int16x4_t f0 = vget_low_s16(f);
+    const int16x4_t f1 = vget_high_s16(f);
 
-    int height = h;
-
-    do {
-        int            width = w;
-        const int16_t* s     = (const int16_t*)src_ptr;
-        uint16_t*      d     = dst_ptr;
-
-        do {
-            int16x8_t s0[8], s1[8], s2[8], s3[8];
-            load_s16_8x8(s + 0 * src_stride, 1, &s0[0], &s0[1], &s0[2], &s0[3], &s0[4], &s0[5], &s0[6], &s0[7]);
-            load_s16_8x8(s + 1 * src_stride, 1, &s1[0], &s1[1], &s1[2], &s1[3], &s1[4], &s1[5], &s1[6], &s1[7]);
-            load_s16_8x8(s + 2 * src_stride, 1, &s2[0], &s2[1], &s2[2], &s2[3], &s2[4], &s2[5], &s2[6], &s2[7]);
-            load_s16_8x8(s + 3 * src_stride, 1, &s3[0], &s3[1], &s3[2], &s3[3], &s3[4], &s3[5], &s3[6], &s3[7]);
-
-            uint16x8_t d0 = highbd_10_convolve8_8_h(s0, x_filter, base, vdupq_n_s16(8192));
-            uint16x8_t d1 = highbd_10_convolve8_8_h(s1, x_filter, base, vdupq_n_s16(8192));
-            uint16x8_t d2 = highbd_10_convolve8_8_h(s2, x_filter, base, vdupq_n_s16(8192));
-            uint16x8_t d3 = highbd_10_convolve8_8_h(s3, x_filter, base, vdupq_n_s16(8192));
-
-            store_u16_8x4(d, dst_stride, d0, d1, d2, d3);
-
-            s += 8;
-            d += 8;
-            width -= 8;
-        } while (width != 0);
-        src_ptr += 4 * src_stride;
-        dst_ptr += 4 * dst_stride;
-        height -= 4;
-    } while (height > 4);
-
-    do {
-        int            width = w;
-        const int16_t* s     = (const int16_t*)src_ptr;
-        uint16_t*      d     = dst_ptr;
-
-        do {
-            int16x8_t s0[8];
-            load_s16_8x8(s + 0 * src_stride, 1, &s0[0], &s0[1], &s0[2], &s0[3], &s0[4], &s0[5], &s0[6], &s0[7]);
-
-            uint16x8_t d0 = highbd_10_convolve8_8_h(s0, x_filter, base, vdupq_n_s16(8192));
-            vst1q_u16(d, d0);
-
-            s += 8;
-            d += 8;
-            width -= 8;
-        } while (width != 0);
-        src_ptr += src_stride;
-        dst_ptr += dst_stride;
-    } while (--height != 0);
+    int16x8_t d      = vmulq_lane_s16(s0, f0, 0);
+    d                = vmlaq_lane_s16(d, s1, f0, 1);
+    d                = vmlaq_lane_s16(d, s2, f0, 2);
+    d                = vmlaq_lane_s16(d, s3, f0, 3);
+    d                = vmlaq_lane_s16(d, s4, f1, 0);
+    d                = vmlaq_lane_s16(d, s5, f1, 1);
+    d                = vmlaq_lane_s16(d, s6, f1, 2);
+    d                = vmlaq_lane_s16(d, s7, f1, 3);
+    *delta           = d;
+    int16x8_t centre = vmlaq_lane_s16(seed, s3, base, 0);
+    return vmlaq_lane_s16(centre, s4, base, 1);
 }
 
-static inline void highbd_10_convolve_2d_horiz_neon(const uint16_t* src, int src_stride, uint16_t* dst, int dst_stride,
-                                                    int w, int h, const int16_t* filter, int taps) {
-    assert(w >= 8 && !(w & 7) && h >= 5);
-    const int       mode       = filter[3] >= 110 ? 0 : filter[4] >= 110 ? 2 : 1;
-    const int16x8_t correction = mode == 0 ? (int16x8_t){0, 0, 0, 64, 0, 0, 0, 0}
-        : mode == 2                        ? (int16x8_t){0, 0, 0, 0, 64, 0, 0, 0}
-                                           : (int16x8_t){0, 0, 0, 32, 32, 0, 0, 0};
-    const int16x4_t base       = mode == 0 ? (int16x4_t){16, 0, 0, 0}
-              : mode == 2                  ? (int16x4_t){0, 16, 0, 0}
-                                           : (int16x4_t){8, 8, 0, 0};
-    const int16x8_t residual   = vsubq_s16(vshrq_n_s16(vld1q_s16(filter), 1), correction);
-    if (taps <= 6) {
-        highbd_10_convolve_2d_horiz_6tap_neon(src, src_stride, dst, dst_stride, w, h, residual, base);
-    } else {
-        highbd_10_convolve_2d_horiz_8tap_neon(src, src_stride, dst, dst_stride, w, h, residual, base);
+// Horizontal prediction rounds D / 4 while vertical prediction truncates it.
+// Add 8192 for the first 2D pass or 24576 for compound output. Only the latter
+// can exceed INT16_MAX, so interpret the final sum as unsigned.
+typedef enum { HBD10_SINGLE, HBD10_HORIZONTAL, HBD10_COMPOUND, HBD10_AVERAGE, HBD10_DUAL } Hbd10Output;
+
+static AOM_FORCE_INLINE int16x8_t highbd_10_filter_seed(Hbd10Output output) {
+    if (output == HBD10_HORIZONTAL) {
+        return highbd_10_seed(8192);
+    }
+    if (output == HBD10_COMPOUND || output == HBD10_AVERAGE) {
+        return highbd_10_seed(HBD10_CMP_OFFSET);
+    }
+    return highbd_10_seed(8);
+}
+
+static AOM_FORCE_INLINE uint16x8_t highbd_10_shift4_clip(int16x8_t v) {
+    return vshrq_n_u16(vqshluq_n_s16(v, 2), 6);
+}
+
+static AOM_FORCE_INLINE uint16x8_t highbd_10_filter_8(const int16x8_t* rows, int taps, int16x8_t f, int16x4_t base,
+                                                      int16x8_t seed, bool vertical, Hbd10Output output,
+                                                      uint16_t* other) {
+    int16x8_t       delta;
+    const int16x8_t centre  = taps == 6
+         ? highbd_10_chains6(rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], f, base, seed, &delta)
+         : highbd_10_chains8(
+              rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], rows[6], rows[7], f, base, seed, &delta);
+    const int16x8_t rounded = vrsraq_n_s16(centre, delta, 2);
+    if (output == HBD10_DUAL) {
+        const int16x8_t cmp = vertical ? vrsraq_n_s16(vaddq_s16(centre, vdupq_n_s16(HBD10_CMP_OFFSET - 8)), delta, 2)
+                                       : vaddq_s16(rounded, vdupq_n_s16(HBD10_CMP_OFFSET - 8));
+        vst1q_u16(other, vreinterpretq_u16_s16(cmp));
+    }
+    if (output == HBD10_SINGLE || output == HBD10_DUAL) {
+        return highbd_10_shift4_clip(vertical ? vsraq_n_s16(centre, delta, 2) : rounded);
+    }
+    const uint16x8_t p = vreinterpretq_u16_s16(rounded);
+    return output == HBD10_AVERAGE ? highbd_avg_8(p, other, 10) : p;
+}
+
+// The second buffer holds the first reference for blending or receives the compound output.
+static AOM_FORCE_INLINE void highbd_10_filter_rows(const uint16_t* src, int ss, uint16_t* dst, int ds, int w, int h,
+                                                   int16x8_t f, int16x4_t base, int16x8_t seed, int taps,
+                                                   Hbd10Output output, uint16_t* other, int os) {
+    for (int y = 0; y < h; y++) {
+        const int16_t* row = (const int16_t*)src + y * ss;
+        for (int x = 0; x < w; x += 8) {
+            int16x8_t s[8];
+            for (int i = 0; i < taps; i++) {
+                s[i] = vld1q_s16(row + x + i);
+            }
+            uint16_t* alt = (output == HBD10_AVERAGE || output == HBD10_DUAL) ? other + y * os + x : NULL;
+            vst1q_u16(dst + y * ds + x, highbd_10_filter_8(s, taps, f, base, seed, false, output, alt));
+        }
     }
 }
+
+static AOM_FORCE_INLINE void highbd_10_filter_columns(const uint16_t* src, int ss, uint16_t* dst, int ds, int w, int h,
+                                                      int16x8_t f, int16x4_t base, int16x8_t seed, int taps,
+                                                      Hbd10Output output, uint16_t* other, int os) {
+    for (int x = 0; x < w; x += 8) {
+        const int16_t* s = (const int16_t*)src + x;
+        int16x8_t      rows[8];
+        for (int i = 0; i < taps - 1; i++) {
+            rows[i] = vld1q_s16(s + i * ss);
+        }
+#if defined(__clang__)
+#pragma clang loop unroll_count(2)
+#endif
+        for (int y = 0; y < h; y++) {
+            rows[taps - 1] = vld1q_s16(s + (y + taps - 1) * ss);
+            uint16_t* alt  = (output == HBD10_AVERAGE || output == HBD10_DUAL) ? other + y * os + x : NULL;
+            vst1q_u16(dst + y * ds + x, highbd_10_filter_8(rows, taps, f, base, seed, true, output, alt));
+            rows[0] = rows[1];
+            rows[1] = rows[2];
+            rows[2] = rows[3];
+            rows[3] = rows[4];
+            rows[4] = rows[5];
+            if (taps == 8) {
+                rows[5] = rows[6];
+                rows[6] = rows[7];
+            }
+        }
+    }
+}
+
+static AOM_FORCE_INLINE void highbd_10_filter(const uint16_t* src, int ss, uint16_t* dst, int ds, int w, int h,
+                                              const int16_t* filter, int taps, bool vertical, Hbd10Output output,
+                                              uint16_t* other, int os) {
+    int16x8_t f;
+    int16x4_t base;
+    highbd_10_filter_split(filter, &f, &base);
+    const int16x8_t seed = highbd_10_filter_seed(output);
+    if (vertical) {
+        if (taps <= 6) {
+            highbd_10_filter_columns(src + ss, ss, dst, ds, w, h, f, base, seed, 6, output, other, os);
+        } else {
+            highbd_10_filter_columns(src, ss, dst, ds, w, h, f, base, seed, 8, output, other, os);
+        }
+    } else if (taps <= 6) {
+        highbd_10_filter_rows(
+            output == HBD10_HORIZONTAL ? src : src + 1, ss, dst, ds, w, h, f, base, seed, 6, output, other, os);
+    } else {
+        highbd_10_filter_rows(src, ss, dst, ds, w, h, f, base, seed, 8, output, other, os);
+    }
+}
+
+static AOM_FORCE_INLINE void highbd_10_convolve_2d_horiz_neon(const uint16_t* src, int ss, uint16_t* dst, int ds, int w,
+                                                              int h, const int16_t* filter, int taps) {
+    highbd_10_filter(src, ss, dst, ds, w, h, filter, taps, false, HBD10_HORIZONTAL, NULL, 0);
+}
+
 #endif // ARCH_AARCH64 && CONFIG_ENABLE_HIGH_BIT_DEPTH
 #endif // HIGHBD_10_CONVOLVE_NEON_H_

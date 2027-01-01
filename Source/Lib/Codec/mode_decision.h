@@ -52,9 +52,8 @@ typedef struct ModeDecisionCandidate {
     TxType             transform_type_uv;
     uint8_t            palette_size[PLANE_TYPES];
 
-    CandClass cand_class;
-    bool      skip_mode_allowed;
-    uint8_t   drl_index;
+    bool    skip_mode_allowed;
+    uint8_t drl_index;
 } ModeDecisionCandidate;
 
 /**************************************
@@ -76,8 +75,8 @@ typedef struct ModeDecisionCandidateBuffer {
 
     // Costs
     uint64_t*   fast_cost;
-    uint64_t*   full_cost;
-    uint64_t*   full_cost_ssim;
+    uint64_t    full_cost;
+    uint64_t    full_cost_ssim;
     uint64_t    fast_luma_rate;
     uint64_t    fast_chroma_rate;
     uint64_t    total_rate;
@@ -97,6 +96,11 @@ typedef struct ModeDecisionCandidateBuffer {
     // and is cleared whenever the luma pred is rewritten.
     int32_t* dct_dct_coeff;
     uint32_t dct_dct_key;
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    // Copy a borrowed predictor only if the candidate survives the fast loop.
+    uint32_t        fast_y_stride;
+    const uint16_t* fast_y;
+#endif
     uint64_t dct_dct_three_quad_energy;
 } ModeDecisionCandidateBuffer;
 
@@ -118,28 +122,19 @@ typedef EbErrorType (*EbAv1FullCostFunc)(PictureControlSet* pcs, struct ModeDeci
 /**************************************
     * Extern Function Declarations
     **************************************/
-EbErrorType svt_aom_mode_decision_cand_bf_ctor(ModeDecisionCandidateBuffer* buffer_ptr, EbPictureBufferDesc* pred,
-                                               EbPictureBufferDesc* rec_coeff, EbPictureBufferDesc* quant,
-                                               EbPictureBufferDesc* temp_residual, EbPictureBufferDesc* temp_recon_ptr,
-                                               uint64_t* fast_cost, uint64_t* full_cost, uint64_t* full_cost_ssim_ptr);
-
 EbErrorType svt_aom_mode_decision_scratch_cand_bf_ctor(ModeDecisionCandidateBuffer* buffer_ptr, uint8_t sb_size,
                                                        EbColorFormat color_format, EbBitDepth max_bitdepth);
 
-uint32_t product_full_mode_decision_pd0(struct ModeDecisionContext* ctx, BlkStruct* blk_ptr,
-                                        ModeDecisionCandidateBuffer** buffer_ptr_array);
-
 void        svt_aom_product_full_mode_decision_light_pd1(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
                                                          ModeDecisionCandidateBuffer* cand_bf);
-uint32_t    svt_aom_product_full_mode_decision(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
-                                               ModeDecisionCandidateBuffer** buffer_ptr_array,
-                                               uint32_t candidate_total_count, uint32_t* best_candidate_index_array);
+void        svt_aom_product_full_mode_decision(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
+                                               ModeDecisionCandidateBuffer* cand_bf);
 uint8_t     svt_aom_wm_motion_refinement(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
                                          ModeDecisionCandidate* cand, const bool shut_approx);
 uint8_t     svt_aom_obmc_motion_refinement(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
                                            ModeDecisionCandidate* cand, int refine_level);
-EbErrorType generate_md_stage_0_cand(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
-                                     const struct PC_TREE* const pc_tree, uint32_t* fast_candidate_total_count);
+uint32_t    generate_md_stage_0_cand(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
+                                     const struct PC_TREE* const pc_tree);
 void        generate_md_stage_0_cand_light_pd1(struct ModeDecisionContext* ctx, uint32_t* fast_candidate_total_count,
                                                PictureControlSet* pcs);
 EbErrorType generate_md_stage_0_cand_pd0(struct ModeDecisionContext* ctx, uint32_t* fast_candidate_total_count,
@@ -170,15 +165,9 @@ void svt_aom_choose_best_av1_mv_pred(struct ModeDecisionContext* ctx, MvReferenc
                                      uint8_t* bestDrlIndex, // output
                                      Mv       best_pred_mv[2] // output
 );
-static const uint32_t me_idx_85[] = {
-    0,  1,  5,  21, 22, 29, 30, 6,  23, 24, 31, 32, 9,  37, 38, 45, 46, 10, 39, 40, 47, 48, 2,  7,  25, 26, 33, 34, 8,
-    27, 28, 35, 36, 11, 41, 42, 49, 50, 12, 43, 44, 51, 52, 3,  13, 53, 54, 61, 62, 14, 55, 56, 63, 64, 17, 69, 70, 77,
-    78, 18, 71, 72, 79, 80, 4,  15, 57, 58, 65, 66, 16, 59, 60, 67, 68, 19, 73, 74, 81, 82, 20, 75, 76, 83, 84};
-uint32_t svt_aom_get_me_block_offset(const uint32_t org_x, const uint32_t org_y, const BlockSize bsize,
-                                     const uint8_t enable_me_8x8, const uint8_t enable_me_16x16);
-uint8_t  svt_aom_is_me_data_present(uint32_t me_block_offset, uint32_t me_cand_offset, const MeSbResults* me_results,
-                                    uint8_t list_idx, uint8_t ref_idx);
 
+uint32_t   svt_aom_get_me_block_offset(uint32_t org_x, uint32_t org_y, BlockSize bsize, uint8_t enable_me_8x8,
+                                       uint8_t enable_me_16x16);
 int32_t    svt_aom_have_newmv_in_inter_mode(PredictionMode mode);
 uint8_t    svt_aom_get_max_drl_index(uint8_t refmvCnt, PredictionMode mode);
 MotionMode svt_aom_obmc_motion_mode_allowed(const PictureControlSet* pcs, struct ModeDecisionContext* ctx,

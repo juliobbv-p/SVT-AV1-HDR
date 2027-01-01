@@ -4691,7 +4691,6 @@ void svt_aom_set_wm_controls(ModeDecisionContext* ctx, uint8_t wm_level) {
     }
 }
 
-// Get the nic_level used for each preset (to be passed to setting function: svt_aom_set_nic_controls())
 uint8_t svt_aom_get_nic_level_default(EncMode enc_mode, uint8_t is_base) {
     uint8_t nic_level;
     if (enc_mode <= ENC_MRS) {
@@ -4751,394 +4750,126 @@ uint8_t svt_aom_get_nic_level_allintra(EncMode enc_mode) {
     return nic_level;
 }
 
-/*
-* Set the NIC scaling and pruning controls.
-*
-* This function is used in MD to set the NIC controls and is also used at memory allocation
-* to allocate the candidate buffers.  Therefore, the function returns the nic_scaling_level
-* (index into MD_STAGE_NICS_SCAL_NUM array).
-*
-* When called at memory allocation, there is no context (it is passed as NULL) so the signals
-* are not set.
-*/
-uint8_t svt_aom_set_nic_controls(ModeDecisionContext* ctx, uint8_t nic_level) {
-    NicPruningCtrls* nic_pruning_ctrls = ctx ? &ctx->nic_ctrls.pruning_ctrls : NULL;
-    uint8_t          nic_scaling_level = 0;
-    uint8_t          md_staging_mode   = MD_STAGING_MODE_0;
+// Negative percentages disable a limit. MDS1 uses intra_th instead of cand_th for intra classes.
+typedef struct NicThresholds {
+    int16_t class_th, cand_th;
+    uint8_t bands, rank_factor;
+} NicThresholds;
 
-    switch (nic_level) {
-    case 0: // MAX NIC scaling; no pruning
-        // NIC scaling level
-        nic_scaling_level = 0;
+typedef struct NicLevel {
+    uint8_t       scale;
+    uint8_t       merge_inter_cands_mult;
+    bool          skip_if_one;
+    uint8_t       relative;
+    int16_t       intra_th;
+    NicThresholds stage[3]; // MDS1, MDS2, MDS3
+} NicLevel;
 
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th        = (uint64_t)~0;
-            nic_pruning_ctrls->mds2_class_th        = (uint64_t)~0;
-            nic_pruning_ctrls->mds3_class_th        = (uint64_t)~0;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 0;
-            nic_pruning_ctrls->enable_skipping_mds1 = 0;
+// clang-format off
+static const NicLevel nic_levels[] = {
+    // scale   merge   skip rel intra        MDS1              MDS2             MDS3
+    { 0, UINT8_MAX, false, 0,   -1, {{ -1,  -1,  0, 0}, { -1,  -1,  0, 0}, { -1,  -1,  0, 0}}}, // 0
+    { 0, UINT8_MAX, false, 0,   -1, {{ -1,  -1,  0, 0}, { 25,  50,  4, 0}, { 25,  50,  4, 0}}}, // 1
+    { 1, UINT8_MAX, false, 0, 1200, {{ -1, 500,  0, 0}, { 25,  30,  4, 0}, { 25,  30,  8, 0}}}, // 2
+    { 3, UINT8_MAX, false, 0, 1200, {{ -1, 500,  0, 0}, { 25,  30,  4, 0}, { 25,  25,  8, 0}}}, // 3
+    { 3, UINT8_MAX, false, 0, 1200, {{500, 300,  3, 0}, { 25,  20,  8, 0}, { 20,  15, 12, 0}}}, // 4
+    { 6, UINT8_MAX, false, 0, 1200, {{300, 300,  4, 0}, { 25,  20, 10, 0}, { 15,  15, 16, 0}}}, // 5
+    { 6,         4, false, 5, 1200, {{200, 300, 16, 3}, { 10,  15, 10, 1}, {  5,  15, 16, 0}}}, // 6
+    { 8,         4, false, 5, 1200, {{200, 300, 16, 3}, { 10,  15, 10, 1}, {  5,  15, 16, 0}}}, // 7
+    {13,         4,  true, 5,  300, {{200, 300, 16, 3}, { 10,   3, 10, 1}, {  5,   3, 16, 0}}}, // 8
+    {14,         4,  true, 5,  100, {{200, 100, 16, 3}, { 10,   1, 10, 1}, {  5,   1, 16, 0}}}, // 9
+    {15,         4,  true, 5,    1, {{150,   1, 16, 3}, {  5,   1, 10, 1}, {  5,   1, 16, 0}}}, // 10
+    {15,         4,  true, 5,    1, {{ 75,   1, 16, 3}, {  0,   1, 10, 1}, {  0,   1, 16, 0}}}, // 11
+};
+// clang-format on
 
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = (uint64_t)~0;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = (uint64_t)~0;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_cand_base_th        = (uint64_t)~0;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 0;
-            nic_pruning_ctrls->mds3_cand_base_th        = (uint64_t)~0;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = (uint8_t)~0;
+// Round after each scaling step.
+static uint32_t nic_limits(uint8_t* limits, uint8_t pic_type, MdStage stage, uint32_t scale, uint32_t weight,
+                           uint32_t denom) {
+    const uint32_t minimum = (pic_type < 2 && scale) ? 2 : 1;
+    uint32_t       total   = 0;
+    for (int c = 0; c < CAND_CLASS_TOTAL; ++c) {
+        const uint32_t base  = MD_STAGE_NICS[pic_type][c] >> (stage - MD_STAGE_1);
+        const uint32_t count = MAX(minimum, DIVIDE_AND_ROUND(base * scale, MD_STAGE_NICS_SCAL_DENUM));
+        uint32_t       limit = MAX(minimum, DIVIDE_AND_ROUND(count * weight, denom));
+        // Each palette candidate needs a palette. IntraBC injects at most one MV per direction.
+        if (c == CAND_CLASS_3) {
+            limit = MIN(limit, MAX_PAL_CAND);
+        } else if (c == CAND_CLASS_4) {
+            limit = MIN(limit, IBC_MOTION_DIRECTIONS);
         }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-
-    case 1:
-        // NIC scaling level
-        nic_scaling_level = 0;
-
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = (uint64_t)~0;
-
-            nic_pruning_ctrls->mds2_class_th = 25;
-            nic_pruning_ctrls->mds2_band_cnt = 4;
-
-            nic_pruning_ctrls->mds3_class_th        = 25;
-            nic_pruning_ctrls->mds3_band_cnt        = 4;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 0;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = (uint64_t)~0;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = (uint64_t)~0;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_cand_base_th        = 50;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 0;
-            nic_pruning_ctrls->mds3_cand_base_th        = 50;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = (uint8_t)~0;
+        assert(limit <= UINT8_MAX);
+        if (limits) {
+            limits[c] = (uint8_t)limit;
         }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
+        total += limit;
+    }
+    return total;
+}
 
-    case 2:
-        // NIC scaling level
-        nic_scaling_level = 1;
+uint32_t svt_aom_max_nics(const SequenceControlSet* scs, EncMode enc_mode, bool allintra, bool rtc_tune) {
+    uint8_t scale;
+    if (allintra) {
+        scale = nic_levels[svt_aom_get_nic_level_allintra(enc_mode)].scale;
+    } else if (rtc_tune) {
+        scale = nic_levels[svt_aom_get_nic_level_rtc(enc_mode)].scale;
+    } else {
+        const uint8_t ref  = nic_levels[svt_aom_get_nic_level_default(enc_mode, 0)].scale;
+        const uint8_t base = nic_levels[svt_aom_get_nic_level_default(enc_mode, 1)].scale;
+        scale              = MIN(ref, base);
+    }
+    // QP scaling is nondecreasing, so the largest QP bounds the allocation.
+    uint32_t weight, denom;
+    svt_aom_get_qp_based_th_scaling_factors(
+        scs->qp_based_th_scaling_ctrls.nic_max_qp_based_th_scaling, &weight, &denom, MAX_QP_VALUE);
+    uint32_t max_nics = 0;
+    for (uint8_t pic_type = 0; pic_type < NICS_PIC_TYPE; ++pic_type) {
+        const uint32_t count = nic_limits(
+            NULL, pic_type, MD_STAGE_1, MD_STAGE_NICS_SCAL_NUM[scale][MD_STAGE_1], weight, denom);
+        max_nics = MAX(max_nics, count);
+    }
+    return max_nics;
+}
 
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = (uint64_t)~0;
+static uint64_t nic_threshold(int16_t limit, uint32_t weight, uint32_t denom) {
+    return limit < 0 ? UINT64_MAX : DIVIDE_AND_ROUND((uint32_t)limit * weight, denom);
+}
 
-            nic_pruning_ctrls->mds2_class_th = 25;
-            nic_pruning_ctrls->mds2_band_cnt = 4;
+static void set_nic_controls(const PictureControlSet* pcs, ModeDecisionContext* ctx, bool allintra_m6) {
+    assert(pcs->nic_level < sizeof(nic_levels) / sizeof(nic_levels[0]));
+    const NicLevel*         level    = &nic_levels[pcs->nic_level];
+    const uint32_t          qp       = pcs->ppcs->scs->static_config.qp;
+    const uint8_t           pic_type = pcs->slice_type == I_SLICE ? 0 : pcs->ppcs->is_highest_layer ? 2 : 1;
+    const uint32_t*         scale    = MD_STAGE_NICS_SCAL_NUM[level->scale];
+    const QpBasedThScaling* qp_ctrls = &pcs->scs->qp_based_th_scaling_ctrls;
+    uint32_t                weight, denom, th_weight, th_denom;
+    svt_aom_get_qp_based_th_scaling_factors(qp_ctrls->nic_max_qp_based_th_scaling, &weight, &denom, qp);
+    svt_aom_get_qp_based_th_scaling_factors(qp_ctrls->nic_pruning_qp_based_th_scaling, &th_weight, &th_denom, qp);
 
-            nic_pruning_ctrls->mds3_class_th        = 25;
-            nic_pruning_ctrls->mds3_band_cnt        = 8;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 0;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = 1200;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = 500;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_cand_base_th        = 30;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 0;
-            nic_pruning_ctrls->mds3_cand_base_th        = 30;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = (uint8_t)~0;
-        }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-
-    case 3:
-        // NIC scaling level
-        nic_scaling_level = 3;
-
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = (uint64_t)~0;
-
-            nic_pruning_ctrls->mds2_class_th = 25;
-            nic_pruning_ctrls->mds2_band_cnt = 4;
-
-            nic_pruning_ctrls->mds3_class_th        = 25;
-            nic_pruning_ctrls->mds3_band_cnt        = 8;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 0;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = 1200;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = 500;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_cand_base_th        = 30;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 0;
-            nic_pruning_ctrls->mds3_cand_base_th        = 25;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = (uint8_t)~0;
-        }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-    case 4:
-        // NIC scaling level
-        nic_scaling_level = 3;
-
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = 500;
-            nic_pruning_ctrls->mds1_band_cnt = 3;
-
-            nic_pruning_ctrls->mds2_class_th = 25;
-            nic_pruning_ctrls->mds2_band_cnt = 8;
-
-            nic_pruning_ctrls->mds3_class_th        = 20;
-            nic_pruning_ctrls->mds3_band_cnt        = 12;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 0;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = 1200;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = 300;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_cand_base_th        = 20;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 0;
-            nic_pruning_ctrls->mds3_cand_base_th        = 15;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = (uint8_t)~0;
-        }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-    case 5:
-        // NIC scaling level
-        nic_scaling_level = 6;
-
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = 300;
-            nic_pruning_ctrls->mds1_band_cnt = 4;
-
-            nic_pruning_ctrls->mds2_class_th = 25;
-            nic_pruning_ctrls->mds2_band_cnt = 10;
-
-            nic_pruning_ctrls->mds3_class_th        = 15;
-            nic_pruning_ctrls->mds3_band_cnt        = 16;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 0;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = 1200;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = 300;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_cand_base_th        = 20;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 0;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 0;
-            nic_pruning_ctrls->mds3_cand_base_th        = 15;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = (uint8_t)~0;
-        }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-    case 6:
-        // NIC scaling level
-        nic_scaling_level = 6;
-
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = 200;
-            nic_pruning_ctrls->mds1_band_cnt = 16;
-
-            nic_pruning_ctrls->mds2_class_th = 10;
-            nic_pruning_ctrls->mds2_band_cnt = 10;
-
-            nic_pruning_ctrls->mds3_class_th        = 5;
-            nic_pruning_ctrls->mds3_band_cnt        = 16;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 0;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = 1200;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = 300;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 3;
-            nic_pruning_ctrls->mds2_cand_base_th        = 15;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 1;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 5;
-            nic_pruning_ctrls->mds3_cand_base_th        = 15;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = 4;
-        }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-    case 7:
-        // NIC scaling level
-        nic_scaling_level = 8;
-
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = 200;
-            nic_pruning_ctrls->mds1_band_cnt = 16;
-
-            nic_pruning_ctrls->mds2_class_th = 10;
-            nic_pruning_ctrls->mds2_band_cnt = 10;
-
-            nic_pruning_ctrls->mds3_class_th        = 5;
-            nic_pruning_ctrls->mds3_band_cnt        = 16;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 0;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = 1200;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = 300;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 3;
-            nic_pruning_ctrls->mds2_cand_base_th        = 15;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 1;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 5;
-            nic_pruning_ctrls->mds3_cand_base_th        = 15;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = 4;
-        }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-    case 8:
-        // NIC scaling level
-        nic_scaling_level = 13;
-
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = 200;
-            nic_pruning_ctrls->mds1_band_cnt = 16;
-
-            nic_pruning_ctrls->mds2_class_th = 10;
-            nic_pruning_ctrls->mds2_band_cnt = 10;
-
-            nic_pruning_ctrls->mds3_class_th        = 5;
-            nic_pruning_ctrls->mds3_band_cnt        = 16;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 1;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = 300;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = 300;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 3;
-            nic_pruning_ctrls->mds2_cand_base_th        = 3;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 1;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 5;
-            nic_pruning_ctrls->mds3_cand_base_th        = 3;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = 4;
-        }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-
-    case 9:
-        // NIC scaling level
-        nic_scaling_level = 14;
-
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = 200;
-            nic_pruning_ctrls->mds1_band_cnt = 16;
-
-            nic_pruning_ctrls->mds2_class_th = 10;
-            nic_pruning_ctrls->mds2_band_cnt = 10;
-
-            nic_pruning_ctrls->mds3_class_th        = 5;
-            nic_pruning_ctrls->mds3_band_cnt        = 16;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 1;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = 100;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = 100;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 3;
-            nic_pruning_ctrls->mds2_cand_base_th        = 1;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 1;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 5;
-            nic_pruning_ctrls->mds3_cand_base_th        = 1;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = 4;
-        }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-
-    case 10:
-        // NIC scaling level
-        nic_scaling_level = 15;
-
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = 150;
-            nic_pruning_ctrls->mds1_band_cnt = 16;
-
-            nic_pruning_ctrls->mds2_class_th = 5;
-            nic_pruning_ctrls->mds2_band_cnt = 10;
-
-            nic_pruning_ctrls->mds3_class_th        = 5;
-            nic_pruning_ctrls->mds3_band_cnt        = 16;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 1;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = 1;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = 1;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 3;
-            nic_pruning_ctrls->mds2_cand_base_th        = 1;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 1;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 5;
-            nic_pruning_ctrls->mds3_cand_base_th        = 1;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = 4;
-        }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-
-    case 11:
-        // NIC scaling level
-        nic_scaling_level = 15;
-
-        if (nic_pruning_ctrls) {
-            // Class pruning settings
-            nic_pruning_ctrls->mds1_class_th = 75;
-            nic_pruning_ctrls->mds1_band_cnt = 16;
-
-            nic_pruning_ctrls->mds2_class_th = 0;
-            nic_pruning_ctrls->mds2_band_cnt = 10;
-
-            nic_pruning_ctrls->mds3_class_th        = 0;
-            nic_pruning_ctrls->mds3_band_cnt        = 16;
-            nic_pruning_ctrls->i_mds3_class_th_mult = 50;
-            nic_pruning_ctrls->enable_skipping_mds1 = 1;
-
-            // Cand pruning settings
-            nic_pruning_ctrls->mds1_cand_base_th_intra  = 1;
-            nic_pruning_ctrls->mds1_cand_base_th_inter  = 1;
-            nic_pruning_ctrls->mds1_cand_th_rank_factor = 3;
-            nic_pruning_ctrls->mds2_cand_base_th        = 1;
-            nic_pruning_ctrls->mds2_cand_th_rank_factor = 1;
-            nic_pruning_ctrls->mds2_relative_dev_th     = 5;
-            nic_pruning_ctrls->mds3_cand_base_th        = 1;
-
-            nic_pruning_ctrls->merge_inter_cands_mult = 4;
-        }
-        md_staging_mode = MD_STAGING_MODE_1;
-        break;
-    default:
-        assert(0);
-        break;
+    NicCtrls* n = &ctx->nic_ctrls;
+    for (MdStage stage = MD_STAGE_1; stage <= MD_STAGE_3; ++stage) {
+        const NicThresholds* t = &level->stage[stage - MD_STAGE_1];
+        NicStage*            p = &n->stage[stage - MD_STAGE_1];
+        nic_limits(p->max_count, pic_type, stage, scale[stage], weight, denom);
+        p->class_th    = nic_threshold(t->class_th, th_weight, th_denom);
+        p->cand_th     = nic_threshold(t->cand_th, th_weight, th_denom);
+        p->bands       = t->bands;
+        p->rank_factor = t->rank_factor;
     }
 
-    if (ctx) {
-        NicScalingCtrls* nic_scaling_ctrls    = &ctx->nic_ctrls.scaling_ctrls;
-        nic_scaling_ctrls->stage1_scaling_num = MD_STAGE_NICS_SCAL_NUM[nic_scaling_level][MD_STAGE_1];
-        nic_scaling_ctrls->stage2_scaling_num = MD_STAGE_NICS_SCAL_NUM[nic_scaling_level][MD_STAGE_2];
-        nic_scaling_ctrls->stage3_scaling_num = MD_STAGE_NICS_SCAL_NUM[nic_scaling_level][MD_STAGE_3];
-        ctx->nic_ctrls.md_staging_mode        = md_staging_mode;
+    n->intra_th               = nic_threshold(level->intra_th, th_weight, th_denom);
+    n->relative               = level->relative;
+    n->skip_if_one            = level->skip_if_one;
+    n->merge_inter_cands_mult = level->merge_inter_cands_mult;
+    if (pcs->slice_type == I_SLICE) {
+        n->stage[0].class_th = n->stage[1].class_th = UINT64_MAX;
+        if (n->stage[2].class_th != UINT64_MAX) {
+            n->stage[2].class_th = MAX(25, n->stage[2].class_th * 50);
+        }
     }
-    // return NIC scaling level that can be used for memory allocation
-    return nic_scaling_level;
+    if (allintra_m6) {
+        n->stage[2].cand_th = nic_threshold(1, th_weight, th_denom);
+    }
 }
 
 void svt_aom_set_nsq_geom_ctrls(ModeDecisionContext* ctx, uint8_t nsq_geom_level, uint8_t* allow_HVA_HVB,
@@ -7398,8 +7129,8 @@ void svt_aom_sig_deriv_enc_dec_common(SequenceControlSet* scs, PictureControlSet
     ctx->depth_removal_ctrls.disallow_below_64x64 = 0;
     ctx->depth_removal_ctrls.disallow_below_32x32 = 0;
     /*
-    if disallow_below_16x16 is turned ON then enable_me_8x8 should be turned OFF for the same preset in order to save memory and cycles as that feature optimizes the me_candidate_array,
-    me_mv_array and the total_me_candidate_index arrays when 8x8 blocks are not used
+    If disallow_below_16x16 is enabled, disable enable_me_8x8 for the same preset to avoid allocating
+    and filling 8x8 motion vectors and candidate list indices.
 
     if any check other than an I-SLICE check is used on disallow_below_16x16 then the enable_me_8x8 should be turned ON for the entire preset because without the 8x8 me data the non I-SLICE pictures
     that use 8x8 blocks will lose significant BD-Rate as the parent 16x16 me data will be used for the 8x8 blocks
@@ -8154,7 +7885,7 @@ void svt_aom_sig_deriv_enc_dec_default(PictureControlSet* pcs, ModeDecisionConte
     uint8_t                  ref_skip_perc = pcs->ref_skip_percentage;
 
     set_pd1_nsq_search_ctrls(pcs, ctx);
-    svt_aom_set_nic_controls(ctx, pcs->nic_level);
+    set_nic_controls(pcs, ctx, false);
     set_cand_reduction_ctrls(pcs,
                              ctx,
                              pcs->cand_reduction_level,
@@ -8275,7 +8006,7 @@ void svt_aom_sig_deriv_enc_dec_rtc(PictureControlSet* pcs, ModeDecisionContext* 
     uint8_t                  l0_was_skip = 0, l1_was_skip = 0;
     uint8_t                  ref_skip_perc = pcs->ref_skip_percentage;
     set_pd1_nsq_search_ctrls(pcs, ctx);
-    svt_aom_set_nic_controls(ctx, pcs->nic_level);
+    set_nic_controls(pcs, ctx, false);
     set_cand_reduction_ctrls(pcs,
                              ctx,
                              pcs->cand_reduction_level,
@@ -8387,10 +8118,7 @@ void svt_aom_sig_deriv_enc_dec_allintra(PictureControlSet* pcs, ModeDecisionCont
     uint8_t        ref_skip_perc = pcs->ref_skip_percentage;
 
     set_pd1_nsq_search_ctrls(pcs, ctx);
-    svt_aom_set_nic_controls(ctx, pcs->nic_level);
-    if (enc_mode == ENC_M6) {
-        ctx->nic_ctrls.pruning_ctrls.mds3_cand_base_th = 1;
-    }
+    set_nic_controls(pcs, ctx, enc_mode == ENC_M6);
     set_cand_reduction_ctrls(pcs,
                              ctx,
                              pcs->cand_reduction_level,

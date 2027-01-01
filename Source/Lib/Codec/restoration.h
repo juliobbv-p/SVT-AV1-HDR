@@ -237,7 +237,6 @@ typedef struct RestorationInfo {
     int32_t                     vert_units_per_tile, horz_units_per_tile;
     RestorationUnitInfo*        unit_info;
     RestorationStripeBoundaries boundaries;
-    int32_t                     optimized_lr;
 } RestorationInfo;
 
 static INLINE void set_default_sgrproj(SgrprojInfo* sgrproj_info) {
@@ -276,44 +275,35 @@ void svt_decode_xq(const int32_t* xqd, int32_t* xq, const SgrParamsType* params)
 // and its coefficients. If striped loop restoration is enabled, rsb contains
 // deblocked pixels to use for stripe boundaries; rlbs is just some space to
 // use as a scratch buffer. tile_rect gives the limits of the tile containing
-// this unit. tile_stripe0 is the index of the first stripe in this tile.
+// this unit. Pass NULL for rsb and rlbs during search to leave the input intact.
 //
 // ss_x and ss_y are flags which should be 1 if this is a plane with
 // horizontal/vertical subsampling, respectively. highbd is a flag which should
 // be 1 in high bit depth mode, in which case bit_depth is the bit depth.
 //
-// data8 is the frame data (pointing at the top-left corner of the frame, not
-// the restoration unit) and stride is its stride. dst8 is the buffer where the
-// results will be written and has stride dst_stride. Like data8, dst8 should
-// point at the top-left corner of the frame.
-//
-// Finally tmpbuf is a scratch buffer used by the sgrproj filter which should
-// be at least SGRPROJ_TMPBUF_SIZE big.
-void svt_av1_loop_restoration_filter_unit(uint8_t need_bounadaries, const RestorationTileLimits* limits,
-                                          const RestorationUnitInfo* rui, const RestorationStripeBoundaries* rsb,
-                                          RestorationLineBuffers* rlbs, const Av1PixelRect* tile_rect,
-                                          int32_t tile_stripe0, int32_t ss_x, int32_t ss_y, int32_t highbd,
-                                          int32_t bit_depth, uint8_t* data8, int32_t stride, uint8_t* dst8,
-                                          int32_t dst_stride, int32_t* tmpbuf, int32_t optimized_lr);
+// data8 points to the start of the frame. Both output slots fit in the first
+// RESTORATION_UNITPELS_MAX words of tmpbuf. Each row includes padding for the last vector store.
+#define RESTORATION_UNIT_STRIDE (RESTORATION_UNITPELS_HORZ_MAX & ~15)
+uint8_t* svt_av1_loop_restoration_filter_unit(const RestorationTileLimits* limits, const RestorationUnitInfo* rui,
+                                              const RestorationStripeBoundaries* rsb, RestorationLineBuffers* rlbs,
+                                              const Av1PixelRect* tile_rect, int32_t ss_x, int32_t ss_y, int32_t highbd,
+                                              int32_t bit_depth, uint8_t* data8, int32_t stride, int32_t* tmpbuf,
+                                              unsigned slot);
 
 // Returns 1 if a superres upscaled frame is unscaled and 0 otherwise.
 static INLINE int32_t av1_superres_unscaled(const FrameSize* frm_size) {
     return (frm_size->frame_width == frm_size->superres_upscaled_width);
 }
 
-//void svt_av1_loop_restoration_filter_frame(Yv12BufferConfig *frame,
-//                                           Av1Common *cm, int32_t optimized_lr);
+struct Av1Common;
+void svt_av1_loop_restoration_filter_frame(int32_t* rst_tmpbuf, Yv12BufferConfig* frame, struct Av1Common* cm);
+
 typedef void (*RestUnitVisitor)(const RestorationTileLimits* limits, const Av1PixelRect* tile_rect,
                                 int32_t rest_unit_idx, void* priv);
 
-typedef void (*RestTileStartVisitor)(int32_t tile_row, int32_t tile_col, void* priv);
-
-// Call on_rest_unit for each loop restoration unit in the frame. At the start
-// of each tile, call on_tile.
-//void svt_aom_foreach_rest_unit_in_frame(Av1Common *cm, int32_t plane,
-//                                    RestTileStartVisitor on_tile,
-//                                    RestUnitVisitor on_rest_unit,
-//                                    void *priv);
+// Pass a 1 by 1 grid and index 0 to visit all units in raster order.
+void svt_aom_foreach_rest_unit_in_frame(struct Av1Common* cm, int32_t plane, RestUnitVisitor visit, void* priv,
+                                        uint8_t cols, uint8_t rows, uint32_t segment_index);
 
 // Return 1 iff the block at mi_row, mi_col with size bsize is a
 // top-level superblock containing the top-left corner of at least one
@@ -324,19 +314,12 @@ typedef void (*RestTileStartVisitor)(int32_t tile_row, int32_t tile_col, void* p
 // indices given by [*rcol0, *rcol1) x [*rrow0, *rrow1) are relative
 // to the current tile, whose starting index is returned as
 // *tile_tl_idx.
-struct Av1Common;
 int32_t svt_av1_loop_restoration_corners_in_sb(struct Av1Common* cm, SeqHeader* seq_header_p, int32_t plane,
                                                int32_t mi_row, int32_t mi_col, BlockSize bsize, int32_t* rcol0,
                                                int32_t* rcol1, int32_t* rrow0, int32_t* rrow1, int32_t* tile_tl_idx);
 
 void svt_av1_loop_restoration_save_boundary_lines(const Yv12BufferConfig* frame, struct Av1Common* cm,
                                                   int32_t after_cdef);
-void svt_aom_foreach_rest_unit_in_frame(struct Av1Common* cm, int32_t plane, RestTileStartVisitor on_tile,
-                                        RestUnitVisitor on_rest_unit, void* priv);
-void svt_aom_foreach_rest_unit_in_frame_seg(struct Av1Common* cm, int32_t plane, RestTileStartVisitor on_tile,
-                                            RestUnitVisitor on_rest_unit, void* priv,
-                                            uint8_t rest_segments_column_count, uint8_t rest_segments_row_count,
-                                            uint32_t segment_index);
 
 #define RDDIV_BITS 7
 #define RD_EPB_SHIFT 6

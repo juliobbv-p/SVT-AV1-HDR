@@ -36,7 +36,7 @@ jobs:
         target_commitish: pgo-build-tags
         name: SVT-AV1-HDR ${{ needs.tag.outputs.name }}
         body: |
-          Ref `${{ github.ref }}` | Commit `${{ github.sha }}` | Dolby Vision & HDR10+ | LTO PGO optimized.  
+          Ref `${{ github.ref }}` | Commit `${{ github.sha }}` | Dolby Vision & HDR10+ | LTO PGO optimized.
 
           | OS | Architecture | Compiler / Linker | CPU settings |
           |---|---|---|---|
@@ -49,11 +49,11 @@ jobs:
           | Linux | x86-64 | LLVM Project Clang LLD | `x86-64-v3` + `znver2` |
           | macOS | arm64 | LLVM Project Clang LLD | `armv8.5-a+simd+crypto` + `apple-m3` |
 
-          On x86-64 systems, no matter if you're on an Intel or AMD system, you should try these builds in the order of `icelake-server` + `znver5` ⇒ `znver2` ⇒ `x86-64-v3` + `znver2`.  
-          If your CPU doesn't support the features required by the `icelake-server` + `znver5` version, often indicated by crashing outright when attempting to make any encodes, you can try the `znver2` version and see if that works. If not, then the `x86-64-v3` + `znver2` version, which should always work on any modern systems.  
-          Some versions might not be available if the GitHub Actions runners we get this time don't support the respective features.  
+          On x86-64 systems, no matter if you're on an Intel or AMD system, you should try these builds in the order of `icelake-server` + `znver5` ⇒ `znver2` ⇒ `x86-64-v3` + `znver2`.\
+          If your CPU doesn't support the features required by the `icelake-server` + `znver5` version, often indicated by crashing outright when attempting to make any encodes, you can try the `znver2` version and see if that works. If not, then the `x86-64-v3` + `znver2` version, which should always work on any modern systems.\
+          Some versions might not be available if the GitHub Actions runners we get this time don't support the respective features.
 
-          Thanks to studies and contributions from afed, Emre, Ironclad, Itachi Uchiha, Khaoklong, Miss Ashenlight, Soda, SwareJonge, Trix, Yiss, and other people in the community for discovering the method to build the fastest binary.  
+          Thanks to studies and contributions from afed, Emre, Ironclad, Itachi Uchiha, Khaoklong, Miss Ashenlight, Soda, SwareJonge, Trix, Yiss, and other people in the community for discovering the method to build the fastest binary.
         prerelease: false
         make_latest: "true"
 

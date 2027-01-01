@@ -343,7 +343,62 @@ static inline void cdef_apply_fb(uint8_t* rec_buff, uint32_t rec_stride, uint8_t
 }
 #endif
 
-void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
+// Each band saves its own top border. Copy the two rows below each band before
+// filtering starts so the next band can overwrite them.
+static int plane_stride(const Av1Common* cm, int plane) {
+    return ((cm->mi_cols << MI_SIZE_LOG2) >> (plane && cm->subsampling_x)) + 2 * CDEF_HBORDER;
+}
+
+static int band_height(int bands) {
+    return bands * CDEF_VBORDER + (bands - 1) * CDEF_HALO;
+}
+
+static uint16_t* band_start(const PictureControlSet* pcs, const Av1Common* cm, int bands, int band, int plane) {
+    const int x = plane ? plane_stride(cm, 0) + (plane - 1) * plane_stride(cm, 1) : 0;
+    return pcs->cdef_lines + x * band_height(bands) + band * (CDEF_VBORDER + CDEF_HALO) * plane_stride(cm, plane);
+}
+
+static int cdef_line_size(const Av1Common* cm, int bands, int planes) {
+    return (plane_stride(cm, 0) + (planes - 1) * plane_stride(cm, 1)) * band_height(bands);
+}
+
+void svt_av1_prepare_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs, int bands) {
+    const Av1Common* cm     = pcs->ppcs->av1_cm;
+    const int        planes = av1_num_planes(&scs->seq_header.color_config);
+    const int        nhfb   = (cm->mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+    const uint32_t   size   = cdef_line_size(cm, bands, planes) + bands * (nhfb + 2);
+    if (size > pcs->cdef_line_count) {
+        svt_aom_free(pcs->cdef_lines);
+        pcs->cdef_lines = svt_aom_malloc(size * sizeof(*pcs->cdef_lines));
+        assert(pcs->cdef_lines);
+        pcs->cdef_line_count = size;
+    }
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH
+    if (bands > 1) {
+        const int            nvfb = (cm->mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+        EbPictureBufferDesc* recon;
+        svt_aom_get_recon_pic(pcs, &recon, true);
+        for (int band = 1; band < bands; ++band) {
+            for (int p = 0; p < planes; ++p) {
+                const int       row    = (band * nvfb / bands) * (CDEF_BLOCKSIZE >> (p && cm->subsampling_y));
+                const int       stride = plane_stride(cm, p);
+                const uint16_t* src    = (const uint16_t*)recon->buffer[p] + (row - CDEF_HALO) * recon->stride[p];
+                uint16_t*       upper  = band_start(pcs, cm, bands, band - 1, p) + CDEF_VBORDER * stride;
+                uint16_t*       lower  = band_start(pcs, cm, bands, band, p) + (CDEF_VBORDER - CDEF_HALO) * stride;
+                svt_aom_copy_rect(lower, stride, src, recon->stride[p], CDEF_HALO, stride - 2 * CDEF_HBORDER);
+                svt_aom_copy_rect(upper,
+                                  stride,
+                                  src + CDEF_HALO * recon->stride[p],
+                                  recon->stride[p],
+                                  CDEF_HALO,
+                                  stride - 2 * CDEF_HBORDER);
+            }
+        }
+    }
+#endif
+}
+
+void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs, int bands, int band) {
     PictureParentControlSet* ppcs    = pcs->ppcs;
     Av1Common*               cm      = ppcs->av1_cm;
     FrameHeader*             frm_hdr = &ppcs->frm_hdr;
@@ -365,7 +420,7 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
     DECLARE_ALIGNED(16, uint8_t, src8[CDEF_INBUF_SIZE]);
 #endif
     uint16_t*      linebuf[3];
-    uint16_t*      colbuf[3];
+    uint16_t       colbuf[MAX_PLANES][(CDEF_BLOCKSIZE + 2 * CDEF_VBORDER) * CDEF_HBORDER];
     CdefList       dlist_local[MI_SIZE_64X64 * MI_SIZE_64X64];
     CdefList*      dlist;
     uint8_t *      row_cdef, *prev_row_cdef, *curr_row_cdef;
@@ -382,14 +437,7 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
     const int32_t  nhfb        = (cm->mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
     const uint32_t cdef_size   = sizeof(*row_cdef) * (nhfb + 2) * 2;
 
-    // Persistent scratch: (re)allocate only when it must grow, reuse across frames.
-    if (pcs->cdef_row_cdef_sz < cdef_size) {
-        svt_aom_free(pcs->cdef_row_cdef);
-        pcs->cdef_row_cdef    = (uint8_t*)svt_aom_malloc(cdef_size);
-        pcs->cdef_row_cdef_sz = cdef_size;
-    }
-    row_cdef = pcs->cdef_row_cdef;
-    assert(row_cdef != NULL);
+    row_cdef = (uint8_t*)(pcs->cdef_lines + cdef_line_size(cm, bands, num_planes) + band * (nhfb + 2));
     memset(row_cdef, 1, cdef_size);
     prev_row_cdef = row_cdef + 1;
     curr_row_cdef = prev_row_cdef + nhfb + 2;
@@ -402,27 +450,12 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
         mi_high_l2[pli]       = MI_SIZE_LOG2 - subsampling_y; //CHKN xd->plane[pli].subsampling_y;
     }
 
-    const int32_t stride = (cm->mi_cols << MI_SIZE_LOG2) + 2 * CDEF_HBORDER;
-    for (int32_t pli = 0; pli < num_planes; pli++) {
-        const uint32_t lb_sz = sizeof(*linebuf) * CDEF_VBORDER * stride;
-        const uint32_t cb_sz = sizeof(*colbuf) * ((CDEF_BLOCKSIZE << mi_high_l2[pli]) + 2 * CDEF_VBORDER) *
-            CDEF_HBORDER;
-        if (pcs->cdef_linebuf_sz[pli] < lb_sz) {
-            svt_aom_free(pcs->cdef_linebuf[pli]);
-            pcs->cdef_linebuf[pli]    = (uint16_t*)svt_aom_malloc(lb_sz);
-            pcs->cdef_linebuf_sz[pli] = lb_sz;
-        }
-        if (pcs->cdef_colbuf_sz[pli] < cb_sz) {
-            svt_aom_free(pcs->cdef_colbuf[pli]);
-            pcs->cdef_colbuf[pli]    = (uint16_t*)svt_aom_malloc(cb_sz);
-            pcs->cdef_colbuf_sz[pli] = cb_sz;
-        }
-        linebuf[pli] = pcs->cdef_linebuf[pli];
-        colbuf[pli]  = pcs->cdef_colbuf[pli];
+    for (int p = 0; p < num_planes; ++p) {
+        linebuf[p] = band_start(pcs, cm, bands, band, p);
     }
-    // Frame-level check: if every UV strength entry is 0, no chroma block
-    // will ever be filtered.  In that case skip all chroma border copies
-    // (including linebuf/colbuf saves) for the entire frame
+    const int start = band * nvfb / bands;
+    const int end   = (band + 1) * nvfb / bands;
+
     bool chroma_filter_off = (num_planes > 1);
     if (chroma_filter_off) {
         for (int32_t i = 0; i < ppcs->nb_cdef_strengths; i++) {
@@ -434,7 +467,7 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
     }
     const int32_t active_planes      = chroma_filter_off ? 1 : num_planes;
     int32_t       mbmi_cdef_strength = 0;
-    for (int32_t fbr = 0; fbr < nvfb; fbr++) {
+    for (int32_t fbr = start; fbr < end; fbr++) {
         int32_t cdef_left = 1;
         for (int32_t fbc = 0; fbc < nhfb; fbc++) {
             // per-fb state read by the row below; must be written even for skipped fbs
@@ -503,6 +536,7 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
             for (int32_t pli = 0; pli < active_planes; pli++) {
                 // Strength index for this plane: luma uses Y, chroma planes both use UV. The packed
                 // value is passed to the leaf filters, which decode primary/secondary internally.
+                const int     stride        = plane_stride(cm, pli);
                 const int32_t cdef_strength = pli ? cdef_uv_strength : cdef_y_strength;
                 const int32_t damping       = frm_hdr->cdef_params.cdef_damping;
 
@@ -562,15 +596,16 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
                 /* Copy in the pixels we need from the current superblock for
                    deringing. CDEF taps reach only +-CDEF_HALO px, so a 2-px halo into the
                    padded src buffer suffices (ring + interior blocks both read only +-2). */
-                const int halo_col = CDEF_HBORDER - CDEF_HALO; // left/right halo column
-                const int halo_row = CDEF_VBORDER - CDEF_HALO; // top halo row
-                const int top_off  = halo_row * CDEF_BSTRIDE + CDEF_HBORDER; // src (top halo, body col 0)
-                const int tl_off   = halo_row * CDEF_BSTRIDE + halo_col; // src (top halo, left halo col)
-                const int tr_off   = halo_row * CDEF_BSTRIDE + CDEF_HBORDER + hsize; // src (top halo, right body edge)
-                const int lrow     = halo_row * stride; // linebuf row offset of the halo
-                const int e_cs     = cstart < -CDEF_HALO ? -CDEF_HALO : cstart;
-                const int e_cright = cend > hsize + CDEF_HALO ? hsize + CDEF_HALO : cend;
-                const int e_rbot   = rend > vsize + CDEF_HALO ? vsize + CDEF_HALO : rend;
+                const int  halo_col = CDEF_HBORDER - CDEF_HALO; // left/right halo column
+                const int  halo_row = CDEF_VBORDER - CDEF_HALO; // top halo row
+                const int  top_off  = halo_row * CDEF_BSTRIDE + CDEF_HBORDER; // src (top halo, body col 0)
+                const int  tl_off   = halo_row * CDEF_BSTRIDE + halo_col; // src (top halo, left halo col)
+                const int  tr_off   = halo_row * CDEF_BSTRIDE + CDEF_HBORDER + hsize; // src (top halo, right body edge)
+                const int  lrow     = halo_row * stride; // linebuf row offset of the halo
+                const int  e_cs     = cstart < -CDEF_HALO ? -CDEF_HALO : cstart;
+                const int  e_cright = cend > hsize + CDEF_HALO ? hsize + CDEF_HALO : cend;
+                const bool cut      = fbr + 1 == end && end < nvfb;
+                const int  e_rbot   = cut || frame_bottom ? vsize : vsize + CDEF_HALO;
                 svt_aom_copy_sb8_16(&src[CDEF_VBORDER * CDEF_BSTRIDE + CDEF_HBORDER + e_cs],
                                     CDEF_BSTRIDE,
                                     rec_buff,
@@ -580,6 +615,14 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
                                     e_rbot,
                                     e_cright - e_cs,
                                     is_16bit);
+                if (cut) {
+                    svt_aom_copy_rect(&src[(CDEF_VBORDER + vsize) * CDEF_BSTRIDE + CDEF_HBORDER + e_cs],
+                                      CDEF_BSTRIDE,
+                                      &linebuf[pli][CDEF_VBORDER * stride + coffset + e_cs],
+                                      stride,
+                                      CDEF_HALO,
+                                      e_cright - e_cs);
+                }
                 if (!prev_row_cdef[fbc]) {
                     svt_aom_copy_sb8_16(&src[top_off],
                                         CDEF_BSTRIDE,
@@ -661,7 +704,7 @@ void svt_av1_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs) {
                                       CDEF_HALO);
                 }
 
-                if (fbr < nvfb - 1) {
+                if (fbr + 1 < end) {
                     svt_aom_copy_sb8_16(&linebuf[pli][coffset],
                                         stride,
                                         rec_buff,
@@ -816,50 +859,26 @@ uint64_t svt_search_one_dual_c(int* lev0, int* lev1, int nb_strengths, uint64_t*
     return best_tot_mse;
 }
 
-/*
- * Search for the set of luma+chroma strengths that minimizes mse.
- *
- * Params:
- *
- * best_lev0 : Array of indices of selected luma strengths.
- * best_lev1 : Array of indices of selected chroma strengths.
- * nb_strengths : Number of selected (Luma_strength, Chroma_strength) pairs.
- * mse : Array of luma and chroma filtering mse values.
- * sb_count : Number of filter blocks in the frame.
- * start_gi : starting strength index for the search of the additional strengths.
- * end_gi : End index for the for the search of the additional strengths.
-*/
-static uint64_t joint_strength_search_dual(int32_t* best_lev0, int32_t* best_lev1, int32_t nb_strengths,
-                                           uint64_t** mse[2], int32_t sb_count, int32_t start_gi, int32_t end_gi) {
-    uint64_t best_tot_mse;
-    int32_t  i;
-    best_tot_mse = (uint64_t)1 << 63;
-    /* Greedy search: add one strength options at a time.
-
-    Determine nb_strengths (Luma_strength, Chroma_strength) pairs.
-    The list of nb_strengths pairs is determined by adding one such pair at
-    a time through the call to the function search_one_dual. When the
-    function search_one_dual is called, the search accounts for the
-    strength pairs that have already been added in the previous iteration of
-    the loop below. The loop below returns in the end best_tot_mse
-    representing the best filtering mse for the whole frame based on the
-    selected list of best (Luma_strength, Chroma_strength) pairs.
-    */
-    for (i = 0; i < nb_strengths; i++) {
-        best_tot_mse = svt_search_one_dual(best_lev0, best_lev1, i, mse, sb_count, start_gi, end_gi);
-    }
-    /* Performing further refinements on the search based on the results
-    from the step above. Trying to refine the greedy search by reconsidering each
-    already-selected option. */
-    for (i = 0; i < 4 * nb_strengths; i++) {
-        int32_t j;
-        for (j = 0; j < nb_strengths - 1; j++) {
-            best_lev0[j] = best_lev0[j + 1];
-            best_lev1[j] = best_lev1[j + 1];
+// Replace each pair in turn. An unchanged pass restores the same pair order and error.
+static uint64_t refine_strengths(int32_t* y, int32_t* uv, int count, uint64_t** mse[2], int sb_count, int start,
+                                 int end) {
+    uint64_t error = 0;
+    for (int pass = 0; pass < 4; pass++) {
+        bool changed = false;
+        for (int i = 0; i < count; i++) {
+            const int prev_y = y[0], prev_uv = uv[0];
+            for (int j = 1; j < count; j++) {
+                y[j - 1]  = y[j];
+                uv[j - 1] = uv[j];
+            }
+            error = svt_search_one_dual(y, uv, count - 1, mse, sb_count, start, end);
+            changed |= y[count - 1] != prev_y || uv[count - 1] != prev_uv;
         }
-        best_tot_mse = svt_search_one_dual(best_lev0, best_lev1, nb_strengths - 1, mse, sb_count, start_gi, end_gi);
+        if (!changed) {
+            break;
+        }
     }
-    return best_tot_mse;
+    return error;
 }
 
 // This kernel is ported/adapted from libaom (AV1 reference implementation).
@@ -1094,12 +1113,21 @@ void finish_cdef_search(PictureControlSet* pcs) {
     const int     min_index_bits   = alt_cdef && alt_cdef < ALT_CDEF_SOURCE_ONLY ? (ppcs->is_ref ? 3 : 1) : 0;
     uint64_t      best_cost        = UINT64_MAX;
     uint64_t      selected_rd_cost = zero_cost;
+    // Refine a copy so the next search can extend the same greedy prefix.
+    int32_t greedy_y[CDEF_MAX_STRENGTHS] = {0}, greedy_uv[CDEF_MAX_STRENGTHS] = {0};
+    int     count = 0;
     for (i = 0; i <= 3; i++) {
-        int32_t best_lev0[CDEF_MAX_STRENGTHS] = {0};
-        int32_t best_lev1[CDEF_MAX_STRENGTHS] = {0};
-        nb_strengths                          = 1 << i;
-        uint64_t tot_mse                      = joint_strength_search_dual(
-            best_lev0, best_lev1, nb_strengths, mse, sb_count, start_gi, end_gi);
+        nb_strengths     = 1 << i;
+        uint64_t tot_mse = 0;
+        for (; count < nb_strengths; count++) {
+            tot_mse = svt_search_one_dual(greedy_y, greedy_uv, count, mse, sb_count, start_gi, end_gi);
+        }
+        int32_t best_lev0[CDEF_MAX_STRENGTHS] = {0}, best_lev1[CDEF_MAX_STRENGTHS] = {0};
+        memcpy(best_lev0, greedy_y, count * sizeof(*greedy_y));
+        memcpy(best_lev1, greedy_uv, count * sizeof(*greedy_uv));
+        if (count > 1) {
+            tot_mse = refine_strengths(best_lev0, best_lev1, count, mse, sb_count, start_gi, end_gi);
+        }
 
         const int      table_bits = nb_strengths * CDEF_STRENGTH_BITS * 2;
         const int      total_bits = sb_count * AOMMAX(i, min_index_bits) + table_bits;

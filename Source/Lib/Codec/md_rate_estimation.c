@@ -596,6 +596,15 @@ void svt_aom_estimate_coefficients_rate(MdRateEstimationContext* md_rate_est_ctx
                     pcost->base_cost16_ok &= c >= 0 && c <= INT16_MAX;
                     pcost->base_cost16[l][ctx] = (int16_t)c;
                 }
+#if defined(ARCH_AARCH64)
+                // A valid base cost is at most INT16_MAX. Its sum with a sign bit fits uint16_t.
+                const int sign = l ? av1_cost_literal(1) : 0;
+                for (int ctx = 0; ctx < 32; ++ctx) {
+                    const uint16_t ac                           = (uint16_t)(pcost->base_cost16[l][ctx] + sign);
+                    pcost->ac_cost_2d_bytes[32 * l + ctx]       = (uint8_t)ac;
+                    pcost->ac_cost_2d_bytes[128 + 32 * l + ctx] = (uint8_t)(ac >> 8);
+                }
+#endif
             }
             for (int ctx = 0; ctx < EOB_COEF_CONTEXTS; ++ctx) {
                 svt_aom_get_syntax_rate_from_cdf(

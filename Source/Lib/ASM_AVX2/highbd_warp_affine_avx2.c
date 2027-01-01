@@ -37,14 +37,14 @@ static INLINE void warp_weights(int phase, int step, __m256i w[4]) {
     w[3] = _mm256_unpackhi_epi64(c, d);
 }
 
-static INLINE __m256i warp_horizontal(__m128i msb, __m128i lsb, const __m256i w[4], __m256i bias, __m128i shift) {
-    const __m256i hi = _mm256_set_m128i(_mm_srli_si128(msb, 1), msb);
-    const __m256i lo = _mm256_set_m128i(_mm_srli_si128(lsb, 1), lsb);
-    const __m256i a  = _mm256_srli_epi16(_mm256_unpacklo_epi8(lo, hi), 6);
-    const __m256i b  = _mm256_srli_epi16(_mm256_unpackhi_epi8(lo, hi), 6);
-    const __m256i ab = _mm256_add_epi32(_mm256_madd_epi16(a, w[0]),
+static INLINE __m256i warp_horizontal(const uint16_t* row, const __m256i w[4], __m256i bias, __m128i shift) {
+    const __m128i left  = _mm_loadu_si128((const __m128i*)row);
+    const __m128i right = _mm_loadu_si128((const __m128i*)(row + 8));
+    const __m256i a     = _mm256_set_m128i(_mm_alignr_epi8(right, left, 2), left);
+    const __m256i b     = _mm256_set_m128i(_mm_srli_si128(right, 2), right);
+    const __m256i ab    = _mm256_add_epi32(_mm256_madd_epi16(a, w[0]),
                                         _mm256_madd_epi16(_mm256_alignr_epi8(b, a, 4), w[1]));
-    const __m256i cd = _mm256_add_epi32(_mm256_madd_epi16(_mm256_alignr_epi8(b, a, 8), w[2]),
+    const __m256i cd    = _mm256_add_epi32(_mm256_madd_epi16(_mm256_alignr_epi8(b, a, 8), w[2]),
                                         _mm256_madd_epi16(_mm256_alignr_epi8(b, a, 12), w[3]));
     return _mm256_sra_epi32(_mm256_add_epi32(_mm256_add_epi32(ab, cd), bias), shift);
 }
@@ -56,19 +56,16 @@ static INLINE __m128i warp_pack_pixels(__m256i v) {
     return _mm_unpacklo_epi16(_mm256_castsi256_si128(packed), _mm256_extracti128_si256(packed, 1));
 }
 
-void svt_av1_highbd_warp_affine_avx2(const int32_t* mat, const uint8_t* ref8b, const uint8_t* ref2b, int width,
-                                     int height, int stride8b, int stride2b, uint16_t* pred, int p_col, int p_row,
-                                     int p_width, int p_height, int p_stride, int subsampling_x, int subsampling_y,
-                                     int bd, ConvolveParams* conv_params, int16_t alpha, int16_t beta, int16_t gamma,
-                                     int16_t delta) {
+void svt_av1_highbd_warp_affine_avx2(const int32_t* mat, const uint16_t* samples, int width, int height, int stride,
+                                     uint16_t* pred, int p_col, int p_row, int p_width, int p_height, int p_stride,
+                                     int subsampling_x, int subsampling_y, int bd, ConvolveParams* conv_params,
+                                     int16_t alpha, int16_t beta, int16_t gamma, int16_t delta) {
     if (width < 16 || (p_width & 3)) {
         svt_av1_highbd_warp_affine_c(mat,
-                                     ref8b,
-                                     ref2b,
+                                     samples,
                                      width,
                                      height,
-                                     stride8b,
-                                     stride2b,
+                                     stride,
                                      pred,
                                      p_col,
                                      p_row,
@@ -136,14 +133,8 @@ void svt_av1_highbd_warp_affine_avx2(const int32_t* mat, const uint8_t* ref8b, c
             sx4 &= ~((1 << WARP_PARAM_REDUCE_BITS) - 1);
             sy4 &= ~((1 << WARP_PARAM_REDUCE_BITS) - 1);
 
-            const bool    half         = p_width - j == 4;
-            const int     nrows        = AOMMIN(8, p_height - i);
-            const int     x            = clamp(ix4 - 7, 0, width - 16);
-            const int     displacement = clamp(ix4 - 7 - x, -15, 15);
-            const __m128i indices      = _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-            const __m128i edge         = _mm_min_epi8(
-                _mm_set1_epi8(15),
-                _mm_max_epi8(_mm_setzero_si128(), _mm_add_epi8(indices, _mm_set1_epi8(displacement))));
+            const bool half  = p_width - j == 4;
+            const int  nrows = AOMMIN(8, p_height - i);
             __m256i    weights[4];
             const bool flat = ix4 <= -7 || ix4 - 7 >= width - 1;
             if (!beta && !flat) {
@@ -156,21 +147,15 @@ void svt_av1_highbd_warp_affine_avx2(const int32_t* mat, const uint8_t* ref8b, c
                 if (flat) {
                     // All eight taps and all eight output columns see the same edge pixel.
                     const int edge_x = ix4 <= -7 ? 0 : width - 1;
-                    const int sample = (ref8b[y * stride8b + edge_x] << 2) | (ref2b[y * stride2b + edge_x] >> 6);
+                    const int sample = samples[y * stride + edge_x];
                     row              = _mm256_set1_epi32(
                         ((sample << FILTER_BITS) + (1 << offset_bits_horiz) + (1 << (reduce_bits_horiz - 1))) >>
                         reduce_bits_horiz);
                 } else {
-                    __m128i msb = _mm_loadu_si128((const __m128i*)(ref8b + y * stride8b + x));
-                    __m128i lsb = _mm_loadu_si128((const __m128i*)(ref2b + y * stride2b + x));
-                    if (displacement) {
-                        msb = _mm_shuffle_epi8(msb, edge);
-                        lsb = _mm_shuffle_epi8(lsb, edge);
-                    }
                     if (beta) {
                         warp_weights(sx4 + beta * (k + 4), alpha, weights);
                     }
-                    row = warp_horizontal(msb, lsb, weights, horiz_bias, horiz_shift);
+                    row = warp_horizontal(samples + y * stride + ix4 - 7, weights, horiz_bias, horiz_shift);
                 }
                 if (k > -7) {
                     pairs[k + 6] = _mm256_blend_epi16(previous, _mm256_slli_epi32(row, 16), 0xaa);

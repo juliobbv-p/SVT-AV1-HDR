@@ -98,101 +98,24 @@ void svt_av1_loop_filter_init(PictureControlSet* pcs) {
 
 //***************************************************************************************************//
 
-static INLINE int32_t scaled_buffer_offset(int32_t x_offset, int32_t y_offset, int32_t stride/*,
-    const struct scale_factors *sf*/) {
-    const int32_t x =
-        /*sf ? sf->scale_value_x(x_offset, sf) >> SCALE_EXTRA_BITS :*/ x_offset;
-    const int32_t y =
-        /*sf ? sf->scale_value_y(y_offset, sf) >> SCALE_EXTRA_BITS :*/ y_offset;
-    return y * stride + x;
+// Use unpadded dimensions for superblock origins (AV1 7.14.2).
+static INLINE void setup_lpf_plane(MacroblockdPlane* pd, const SequenceControlSet* scs, const EbPictureBufferDesc* src,
+                                   int plane, int mi_row, int mi_col) {
+    const int sx      = plane ? scs->subsampling_x : 0;
+    const int sy      = plane ? scs->subsampling_y : 0;
+    const int x       = (mi_col * MI_SIZE) >> sx;
+    const int y       = (mi_row * MI_SIZE) >> sy;
+    pd->subsampling_x = sx;
+    pd->subsampling_y = sy;
+    pd->plane_type    = plane ? PLANE_TYPE_UV : PLANE_TYPE_Y;
+    pd->is_16bit      = src->bit_depth > EB_EIGHT_BIT || SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline);
+    pd->dst.width     = (scs->max_input_luma_width - scs->max_input_pad_right) >> sx;
+    pd->dst.height    = (scs->max_input_luma_height - scs->max_input_pad_bottom) >> sy;
+    pd->dst.stride    = src->stride[plane];
+    pd->dst.buf0      = src->buffer[plane];
+    pd->dst.buf       = pd->dst.buf0 + ((y * pd->dst.stride + x) << pd->is_16bit);
 }
 
-static INLINE void setup_pred_plane(Buf2D* dst, BlockSize bsize, uint8_t* src, int32_t width, int32_t height,
-                                    int32_t stride, int32_t mi_row, int32_t mi_col,
-                                    /*const struct scale_factors *scale,*/
-                                    int32_t subsampling_x, int32_t subsampling_y, int32_t is_16bit) {
-    // Offset the buffer pointer
-    if (subsampling_y && (mi_row & 0x01) && (mi_size_high[bsize] == 1)) {
-        mi_row -= 1;
-    }
-    if (subsampling_x && (mi_col & 0x01) && (mi_size_wide[bsize] == 1)) {
-        mi_col -= 1;
-    }
-
-    const int32_t x = (MI_SIZE * mi_col) >> subsampling_x;
-    const int32_t y = (MI_SIZE * mi_row) >> subsampling_y;
-    dst->buf        = src + (scaled_buffer_offset(x, y, stride /*, scale*/) << is_16bit);
-    dst->buf0       = src;
-    dst->width      = width;
-    dst->height     = height;
-    dst->stride     = stride;
-}
-
-void svt_av1_setup_dst_planes(PictureControlSet* pcs, MacroblockdPlane* planes, BlockSize bsize,
-                              //const Yv12BufferConfig *src,
-                              const EbPictureBufferDesc* src, int32_t mi_row, int32_t mi_col, const int32_t plane_start,
-                              const int32_t plane_end) {
-    // We use AOMMIN(num_planes, MAX_PLANES) instead of num_planes to quiet
-    // the static analysis warnings.
-    //for (int32_t i = plane_start; i < AOMMIN(plane_end, MAX_PLANES); ++i) {
-    //    MacroblockdPlane *const pd = &planes[i];
-    //    const int32_t is_uv = i > 0;
-    //    setup_pred_plane(&pd->dst, bsize, src->buffers[i], src->crop_widths[is_uv],
-    //        src->crop_heights[is_uv], src->strides[is_uv], mi_row,
-    //        mi_col, NULL, pd->subsampling_x, pd->subsampling_y);
-    //}
-    SequenceControlSet* scs = pcs->scs;
-    for (int32_t i = plane_start; i < AOMMIN(plane_end, 3); ++i) {
-        if (i == 0) {
-            MacroblockdPlane* const pd = &planes[0];
-            setup_pred_plane(
-                &pd->dst,
-                bsize,
-                src->y_buffer,
-                (scs->max_input_luma_width -
-                 scs->max_input_pad_right), // The width/height should be the unpadded width/height (see AV1 spec 7.14.2 Edge Loop Filter Process)
-                (scs->max_input_luma_height - scs->max_input_pad_bottom),
-                src->y_stride,
-                mi_row,
-                mi_col,
-                /*NULL,*/ pd->subsampling_x,
-                pd->subsampling_y,
-                pd->is_16bit); //AMIR: Updated to point to the right location
-        } else if (i == 1) {
-            MacroblockdPlane* const pd = &planes[1];
-            setup_pred_plane(
-                &pd->dst,
-                bsize,
-                src->u_buffer,
-                (scs->max_input_luma_width - scs->max_input_pad_right) >>
-                    scs->subsampling_x, // The width/height should be the unpadded width/height (see AV1 spec 7.14.2 Edge Loop Filter Process)
-                (scs->max_input_luma_height - scs->max_input_pad_bottom) >> scs->subsampling_y,
-                src->u_stride,
-                mi_row,
-                mi_col,
-                /*NULL,*/ pd->subsampling_x,
-                pd->subsampling_y,
-                pd->is_16bit);
-        } else if (i == 2) {
-            MacroblockdPlane* const pd = &planes[2];
-            setup_pred_plane(
-                &pd->dst,
-                bsize,
-                src->v_buffer,
-                (scs->max_input_luma_width - scs->max_input_pad_right) >>
-                    scs->subsampling_x, // The width/height should be the unpadded width/height (see AV1 spec 7.14.2 Edge Loop Filter Process)
-                (scs->max_input_luma_height - scs->max_input_pad_bottom) >> scs->subsampling_y,
-                src->v_stride,
-                mi_row,
-                mi_col,
-                /* NULL,*/ pd->subsampling_x,
-                pd->subsampling_y,
-                pd->is_16bit);
-        }
-    }
-}
-
-//***************************************************************************************************//
 static INLINE TxSize get_transform_size(const MbModeInfo* const mbmi, const EdgeDir edge_dir, const int32_t plane,
                                         const MacroblockdPlane* plane_ptr, const bool is_skip) {
     assert(mbmi != NULL);
@@ -792,82 +715,36 @@ void svt_av1_filter_block_plane_horz(const PictureControlSet* const pcs, const i
 #endif
 }
 
-/*************************************************************************************************
-* svt_aom_loop_filter_sb
-* Loop over all superblocks in the picture and filter each superblock
-*************************************************************************************************/
-void svt_aom_loop_filter_sb(EbPictureBufferDesc* frame_buffer, //reconpicture,
-                            //Yv12BufferConfig *frame_buffer,
-                            PictureControlSet* pcs, int32_t mi_row, int32_t mi_col, int32_t plane_start,
-                            int32_t plane_end, uint8_t last_col) {
-    FrameHeader*     frm_hdr = &pcs->ppcs->frm_hdr;
-    MacroblockdPlane pd[3];
-    int32_t          plane;
-
-    pd[0].subsampling_x = 0;
-    pd[0].subsampling_y = 0;
-    pd[0].plane_type    = PLANE_TYPE_Y;
-    pd[0].is_16bit      = frame_buffer->bit_depth > 8;
-    pd[1].subsampling_x = pcs->scs->subsampling_x;
-    pd[1].subsampling_y = pcs->scs->subsampling_y;
-    pd[1].plane_type    = PLANE_TYPE_UV;
-    pd[1].is_16bit      = frame_buffer->bit_depth > 8;
-    pd[2].subsampling_x = pcs->scs->subsampling_x;
-    pd[2].subsampling_y = pcs->scs->subsampling_y;
-    pd[2].plane_type    = PLANE_TYPE_UV;
-    pd[2].is_16bit      = frame_buffer->bit_depth > 8;
-
-    if (SVT_EFFECTIVE_IS_16BIT_PIPELINE(pcs->ppcs->scs->is_16bit_pipeline)) {
-        pd[0].is_16bit = pd[1].is_16bit = pd[2].is_16bit = true;
+static INLINE bool filter_plane(const LoopFilter* lf, int plane) {
+    if (plane == PLANE_Y) {
+        return lf->filter_level[0] || lf->filter_level[1];
     }
+    return plane == PLANE_U ? lf->filter_level_u : lf->filter_level_v;
+}
 
-    for (plane = plane_start; plane < plane_end; plane++) {
-        if (plane == 0 && !(frm_hdr->loop_filter_params.filter_level[0]) &&
-            !(frm_hdr->loop_filter_params.filter_level[1])) {
-            break;
-        } else if (plane == 1 && !(frm_hdr->loop_filter_params.filter_level_u)) {
-            continue;
-        } else if (plane == 2 && !(frm_hdr->loop_filter_params.filter_level_v)) {
+void svt_aom_loop_filter_sb(EbPictureBufferDesc* frame_buffer, PictureControlSet* pcs, int32_t mi_row, int32_t mi_col,
+                            int32_t plane_start, int32_t plane_end, uint8_t last_col) {
+    const LoopFilter* lf   = &pcs->ppcs->frm_hdr.loop_filter_params;
+    const int         step = pcs->scs->sb_size / MI_SIZE;
+    for (int plane = plane_start; plane < plane_end; ++plane) {
+        if (!filter_plane(lf, plane)) {
+            if (plane == PLANE_Y) {
+                break;
+            }
             continue;
         }
 
-        if (frm_hdr->loop_filter_params.combine_vert_horz_lf) {
-            // filter all vertical and horizontal edges in every super block
-            // filter vertical edges
-            svt_av1_setup_dst_planes(
-                pcs, pd, pcs->ppcs->scs->seq_header.sb_size, frame_buffer, mi_row, mi_col, plane, plane + 1);
-            svt_av1_filter_block_plane_vert(pcs, plane, &pd[plane], mi_row, mi_col);
-            // filter horizontal edges
-            int32_t max_mib_size = pcs->ppcs->scs->seq_header.sb_size == BLOCK_128X128 ? MAX_MIB_SIZE : SB64_MIB_SIZE;
-
-            if (mi_col - max_mib_size >= 0) {
-                svt_av1_setup_dst_planes(pcs,
-                                         pd,
-                                         pcs->ppcs->scs->seq_header.sb_size,
-                                         frame_buffer,
-                                         mi_row,
-                                         mi_col - max_mib_size,
-                                         plane,
-                                         plane + 1);
-                svt_av1_filter_block_plane_horz(pcs, plane, &pd[plane], mi_row, mi_col - max_mib_size);
-            }
-            // Filter the horizontal edges of the last sb in each row
-            if (last_col) {
-                svt_av1_setup_dst_planes(
-                    pcs, pd, pcs->ppcs->scs->seq_header.sb_size, frame_buffer, mi_row, mi_col, plane, plane + 1);
-                svt_av1_filter_block_plane_horz(pcs, plane, &pd[plane], mi_row, mi_col);
-            }
-        } else {
-            // filter all vertical edges in every 64x64 super block
-            svt_av1_setup_dst_planes(
-                pcs, pd, pcs->ppcs->scs->seq_header.sb_size, frame_buffer, mi_row, mi_col, plane, plane + 1);
-
-            svt_av1_filter_block_plane_vert(pcs, plane, &pd[plane], mi_row, mi_col);
-
-            // filter all horizontal edges in every 64x64 super block
-            svt_av1_setup_dst_planes(
-                pcs, pd, pcs->ppcs->scs->seq_header.sb_size, frame_buffer, mi_row, mi_col, plane, plane + 1);
-            svt_av1_filter_block_plane_horz(pcs, plane, &pd[plane], mi_row, mi_col);
+        MacroblockdPlane pd;
+        setup_lpf_plane(&pd, pcs->scs, frame_buffer, plane, mi_row, mi_col);
+        svt_av1_filter_block_plane_vert(pcs, plane, &pd, mi_row, mi_col);
+        // Wait for the vertical edge shared with the block on the right.
+        if (lf->combine_vert_horz_lf && mi_col >= step) {
+            MacroblockdPlane prev = pd;
+            prev.dst.buf -= (pcs->scs->sb_size >> pd.subsampling_x) << pd.is_16bit;
+            svt_av1_filter_block_plane_horz(pcs, plane, &prev, mi_row, mi_col - step);
+        }
+        if (!lf->combine_vert_horz_lf || last_col) {
+            svt_av1_filter_block_plane_horz(pcs, plane, &pd, mi_row, mi_col);
         }
     }
 }
@@ -913,36 +790,6 @@ void svt_av1_loop_filter_frame(EbPictureBufferDesc* frame_buffer, PictureControl
     }
 }
 
-static void svt_copy_buffer(EbPictureBufferDesc* src, EbPictureBufferDesc* dst, Plane plane) {
-    bool is_16bit     = src->bit_depth > EB_EIGHT_BIT;
-    dst->border       = src->border;
-    dst->width        = src->width;
-    dst->height       = src->height;
-    dst->max_width    = src->max_width;
-    dst->max_height   = src->max_height;
-    dst->bit_depth    = src->bit_depth;
-    dst->color_format = src->color_format;
-    dst->luma_size    = src->luma_size;
-    dst->chroma_size  = src->chroma_size;
-    dst->packed_flag  = src->packed_flag;
-
-    uint16_t copy_width  = ALIGN_POWER_OF_TWO(src->width, 3) << is_16bit;
-    uint16_t copy_height = ALIGN_POWER_OF_TWO(src->height, 3);
-
-    if (plane) {
-        copy_width >>= src->color_format == EB_YUV444 ? 0 : 1;
-        copy_height >>= src->color_format >= EB_YUV422 ? 0 : 1;
-    }
-
-    uint16_t copy_stride       = src->stride[plane] << is_16bit;
-    dst->stride[plane]         = src->stride[plane];
-    dst->stride_bit_inc[plane] = src->stride_bit_inc[plane];
-
-    for (uint16_t row = 0; row < copy_height; row++) {
-        svt_memcpy((dst->buffer[plane] + copy_stride * row), (src->buffer[plane] + copy_stride * row), copy_width);
-    }
-}
-
 uint64_t picture_sse_calculations(PictureControlSet* pcs, EbPictureBufferDesc* recon_ptr, int32_t plane) {
     SequenceControlSet* scs      = pcs->ppcs->scs;
     bool                is_16bit = SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline);
@@ -973,111 +820,249 @@ uint64_t picture_sse_calculations(PictureControlSet* pcs, EbPictureBufferDesc* r
                                       input_align_height);
 }
 
-/*************************************************************************************************
-* try_filter_frame
-* Sett the filter levels, compute the filtering sse, and resett the recon buffer.
-* Returns the filtering SSE
-*************************************************************************************************/
-static int64_t try_filter_frame(const EbPictureBufferDesc* sd, EbPictureBufferDesc* temp_lf_recon_buffer,
-                                PictureControlSet* pcs, int32_t filt_level, int32_t partial_frame, int32_t plane,
-                                int32_t dir) {
-    (void)sd;
-    (void)partial_frame;
-    (void)sd;
-    int64_t      filt_err;
-    FrameHeader* frm_hdr = &pcs->ppcs->frm_hdr;
-    assert(plane >= 0 && plane <= 2);
-    int32_t filter_level[2] = {filt_level, filt_level};
-    if (plane == 0 && dir == 0) {
-        filter_level[1] = frm_hdr->loop_filter_params.filter_level[1];
+// Back up one stripe for uniform strengths, otherwise the entire plane.
+typedef struct LpfSearch {
+    EbPictureBufferDesc* recon;
+    uint8_t*             pixels;
+    uint32_t*            edges;
+    bool                 ready;
+} LpfSearch;
+
+static EbErrorType prepare_search(PictureControlSet* pcs, DlfContext* ctx, LpfSearch* search) {
+    const PictureParentControlSet* ppcs   = pcs->ppcs;
+    const FrameHeader*             hdr    = &ppcs->frm_hdr;
+    const SequenceControlSet*      scs    = pcs->scs;
+    const bool                     highbd = SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline);
+    svt_aom_get_recon_pic(pcs, &search->recon, highbd);
+
+    const int  width   = ppcs->aligned_width;
+    const int  height  = ppcs->aligned_height;
+    const bool uniform = hdr->loop_filter_params.combine_vert_horz_lf &&
+        !hdr->loop_filter_params.mode_ref_delta_enabled && !hdr->delta_lf_params.delta_lf_present &&
+        !hdr->segmentation_params.segmentation_enabled && !ppcs->frame_superres_enabled &&
+        !ppcs->frame_resize_enabled && width == scs->max_input_luma_width - scs->max_input_pad_right &&
+        height == scs->max_input_luma_height - scs->max_input_pad_bottom && !(width % 8 || height % 8) &&
+        highbd == (search->recon->bit_depth > EB_EIGHT_BIT);
+    // Allow one edge per 4x4 block and a count per direction and superblock row.
+    const size_t stripe  = (size_t)(width + 16) * (scs->sb_size + 16) << highbd;
+    const size_t entries = (size_t)width * height / 8 + 2 * DIVIDE_AND_CEIL(height, scs->sb_size);
+    const size_t size    = uniform
+           ? stripe + entries * sizeof(uint32_t)
+           : ((size_t)ALIGN_POWER_OF_TWO(search->recon->width, 3) * ALIGN_POWER_OF_TWO(search->recon->height, 3)
+           << (search->recon->bit_depth > EB_EIGHT_BIT));
+    if (ctx->scratch_size < size) {
+        EB_FREE_ALIGNED(ctx->scratch);
+        ctx->scratch_size = 0;
+        EB_MALLOC_ALIGNED(ctx->scratch, size);
+        ctx->scratch_size = size;
     }
-    if (plane == 0 && dir == 1) {
-        filter_level[0] = frm_hdr->loop_filter_params.filter_level[0];
-    }
-
-    bool                 is_16bit = SVT_EFFECTIVE_IS_16BIT_PIPELINE(pcs->ppcs->scs->is_16bit_pipeline);
-    EbPictureBufferDesc* recon_buffer;
-    svt_aom_get_recon_pic(pcs, &recon_buffer, is_16bit);
-
-    // set base filters for use of get_filter_level when in DELTA_Q_LF mode
-    switch (plane) {
-    case 0:
-        frm_hdr->loop_filter_params.filter_level[0] = filter_level[0];
-        frm_hdr->loop_filter_params.filter_level[1] = filter_level[1];
-        break;
-    case 1:
-        frm_hdr->loop_filter_params.filter_level_u = filter_level[0];
-        break;
-    case 2:
-        frm_hdr->loop_filter_params.filter_level_v = filter_level[0];
-        break;
-    }
-
-    svt_av1_loop_filter_frame(recon_buffer, pcs, plane, plane + 1);
-
-    filt_err = picture_sse_calculations(pcs, recon_buffer, plane);
-
-    // Re-instate the unfiltered frame; if both filters are off, no need to copy as there was no change to the pic
-    if (filter_level[0] || filter_level[1]) {
-        svt_copy_buffer(temp_lf_recon_buffer, recon_buffer, (Plane)plane);
-    }
-
-    return filt_err;
+    search->pixels = ctx->scratch;
+    search->edges  = uniform ? (uint32_t*)(ctx->scratch + stripe) : NULL;
+    search->ready  = false;
+    return EB_ErrorNone;
 }
 
-/*************************************************************************************************
-* search_filter_level
-* Perform a search for the best filter level for the picture data plane
-*************************************************************************************************/
-static int32_t search_filter_level(EbPictureBufferDesc* sd, // source
-                                   EbPictureBufferDesc* temp_lf_recon_buffer, PictureControlSet* pcs,
-                                   int32_t partial_frame, const int32_t* last_frame_filter_level, double* best_cost_ret,
-                                   int32_t plane, int32_t dir) {
-    const int32_t min_filter_level = 0;
-    const int32_t max_filter_level = MAX_LOOP_FILTER; // av1_get_max_filter_level(cpi);
-    int32_t       filt_direction   = 0;
-    int64_t       best_err;
-    int32_t       filt_best;
-    FrameHeader*  frm_hdr = &pcs->ppcs->frm_hdr;
-    //Macroblock *x = &cpi->td.mb;
-
-    // Start the search at the previous frame filter level unless it is now out of
-    // range.
-    int32_t lvl;
-    switch (plane) {
-    case 0:
-        if (dir > 1) {
-            lvl = (last_frame_filter_level[0] + last_frame_filter_level[1] + 1) >> 1;
+static void copy_lpf_plane(EbPictureBufferDesc* recon, int plane, uint8_t* pixels, bool save) {
+    const bool highbd = recon->bit_depth > EB_EIGHT_BIT;
+    const int  stride = recon->stride[plane] << highbd;
+    const int  width  = (ALIGN_POWER_OF_TWO(recon->width, 3) << highbd) >> (plane && recon->color_format != EB_YUV444);
+    const int  height = ALIGN_POWER_OF_TWO(recon->height, 3) >> (plane && recon->color_format < EB_YUV422);
+    uint8_t*   row    = recon->buffer[plane];
+    for (int y = 0; y < height; y++) {
+        if (save) {
+            memcpy(pixels, row, width);
         } else {
-            lvl = last_frame_filter_level[dir];
+            memcpy(row, pixels, width);
         }
-        break;
-    case 1:
-        lvl = last_frame_filter_level[2];
-        break;
-    case 2:
-        lvl = last_frame_filter_level[3];
-        break;
-    default:
-        assert(plane >= 0 && plane <= 2);
-        return 0;
+        row += stride;
+        pixels += width;
     }
-    int32_t filt_mid    = clamp(lvl, min_filter_level, max_filter_level);
-    int32_t filter_step = filt_mid < 16 ? 4 : filt_mid / 4;
+}
 
-    bool                 is_16bit = SVT_EFFECTIVE_IS_16BIT_PIPELINE(pcs->ppcs->scs->is_16bit_pipeline);
-    EbPictureBufferDesc* recon_buffer;
-    svt_aom_get_recon_pic(pcs, &recon_buffer, is_16bit);
-    // Sum squared error at each filter level
-    int64_t ss_err[MAX_LOOP_FILTER + 1];
+// Only the thresholds change between trials at uniform nonzero strengths.
+// Store the stripe offset and use the low four bits for the filter length.
+static uint32_t* collect_lpf_edges(const PictureControlSet* pcs, const MacroblockdPlane* pd, int plane, int y0,
+                                   int stride, EdgeDir dir, uint32_t* edges) {
+    const int sw    = pcs->scs->sb_size >> pd->subsampling_x;
+    const int sh    = pcs->scs->sb_size >> pd->subsampling_y;
+    const int step  = dir == VERT_EDGE ? 1 << pd->subsampling_x : pcs->mi_stride << pd->subsampling_y;
+    uint32_t* count = edges++;
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+    const bool paired = SVT_EFFECTIVE_IS_16BIT_PIPELINE(pcs->scs->is_16bit_pipeline) &&
+        svt_aom_highbd_lpf_horizontal_14 == svt_aom_highbd_lpf_horizontal_14_neon;
+#else
+    const bool paired = false;
+#endif
+    const uint32_t step4 = MI_SIZE * (dir == VERT_EDGE ? stride : 1);
+    for (int x0 = 0; x0 < pd->dst.width; x0 += sw) {
+        const int     nx    = AOMMIN(pd->dst.width - x0, sw) / MI_SIZE;
+        const int     ny    = AOMMIN(pd->dst.height - y0, sh) / MI_SIZE;
+        const int     outer = dir == VERT_EDGE ? ny : nx;
+        const int     inner = dir == VERT_EDGE ? nx : ny;
+        LpfParamCache cache[MAX_MIB_SIZE];
+        uint32_t*     previous[MAX_MIB_SIZE];
+        for (int i = 0; i < inner; i++) {
+            cache[i].cur = NULL;
+            previous[i]  = NULL;
+        }
+        for (int j = 0; j < outer; j++) {
+            for (int i = 0; i < inner;) {
+                const int               x = x0 + MI_SIZE * (dir == VERT_EDGE ? i : j);
+                const int               y = y0 + MI_SIZE * (dir == VERT_EDGE ? j : i);
+                Av1DeblockingParameters params;
+                const TxSize            tx = set_lpf_parameters(&params, &cache[i], step, pcs, dir, x, y, plane, pd);
+                if (params.filter_length) {
+                    const uint32_t pos = (y - y0) * stride + x;
+                    const uint32_t key = (pos << 4) | params.filter_length;
+                    // Pair adjacent edges of equal length. Filter lengths are even, so bit 0 is free.
+                    // Check the offset to exclude edges left over from earlier rows.
+                    if (paired && (j & 1) && previous[i] && *previous[i] + (step4 << 4) == key) {
+                        *previous[i] |= 1;
+                    } else {
+                        if (paired) {
+                            previous[i] = edges;
+                        }
+                        *edges++ = key;
+                    }
+                }
+                i += dir == VERT_EDGE ? eb_tx_size_wide_unit[tx] : eb_tx_size_high_unit[tx];
+            }
+        }
+    }
+    *count = (uint32_t)(edges - count - 1);
+    return edges;
+}
 
-    // Set each entry to -1
-    memset(ss_err, 0xFF, sizeof(ss_err));
-    // make a copy of recon_buffer
-    svt_copy_buffer(recon_buffer, temp_lf_recon_buffer, (Plane)plane);
+static INLINE const uint32_t* filter_lpf_edges(const uint32_t* edges, uint8_t* stripe, int stride, int plane,
+                                               const LoopFilterThresh* limits, int level, bool highbd, int bd,
+                                               EdgeDir dir) {
+    const uint32_t n = *edges++;
+    for (uint32_t i = 0; i < n; i++) {
+        Av1DeblockingParameters params;
+        params.filter_length = edges[i] & 15;
+        params.level         = level;
+        uint8_t* dst         = stripe + ((edges[i] >> 4) << highbd);
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+        if (edges[i] & 1) {
+            const LoopFilterThresh* l = limits + level;
+            svt_aom_highbd_lpf_pair_neon(
+                (uint16_t*)dst, stride, edges[i] & 14, dir == VERT_EDGE, l->mblim[0], l->lim[0], l->hev_thr[0], bd);
+            continue;
+        }
+#endif
+        if (dir == VERT_EDGE) {
+            filter_vert_edge(dst, stride, &params, limits, plane, highbd, bd);
+        } else {
+            filter_horz_edge(dst, stride, &params, limits, plane, highbd, bd);
+        }
+    }
+    return edges + n;
+}
 
-    best_err                = try_filter_frame(sd, temp_lf_recon_buffer, pcs, filt_mid, partial_frame, plane, dir);
-    filt_best               = filt_mid;
+static int64_t score_lpf_stripes(PictureControlSet* pcs, LpfSearch* search, int plane, int level) {
+    PictureParentControlSet*  ppcs   = pcs->ppcs;
+    const SequenceControlSet* scs    = pcs->scs;
+    const bool                highbd = SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline);
+    const int                 bd     = SVT_EFFECTIVE_BIT_DEPTH(scs->static_config.encoder_bit_depth);
+    const int                 sx     = plane ? scs->subsampling_x : 0;
+    const int                 sy     = plane ? scs->subsampling_y : 0;
+    const int                 width  = ppcs->aligned_width >> sx;
+    const int                 height = ppcs->aligned_height >> sy;
+    const int                 rows   = scs->sb_size >> sy;
+    const int                 stride = width + 16;
+    if (!search->ready) {
+        svt_av1_loop_filter_frame_init(&ppcs->frm_hdr, &ppcs->lf_info, plane, plane + 1);
+        MacroblockdPlane pd;
+        pd.subsampling_x = sx;
+        pd.subsampling_y = sy;
+        pd.dst.width     = width;
+        pd.dst.height    = height;
+        uint32_t* end    = search->edges;
+        for (int y = 0; y < height; y += rows) {
+            end = collect_lpf_edges(pcs, &pd, plane, y, stride, VERT_EDGE, end);
+            end = collect_lpf_edges(pcs, &pd, plane, y, stride, HORZ_EDGE, end);
+        }
+        search->ready = true;
+    }
+
+    // Finish vertical filtering first. The next horizontal boundary can still change
+    // the last six luma rows or two chroma rows of this stripe.
+    const int                  halo      = plane ? 4 : 8;
+    const int                  pitch     = stride << highbd;
+    uint8_t*                   stripe    = search->pixels + halo * pitch;
+    const uint32_t*            edges     = search->edges;
+    const LoopFilterThresh*    limits    = ppcs->lf_info.lfthr;
+    const int                  src_pitch = search->recon->stride[plane] << highbd;
+    const uint8_t*             src       = search->recon->buffer[plane];
+    const EbPictureBufferDesc* input     = highbd ? pcs->input_frame16bit : ppcs->enhanced_pic;
+    EbSpatialFullDistType      sse   = highbd ? svt_full_distortion_kernel16_bits : svt_spatial_full_distortion_kernel;
+    int64_t                    error = 0;
+    int                        start = 0;
+    for (int y = 0; y < height; y += rows) {
+        const int end = AOMMIN(y + rows, height);
+        for (int i = 0; i < end - y; i++) {
+            memcpy(stripe + i * pitch, src, width << highbd);
+            src += src_pitch;
+        }
+        edges            = filter_lpf_edges(edges, stripe, stride, plane, limits, level, highbd, bd, VERT_EDGE);
+        edges            = filter_lpf_edges(edges, stripe, stride, plane, limits, level, highbd, bd, HORZ_EDGE);
+        const int bottom = end == height ? height : end - halo;
+        error += sse(input->buffer[plane],
+                     start * input->stride[plane],
+                     input->stride[plane],
+                     search->pixels,
+                     (start - y + halo) * stride,
+                     stride,
+                     width,
+                     bottom - start);
+        if (end < height) {
+            memcpy(search->pixels, stripe + (rows - halo) * pitch, halo * pitch);
+        }
+        start = bottom;
+    }
+    return error;
+}
+
+static int64_t try_filter_frame(PictureControlSet* pcs, LpfSearch* search, int plane, int level) {
+    LoopFilter* lf = &pcs->ppcs->frm_hdr.loop_filter_params;
+    if (plane == 0) {
+        lf->filter_level[0] = lf->filter_level[1] = level;
+    } else if (plane == 1) {
+        lf->filter_level_u = level;
+    } else {
+        lf->filter_level_v = level;
+    }
+
+    if (!level) {
+        return picture_sse_calculations(pcs, search->recon, plane);
+    }
+    if (search->edges) {
+        return score_lpf_stripes(pcs, search, plane, level);
+    }
+
+    svt_av1_loop_filter_frame(search->recon, pcs, plane, plane + 1);
+    const int64_t error = picture_sse_calculations(pcs, search->recon, plane);
+    copy_lpf_plane(search->recon, plane, search->pixels, false);
+    return error;
+}
+
+static int32_t search_filter_level(PictureControlSet* pcs, LpfSearch* search, int plane, const int32_t* last) {
+    const int32_t      min_filter_level = 0;
+    const int32_t      max_filter_level = MAX_LOOP_FILTER;
+    int32_t            filt_direction   = 0;
+    const FrameHeader* frm_hdr          = &pcs->ppcs->frm_hdr;
+    const int          lvl              = plane ? last[plane + 1] : (last[0] + last[1] + 1) >> 1;
+    int32_t            filt_mid         = clamp(lvl, min_filter_level, max_filter_level);
+    int32_t            filter_step      = filt_mid < 16 ? 4 : filt_mid / 4;
+    int64_t            ss_err[MAX_LOOP_FILTER + 1];
+    memset(ss_err, 0xff, sizeof(ss_err));
+    if (!search->edges) {
+        copy_lpf_plane(search->recon, plane, search->pixels, true);
+    } else if (plane != 2) {
+        search->ready = false;
+    }
+    int64_t best_err        = try_filter_frame(pcs, search, plane, filt_mid);
+    int32_t filt_best       = filt_mid;
     ss_err[filt_mid]        = best_err;
     int32_t tot_convergence = 0;
     while (filter_step > 0) {
@@ -1095,7 +1080,7 @@ static int32_t search_filter_level(EbPictureBufferDesc* sd, // source
         if (filt_direction <= 0 && filt_low != filt_mid) {
             // Get Low filter error score
             if (ss_err[filt_low] < 0) {
-                ss_err[filt_low] = try_filter_frame(sd, temp_lf_recon_buffer, pcs, filt_low, partial_frame, plane, dir);
+                ss_err[filt_low] = try_filter_frame(pcs, search, plane, filt_low);
             }
             // If value is close to the best so far then bias towards a lower loop
             // filter value.
@@ -1111,8 +1096,7 @@ static int32_t search_filter_level(EbPictureBufferDesc* sd, // source
         // Now look at filt_high
         if (filt_direction >= 0 && filt_high != filt_mid) {
             if (ss_err[filt_high] < 0) {
-                ss_err[filt_high] = try_filter_frame(
-                    sd, temp_lf_recon_buffer, pcs, filt_high, partial_frame, plane, dir);
+                ss_err[filt_high] = try_filter_frame(pcs, search, plane, filt_high);
             }
             // If value is significantly better than previous best, bias added against
             // raising filter value
@@ -1136,21 +1120,9 @@ static int32_t search_filter_level(EbPictureBufferDesc* sd, // source
             filt_mid       = filt_best;
         }
     }
-    // Update best error
-    best_err = ss_err[filt_best];
-
     if (plane == 0) {
-        if (ss_err[0] >= 0) {
-            pcs->zero_filt_sse = ss_err[0];
-        }
-
-        if (ss_err[filt_best] >= 0) {
-            pcs->best_filt_sse = best_err;
-        }
-    }
-
-    if (best_cost_ret) {
-        *best_cost_ret = (double)best_err; //RDCOST_DBL(x->rdmult, 0, best_err);
+        pcs->zero_filt_sse = ss_err[0];
+        pcs->best_filt_sse = ss_err[filt_best];
     }
     return filt_best;
 }
@@ -1311,10 +1283,8 @@ void svt_av1_pick_filter_level_by_q(PictureControlSet* pcs, uint8_t qindex, int3
 * svt_av1_pick_filter_level
 * Choose the optimal loop filter levels
 *************************************************************************************************/
-EbErrorType svt_av1_pick_filter_level(EbPictureBufferDesc* srcBuffer, PictureControlSet* pcs) {
-    SequenceControlSet* scs     = pcs->scs;
-    FrameHeader*        frm_hdr = &pcs->ppcs->frm_hdr;
-    (void)srcBuffer;
+EbErrorType svt_av1_pick_filter_level(PictureControlSet* pcs, DlfContext* ctx) {
+    FrameHeader*             frm_hdr       = &pcs->ppcs->frm_hdr;
     struct LoopFilter* const lf            = &frm_hdr->loop_filter_params;
     const int32_t            sharpness_val = CLIP3(0, 7, pcs->scs->static_config.sharpness);
 
@@ -1357,34 +1327,7 @@ EbErrorType svt_av1_pick_filter_level(EbPictureBufferDesc* srcBuffer, PictureCon
         lf->filter_level_v  = filter_level[3];
     } else if (CONFIG_ENABLE_DLF_SEARCH) {
         // RTC uses LPF_PICK_FROM_Q; the full/sub-image DLF search is unreachable and DCE'd.
-        uint16_t padding = scs->super_block_size + 32;
-        if (scs->static_config.superres_mode > SUPERRES_NONE || scs->static_config.resize_mode > RESIZE_NONE) {
-            padding += scs->super_block_size;
-        }
-        EbPictureBufferDescInitData temp_lf_recon_desc_init_data;
-        temp_lf_recon_desc_init_data.max_width          = (uint16_t)scs->max_input_luma_width;
-        temp_lf_recon_desc_init_data.max_height         = (uint16_t)scs->max_input_luma_height;
-        temp_lf_recon_desc_init_data.buffer_enable_mask = PICTURE_BUFFER_DESC_FULL_MASK;
-
-        temp_lf_recon_desc_init_data.border       = padding;
-        temp_lf_recon_desc_init_data.split_mode   = false;
-        temp_lf_recon_desc_init_data.color_format = scs->static_config.encoder_color_format;
-        bool is_16bit = SVT_EFFECTIVE_BIT_DEPTH(scs->static_config.encoder_bit_depth) > 8 ? true : false;
-        if (SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline) || is_16bit) {
-            temp_lf_recon_desc_init_data.bit_depth = EB_SIXTEEN_BIT;
-            if (!pcs->temp_lf_recon_pic_16bit) {
-                EB_NEW(pcs->temp_lf_recon_pic_16bit,
-                       svt_recon_picture_buffer_desc_ctor,
-                       (EbPtr)&temp_lf_recon_desc_init_data);
-            }
-            if (!is_16bit) {
-                pcs->temp_lf_recon_pic_16bit->bit_depth = EB_EIGHT_BIT;
-            }
-        } else if (!pcs->temp_lf_recon_pic) {
-            temp_lf_recon_desc_init_data.bit_depth = EB_EIGHT_BIT;
-            EB_NEW(pcs->temp_lf_recon_pic, svt_recon_picture_buffer_desc_ctor, (EbPtr)&temp_lf_recon_desc_init_data);
-        }
-
+        assert(ctx);
         if (pcs->ppcs->dlf_ctrls.dlf_avg && pcs->ppcs->tot_ref_frame_types > 0) {
             int32_t tot_ref_filter_level[2] = {0, 0};
             int32_t tot_ref_filter_level_u  = 0;
@@ -1421,22 +1364,21 @@ EbErrorType svt_av1_pick_filter_level(EbPictureBufferDesc* srcBuffer, PictureCon
 
         const int32_t last_frame_filter_level[4] = {
             lf->filter_level[0], lf->filter_level[1], lf->filter_level_u, lf->filter_level_v};
-        EbPictureBufferDesc* temp_lf_recon_buffer = SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline)
-            ? pcs->temp_lf_recon_pic_16bit
-            : pcs->temp_lf_recon_pic;
+        const bool can_inherit = !frame_is_boosted(pcs->ppcs) && pcs->ppcs->tot_ref_frame_types > 0;
+        const bool search_y    = !can_inherit || !pcs->ppcs->dlf_ctrls.use_ref_avg_y;
+        const bool search_uv   = !can_inherit || !pcs->ppcs->dlf_ctrls.use_ref_avg_uv;
+        LpfSearch  search;
+        if (do_y && (search_y || (do_uv && search_uv))) {
+            EbErrorType err = prepare_search(pcs, ctx, &search);
+            if (err != EB_ErrorNone) {
+                return err;
+            }
+        }
 
         if (!do_y) {
             lf->filter_level[0] = lf->filter_level[1] = 0;
-        } else if (frame_is_boosted(pcs->ppcs) || !pcs->ppcs->dlf_ctrls.use_ref_avg_y ||
-                   pcs->ppcs->tot_ref_frame_types == 0) {
-            lf->filter_level[0] = lf->filter_level[1] = search_filter_level(srcBuffer,
-                                                                            temp_lf_recon_buffer,
-                                                                            pcs,
-                                                                            method == LPF_PICK_FROM_SUBIMAGE,
-                                                                            last_frame_filter_level,
-                                                                            NULL,
-                                                                            0,
-                                                                            2);
+        } else if (search_y) {
+            lf->filter_level[0] = lf->filter_level[1] = search_filter_level(pcs, &search, 0, last_frame_filter_level);
         } else if (last_frame_filter_level[0] || last_frame_filter_level[1]) {
             int32_t prev_dlf_dist = 0;
             int32_t tot_refs      = 0;
@@ -1470,30 +1412,13 @@ EbErrorType svt_av1_pick_filter_level(EbPictureBufferDesc* srcBuffer, PictureCon
             // chroma filtering not allowed if luma filters off
             lf->filter_level_u = 0;
             lf->filter_level_v = 0;
-        } else if (!frame_is_boosted(pcs->ppcs) && pcs->ppcs->dlf_ctrls.use_ref_avg_uv &&
-                   pcs->ppcs->tot_ref_frame_types > 0) {
-            //use avg-ref for chroma
+        } else if (search_uv) {
+            lf->filter_level_u = search_filter_level(pcs, &search, 1, last_frame_filter_level);
+            lf->filter_level_v = search_filter_level(pcs, &search, 2, last_frame_filter_level);
+        } else {
             lf->filter_level_u = last_frame_filter_level[2];
             lf->filter_level_v = last_frame_filter_level[3];
-        } else {
-            lf->filter_level_u = search_filter_level(srcBuffer,
-                                                     temp_lf_recon_buffer,
-                                                     pcs,
-                                                     method == LPF_PICK_FROM_SUBIMAGE,
-                                                     last_frame_filter_level,
-                                                     NULL,
-                                                     1,
-                                                     0);
-            lf->filter_level_v = search_filter_level(srcBuffer,
-                                                     temp_lf_recon_buffer,
-                                                     pcs,
-                                                     method == LPF_PICK_FROM_SUBIMAGE,
-                                                     last_frame_filter_level,
-                                                     NULL,
-                                                     2,
-                                                     0);
         }
-        // the caller owns the scratch buffers (reused across pictures)
     }
 
     return EB_ErrorNone;

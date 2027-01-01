@@ -21,6 +21,7 @@
 #include "EbSvtAv1.h"
 #include "app_context.h"
 #include "app_config.h"
+#include "app_input_y4m.h"
 #if DEBUG_ROI
 #include <inttypes.h>
 #endif
@@ -31,101 +32,36 @@
 **************************************
 **************************************/
 
-static EbErrorType allocate_frame_buffer(EbConfig* app_cfg, EbSvtIOFormat* input_ptr) {
-    EbSvtAv1EncConfiguration* cfg                 = &app_cfg->config;
-    const int32_t             ten_bit_packed_mode = cfg->encoder_bit_depth > 8;
-
-    // Chroma subsampling
-    const EbColorFormat color_format  = (EbColorFormat)cfg->encoder_color_format;
-    const uint8_t       subsampling_x = color_format == EB_YUV444 ? 0 : 1;
-    const uint8_t       subsampling_y = (color_format == EB_YUV444 || color_format == EB_YUV422) ? 0 : 1;
-
-    // Determine size of each plane
-    const size_t luma_8bit_size = app_cfg->input_padded_width * app_cfg->input_padded_height *
-        (1 << ten_bit_packed_mode);
-    const uint32_t chroma_width     = (app_cfg->input_padded_width + subsampling_x) >> subsampling_x;
-    const uint32_t chroma_height    = (app_cfg->input_padded_height + subsampling_y) >> subsampling_y;
-    const uint32_t chroma_8bit_size = chroma_width * chroma_height * (1 << ten_bit_packed_mode);
-
-    // Determine
-    input_ptr->y_stride  = app_cfg->input_padded_width;
-    input_ptr->cr_stride = chroma_width;
-    input_ptr->cb_stride = chroma_width;
-
-    input_ptr->luma = 0;
-    input_ptr->cb   = 0;
-    input_ptr->cr   = 0;
-    if (luma_8bit_size) {
-        input_ptr->luma = malloc(luma_8bit_size);
-        if (input_ptr->luma == NULL) {
-            return EB_ErrorInsufficientResources;
-        }
-    }
-
-    if (chroma_8bit_size) {
-        input_ptr->cb = malloc(chroma_8bit_size);
-        input_ptr->cr = malloc(chroma_8bit_size);
-        if (input_ptr->cb == NULL || input_ptr->cr == NULL) {
-            free(input_ptr->luma);
-            free(input_ptr->cb);
-            free(input_ptr->cr);
-            input_ptr->luma = 0;
-            input_ptr->cb   = 0;
-            input_ptr->cr   = 0;
-            return EB_ErrorInsufficientResources;
-        }
-    }
-
-    return EB_ErrorNone;
-}
-
 static EbErrorType allocate_input_buffers(EbConfig* app_cfg) {
-    app_cfg->input_buffer_pool = malloc(sizeof(EbBufferHeaderType));
-    if (app_cfg->input_buffer_pool == NULL) {
+    EbBufferHeaderType* header = calloc(1, sizeof(*header));
+    if (!header) {
         return EB_ErrorInsufficientResources;
     }
-
-    // Initialize Header
-    app_cfg->input_buffer_pool->size = sizeof(EbBufferHeaderType);
-
-    EbSvtIOFormat* p_buffer = malloc(sizeof(EbSvtIOFormat));
-
-    if (p_buffer == NULL) {
+    EbSvtIOFormat* input = calloc(1, sizeof(*input));
+    const size_t   size  = frame_layout(app_cfg).size;
+    if (!input || !size || size > UINT32_MAX) {
+        free(input);
+        free(header);
         return EB_ErrorInsufficientResources;
     }
-
-    // Allocate frame buffer for the p_buffer
-    if (app_cfg->buffered_input == -1 && !app_cfg->mmap.enable &&
-        allocate_frame_buffer(app_cfg, p_buffer) != EB_ErrorNone) {
-        free(p_buffer);
-        free(app_cfg->input_buffer_pool);
-        app_cfg->input_buffer_pool = NULL;
-        return EB_ErrorInsufficientResources;
+    if (app_cfg->buffered_input == -1 && !app_cfg->mmap.enable) {
+        input->luma = malloc(size);
+        if (!input->luma) {
+            free(input);
+            free(header);
+            return EB_ErrorInsufficientResources;
+        }
     }
-    app_cfg->input_buffer_pool->p_buffer = (uint8_t*)p_buffer;
-
-    // Assign the variables
-    app_cfg->input_buffer_pool->p_app_private = NULL;
-    app_cfg->input_buffer_pool->pic_type      = EB_AV1_INVALID_PICTURE;
-
+    header->size               = sizeof(*header);
+    header->p_buffer           = (uint8_t*)input;
+    header->n_alloc_len        = (uint32_t)size;
+    header->pic_type           = EB_AV1_INVALID_PICTURE;
+    app_cfg->input_buffer_pool = header;
     return EB_ErrorNone;
 }
 
 static EbErrorType allocate_output_recon_buffers(EbConfig* app_cfg) {
-    const uint8_t subsampling_x = app_cfg->config.encoder_color_format == EB_YUV444 ? 0 : 1;
-    const uint8_t subsampling_y = (app_cfg->config.encoder_color_format == EB_YUV444 ||
-                                   app_cfg->config.encoder_color_format == EB_YUV422)
-        ? 0
-        : 1;
-
-    const size_t ten_bit       = (app_cfg->config.encoder_bit_depth > 8);
-    const size_t luma_size     = app_cfg->input_padded_width * app_cfg->input_padded_height;
-    const size_t chroma_width  = (app_cfg->input_padded_width + subsampling_x) >> subsampling_x;
-    const size_t chroma_height = (app_cfg->input_padded_height + subsampling_y) >> subsampling_y;
-    const size_t chroma_size   = chroma_width * chroma_height;
-
-    // both u and v
-    const size_t frame_size = (luma_size + 2 * chroma_size) << ten_bit;
+    const size_t frame_size = frame_layout(app_cfg).size;
 
     // Recon Port
     app_cfg->recon_buffer = malloc(sizeof(*app_cfg->recon_buffer));
@@ -153,50 +89,49 @@ static EbErrorType allocate_output_recon_buffers(EbConfig* app_cfg) {
     return EB_ErrorNone;
 }
 
-static EbErrorType preload_frames_info_ram(EbConfig* app_cfg) {
-    EbErrorType   return_error        = EB_ErrorNone;
-    int32_t       input_padded_width  = app_cfg->input_padded_width;
-    int32_t       input_padded_height = app_cfg->input_padded_height;
-    size_t        read_size;
-    const uint8_t subsampling_x = (app_cfg->config.encoder_color_format == EB_YUV444 ? 0 : 1);
-    const uint8_t subsampling_y = (app_cfg->config.encoder_color_format == EB_YUV444 ||
-                                   app_cfg->config.encoder_color_format == EB_YUV422)
-        ? 0
-        : 1;
-    const size_t  chroma_width  = (app_cfg->input_padded_width + subsampling_x) >> subsampling_x;
-    const size_t  chroma_height = (app_cfg->input_padded_height + subsampling_y) >> subsampling_y;
-
-    read_size = input_padded_width * input_padded_height; //Luma
-    read_size += 2 * chroma_width * chroma_height; // Add Chroma
-    if (app_cfg->config.encoder_bit_depth > 8) {
-        read_size *= 2; //10 bit
+// Preserve the Y4M probe on a raw pipe. Only regular files can rewind for another pass.
+bool read_frame(EbConfig* cfg, uint8_t* data, size_t size) {
+    FILE* input = cfg->input_file;
+    if (cfg->y4m_input) {
+        read_y4m_frame_delimiter(input, cfg->error_log_file);
     }
+    const size_t prefix = cfg->input_probe_size;
+    if (prefix) {
+        if (prefix > size) {
+            return false;
+        }
+        memcpy(data, cfg->y4m_buf, prefix);
+        cfg->input_probe_size = 0;
+    }
+    if (fread(data + prefix, 1, size - prefix, input) == size - prefix) {
+        return true;
+    }
+    if (cfg->input_file_is_fifo || ferror(input) || fseek(input, 0, SEEK_SET)) {
+        return false;
+    }
+    if (cfg->y4m_input) {
+        read_and_skip_y4m_header(input);
+        read_y4m_frame_delimiter(input, cfg->error_log_file);
+    }
+    return fread(data, 1, size, input) == size;
+}
+
+static EbErrorType preload_frames_info_ram(EbConfig* app_cfg) {
+    const size_t size        = frame_layout(app_cfg).size;
     app_cfg->sequence_buffer = calloc(app_cfg->buffered_input, sizeof(uint8_t*));
-    if (app_cfg->sequence_buffer == NULL) {
+    if (!app_cfg->sequence_buffer) {
         return EB_ErrorInsufficientResources;
     }
-
-    for (int32_t processed_frame_count = 0; processed_frame_count < app_cfg->buffered_input; ++processed_frame_count) {
-        app_cfg->sequence_buffer[processed_frame_count] = malloc(read_size);
-        if (app_cfg->sequence_buffer[processed_frame_count] == NULL) {
+    for (int32_t i = 0; i < app_cfg->buffered_input; ++i) {
+        app_cfg->sequence_buffer[i] = malloc(size);
+        if (!app_cfg->sequence_buffer[i]) {
             return EB_ErrorInsufficientResources;
         }
-
-        // Fill the buffer with a complete frame
-        size_t filled_len = fread(app_cfg->sequence_buffer[processed_frame_count], 1, read_size, app_cfg->input_file);
-
-        if (read_size != filled_len) {
-            fseek(app_cfg->input_file, 0, SEEK_SET);
-
-            // Fill the buffer with a complete frame
-            if (read_size !=
-                fread(app_cfg->sequence_buffer[processed_frame_count], 1, read_size, app_cfg->input_file)) {
-                return_error = EB_Corrupt_Frame;
-            }
+        if (!read_frame(app_cfg, app_cfg->sequence_buffer[i], size)) {
+            return EB_Corrupt_Frame;
         }
     }
-
-    return return_error;
+    return EB_ErrorNone;
 }
 
 static int16_t roi_map_weighted_median(const size_t histogram[511], int low, int high, size_t rank) {
@@ -418,8 +353,6 @@ static void deallocate_buffers(EbConfig* app_cfg) {
             EbSvtIOFormat* input_ptr = (EbSvtIOFormat*)app_cfg->input_buffer_pool->p_buffer;
             if (input_ptr) {
                 free(input_ptr->luma);
-                free(input_ptr->cb);
-                free(input_ptr->cr);
             }
         }
         free(app_cfg->input_buffer_pool->p_buffer);

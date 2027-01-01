@@ -57,57 +57,16 @@ typedef struct EbDownScaledBufDescPtrArray {
     uint64_t             picture_number;
 } EbDownScaledBufDescPtrArray;
 
-typedef struct MacroblockPlane {
-    // Quantizer setings
-    // These are used/accessed only in the quantization process
-    // RDO does not / must not depend on any of these values
-    // All values below share the coefficient scale/shift used in TX
-    const int16_t* quant_fp_qtx;
-    const int16_t* round_fp_qtx;
-    const int16_t* quant_qtx;
-    const int16_t* quant_shift_qtx;
-    const int16_t* zbin_qtx;
-    const int16_t* round_qtx;
-    const int16_t* dequant_qtx;
-} MacroblockPlane;
-
-// The Quants structure is used only for internal quantizer setup in
-// av1_quantize.c.
-// All of its fields use the same coefficient shift/scaling at TX.
-typedef struct Quants {
-    // 0: dc 1: ac 2-8: ac repeated to SIMD width
-    DECLARE_ALIGNED(16, int16_t, y_quant[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, y_quant_shift[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, y_zbin[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, y_round[QINDEX_RANGE][8]);
-
-    // if we want to deprecate the current use of y_quant.
-    DECLARE_ALIGNED(16, int16_t, y_quant_fp[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, u_quant_fp[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_quant_fp[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, y_round_fp[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, u_round_fp[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_round_fp[QINDEX_RANGE][8]);
-
-    DECLARE_ALIGNED(16, int16_t, u_quant[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_quant[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, u_quant_shift[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_quant_shift[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, u_zbin[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_zbin[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, u_round[QINDEX_RANGE][8]);
-    DECLARE_ALIGNED(16, int16_t, v_round[QINDEX_RANGE][8]);
-} Quants;
-
-// The Dequants structure is used only for internal quantizer setup in
-// av1_quantize.c.
-// Fields are sufffixed according to whether or not they're expressed in
-// the same coefficient shift/precision as TX or a fixed Q3 format.
-typedef struct Dequants {
-    DECLARE_ALIGNED(16, int16_t, y_dequant_qtx[QINDEX_RANGE][8]); // 8: SIMD width
-    DECLARE_ALIGNED(16, int16_t, u_dequant_qtx[QINDEX_RANGE][8]); // 8: SIMD width
-    DECLARE_ALIGNED(16, int16_t, v_dequant_qtx[QINDEX_RANGE][8]); // 8: SIMD width
-} Dequants;
+// One row per qindex. Lane 0 holds DC and lanes 1..7 hold AC for all planes.
+typedef struct Quantizer {
+    DECLARE_ALIGNED(16, int16_t, quant_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, quant_shift_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, zbin_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, round_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, quant_fp_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, round_fp_qtx[8]);
+    DECLARE_ALIGNED(16, int16_t, dequant_qtx[8]);
+} Quantizer;
 
 typedef struct MacroblockdPlane {
     // TranLow *dqcoeff;
@@ -216,21 +175,17 @@ typedef struct PictureControlSet {
     // per-sb mse pointer arrays (into mse_seg). Allocated once with the pcs instead of per frame.
     int32_t*   cdef_sb_index;
     uint64_t** cdef_mse_ptr[2];
-    // Persistent apply scratch (svt_av1_cdef_frame): line/col border buffers + row-filtered flags,
-    // lazily (re)allocated on grow instead of malloc/free every frame. Sizes track the current alloc.
-    uint16_t* cdef_linebuf[3];
-    uint16_t* cdef_colbuf[3];
-    uint8_t*  cdef_row_cdef;
-    uint32_t  cdef_linebuf_sz[3];
-    uint32_t  cdef_colbuf_sz[3];
-    uint32_t  cdef_row_cdef_sz;
-    EbByte    cdef_input_recon[3]; // DLF'd recon
-    EbByte    cdef_input_source[3]; // Input video
-    uint32_t  tot_seg_searched_rest;
-    EbHandle  rest_search_mutex;
-    uint16_t  rest_segments_total_count;
-    uint8_t   rest_segments_column_count;
-    uint8_t   rest_segments_row_count;
+    uint16_t*  cdef_lines;
+    uint32_t   cdef_line_count;
+#define MAX_CDEF_BANDS 6
+    EbObjectWrapper* cdef_tasks[MAX_CDEF_BANDS - 1];
+    EbByte           cdef_input_recon[3]; // DLF'd recon
+    EbByte           cdef_input_source[3]; // Input video
+    uint32_t         tot_seg_searched_rest;
+    EbHandle         rest_search_mutex;
+    uint16_t         rest_segments_total_count;
+    uint8_t          rest_segments_column_count;
+    uint8_t          rest_segments_row_count;
     // flag to indicate whether the frame is extended for restoration search
     bool rest_extend_flag[3];
 
@@ -375,21 +330,15 @@ typedef struct PictureControlSet {
     // Total SB count of unscaled picture (used for memory alloc/dealloc when superres is used)
     uint16_t sb_total_count_unscaled;
 
-    EbPictureBufferDesc* temp_lf_recon_pic;
-    EbPictureBufferDesc* temp_lf_recon_pic_16bit;
-
     RestUnitSearchInfo* rusi_picture[3]; // for 3 planes
 
     RestorationInfo rst_info[MAX_PLANES];
-    // rst_end_stripe[i] is one more than the index of the bottom stripe
-    // for tile row i.
-    int32_t  rst_end_stripe[MAX_TILE_ROWS];
-    uint8_t  ref_intra_percentage;
-    uint8_t  ref_skip_percentage;
-    int16_t  ref_hp_percentage;
-    uint64_t avg_me_clpx;
-    uint64_t min_me_clpx;
-    uint64_t max_me_clpx;
+    uint8_t         ref_intra_percentage;
+    uint8_t         ref_skip_percentage;
+    int16_t         ref_hp_percentage;
+    uint64_t        avg_me_clpx;
+    uint64_t        min_me_clpx;
+    uint64_t        max_me_clpx;
     // use approximate rate for inter cost (set at pic-level b/c some pic-level initializations will
     // be removed)
     // 0: off, 1: on, 2: on (more aggressive)
@@ -439,22 +388,22 @@ typedef struct TileGroupInfo {
     uint16_t tile_group_tile_end_y;
 } TileGroupInfo;
 
+// The 8x8 synthesis grid covers whole 16x16 analysis blocks at picture edges.
+static INLINE uint32_t tpl_grid_size(uint32_t pixels, uint8_t cell) {
+    const uint32_t blocks = (pixels + 15) >> 4;
+    return cell == 8 ? blocks * 2 : cell == 32 ? (pixels + 31) >> 5 : blocks;
+}
+
 typedef struct MotionEstimationData {
-    EbDctor       dctor;
-    MeSbResults** me_results;
-    // Per-SB ME arrays backed by one allocation each across all SBs (borrowed by each
-    // MeSbResults), instead of 3 allocations per SB. Freed in the parent-PCS dctor.
-    Mv*          me_sb_mv_pool;
-    MeCandidate* me_sb_cand_pool;
-    uint8_t*     me_sb_totidx_pool;
-    uint16_t     b64_total_count;
-    uint16_t     init_b64_total_count;
-    uint8_t      max_cand; // total max me candidates given the active references
-    uint8_t      max_refs; // total max active references
-    uint8_t      max_l0; // max active refs in L0
-    TplStats**   tpl_stats;
-    // False until tpl_mc_flow() fills tpl_stats for this picture; a pooled object still holds the
-    // previous tenant's stale values, lazy rewrite
+    EbDctor   dctor;
+    uint8_t   pus_per_sb;
+    Mv*       me_sb_mv_pool;
+    uint16_t* me_list_indices;
+    uint8_t   max_refs; // MV stride per PU in the current picture
+    uint8_t   max_l0; // offset of L1 within that stride
+
+    TplStats* tpl_stats;
+    // A reused picture may still contain statistics from the previous frame.
     bool tpl_stats_valid;
 
     TplSrcStats* tpl_src_stats_buffer; // tpl src based stats
@@ -465,6 +414,13 @@ typedef struct MotionEstimationData {
     double* tpl_sb_rdmult_scaling_factors;
     double* ssim_rdmult_scaling_factors;
 } MotionEstimationData;
+
+// Each picture uses only the prefix for its active references.
+static INLINE MeSbResults svt_aom_me_sb(const MotionEstimationData* me, uint32_t sb) {
+    const size_t      pu     = (size_t)sb * me->pus_per_sb;
+    const MeSbResults result = {me->me_list_indices + pu, me->me_sb_mv_pool + pu * me->max_refs};
+    return result;
+}
 
 typedef struct TplControls {
     uint8_t        enable; // 0: TPL OFF; 1: TPL ON
@@ -890,7 +846,6 @@ typedef struct PictureParentControlSet {
 
     EbPictureBufferDesc* non_tf_input;
     // Motion Estimation Results
-    uint8_t   max_number_of_pus_per_sb;
     uint32_t* rc_me_distortion;
     uint8_t*  rc_me_allow_gm;
 
@@ -1295,12 +1250,9 @@ EbErrorType svt_aom_picture_control_set_creator(EbPtr* object_dbl_ptr, EbPtr obj
 EbErrorType svt_aom_recon_coef_creator(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr);
 EbErrorType svt_aom_picture_parent_control_set_creator(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr);
 EbErrorType svt_aom_me_creator(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr);
-EbErrorType svt_aom_me_sb_results_ctor(MeSbResults* obj_ptr, PictureControlSetInitData* init_data_ptr,
-                                       MotionEstimationData* me_data, uint16_t sb_index, uint16_t all_sb);
 EbErrorType ppcs_update_param(PictureParentControlSet* ppcs);
 EbErrorType svt_aom_setup_mi_grid(PictureControlSet* pcs, uint32_t sb_size);
 EbErrorType pcs_update_param(PictureControlSet* pcs, int8_t enc_mode);
-EbErrorType me_update_param(MotionEstimationData* me_data, struct SequenceControlSet* scs);
 void        me_reset_carryover(MotionEstimationData* me_data);
 EbErrorType recon_coef_update_param(EncDecSet* recon_coef, struct SequenceControlSet* scs);
 bool        svt_aom_is_pic_skipped(PictureParentControlSet* pcs);

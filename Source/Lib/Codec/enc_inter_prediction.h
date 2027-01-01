@@ -32,11 +32,6 @@ struct calc_target_weighted_pred_ctxt {
     int            overlap;
 };
 
-EbErrorType svt_aom_simple_luma_unipred(SequenceControlSet* scs, const ScaleFactors* sf, uint32_t interp_filters,
-                                        BlkStruct* blk_ptr, Mv mv, uint16_t pu_origin_x, uint16_t pu_origin_y,
-                                        uint8_t bwidth, uint8_t bheight, EbPictureBufferDesc* ref_pic_list0,
-                                        EbPictureBufferDesc* prediction_ptr, uint16_t dst_origin_x,
-                                        uint16_t dst_origin_y, uint8_t bit_depth, uint8_t subsampling_shift);
 EbErrorType svt_aom_inter_prediction(SequenceControlSet* scs, PictureControlSet* pcs, BlockModeInfo* block_mi,
                                      WarpedMotionParams* wm_params_0, WarpedMotionParams* wm_params_1,
                                      BlkStruct* blk_ptr, const BlockSize bsize, const Part shape,
@@ -47,38 +42,40 @@ EbErrorType svt_aom_inter_prediction(SequenceControlSet* scs, PictureControlSet*
                                      uint16_t ref_origin_x, uint16_t ref_origin_y, EbPictureBufferDesc* pred_pic,
                                      uint16_t dst_origin_x, uint16_t dst_origin_y, uint32_t component_mask,
                                      uint8_t bit_depth, uint8_t is_16bit_pipeline);
-void        svt_aom_search_compound_diff_wedge(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
-                                               ModeDecisionCandidate* cand);
+// Output is DIFFWTD_38 followed by DIFFWTD_38_INV, each with n weights.
+void svt_aom_diffwtd_masks(uint8_t* masks, const int16_t* diff, int n, bool highbd);
+void svt_aom_search_compound_diff_wedge(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
+                                        ModeDecisionCandidate* cand);
 #if CONFIG_ENABLE_INTER_COMPOUND
 bool svt_aom_calc_pred_masked_compound(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
-                                       ModeDecisionCandidate* cand);
+                                       ModeDecisionCandidate* cand, bool need_masks);
 #endif
 
-EbErrorType svt_aom_inter_pu_prediction_av1_pd0(uint8_t hbd_md, struct ModeDecisionContext* ctx, PictureControlSet* pcs,
-                                                ModeDecisionCandidateBuffer* cand_bf);
+void        svt_aom_inter_pu_prediction_av1_pd0(struct ModeDecisionContext* ctx, PictureControlSet* pcs,
+                                                ModeDecisionCandidateBuffer* cand_bf, EbPictureBufferDesc* view);
 EbErrorType svt_aom_inter_pu_prediction_av1_light_pd1(uint8_t hbd_md, struct ModeDecisionContext* ctx,
                                                       PictureControlSet* pcs, ModeDecisionCandidateBuffer* cand_bf);
-const uint8_t* svt_aom_light_pd1_fullpel_luma_ref(SequenceControlSet* scs, struct ModeDecisionContext* ctx,
-                                                  const EbPictureBufferDesc* ref_pic, Mv mv);
-EbErrorType    svt_aom_inter_pu_prediction_av1(uint8_t hbd_md, struct ModeDecisionContext* ctx, PictureControlSet* pcs,
-                                               ModeDecisionCandidateBuffer* cand_bf);
+// Return a read-only MDS0 luma predictor from the reference or cache, or NULL on a miss.
+const uint16_t* svt_aom_fast_luma_ref(struct PictureControlSet* pcs, struct ModeDecisionContext* ctx,
+                                      const struct ModeDecisionCandidate* cand, uint32_t* stride);
+const uint8_t*  svt_aom_light_pd1_fullpel_luma_ref(SequenceControlSet* scs, struct ModeDecisionContext* ctx,
+                                                   const EbPictureBufferDesc* ref_pic, Mv mv);
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+void svt_aom_pred_cmp_cache_begin(PictureControlSet* pcs, struct ModeDecisionContext* ctx);
+void svt_aom_pred_cmp_cache_end(struct ModeDecisionContext* ctx);
+#endif
+EbErrorType svt_aom_inter_pu_prediction_av1(uint8_t hbd_md, struct ModeDecisionContext* ctx, PictureControlSet* pcs,
+                                            ModeDecisionCandidateBuffer* cand_bf);
 
-void    svt_aom_precompute_obmc_data(PictureControlSet* pcs, struct ModeDecisionContext* ctx, uint32_t component_mask);
-int64_t pick_wedge_fixed_sign(PictureControlSet* pcs, struct ModeDecisionContext* ctx, const BlockSize bsize,
-                              const int16_t* const residual1, const int16_t* const diff10, const int8_t wedge_sign,
-                              int8_t* const best_wedge_index);
-
-void model_rd_for_sb_with_curvfit(PictureControlSet* pcs, struct ModeDecisionContext* ctx, BlockSize bsize, int bw,
-                                  int bh, uint8_t* src_buf, uint32_t src_stride, uint8_t* pred_buf,
-                                  uint32_t pred_stride, int plane_from, int plane_to, int mi_row, int mi_col,
-                                  int* out_rate_sum, int64_t* out_dist_sum, int* plane_rate, int64_t* plane_sse,
-                                  int64_t* plane_dist);
+void svt_aom_precompute_obmc_data(PictureControlSet* pcs, struct ModeDecisionContext* ctx, uint32_t component_mask);
+void svt_aom_pick_interintra(PictureControlSet* pcs, struct ModeDecisionContext* ctx, BlockModeInfo* mi,
+                             const uint8_t* src, int src_stride, const uint8_t* inter, int inter_stride);
 const uint8_t* svt_av1_get_obmc_mask(int length);
 
 void model_rd_from_sse(BlockSize bsize, int16_t quantizer, uint8_t bit_depth, uint64_t sse, uint32_t* rate,
                        uint64_t* dist, uint8_t simple_model_rd_from_var);
-void svt_aom_enc_make_inter_predictor(SequenceControlSet* scs, uint8_t* src_ptr, uint8_t* src_ptr_2b, uint8_t* dst_ptr,
-                                      int16_t pre_y, int16_t pre_x, Mv mv, const struct ScaleFactors* const sf,
+void svt_aom_enc_make_inter_predictor(SequenceControlSet* scs, uint8_t* src_ptr, uint8_t* dst_ptr, int16_t pre_y,
+                                      int16_t pre_x, Mv mv, const struct ScaleFactors* const sf,
                                       ConvolveParams* conv_params, InterpFilters interp_filters,
                                       const InterInterCompoundData* const interinter_comp, uint8_t* seg_mask,
                                       uint16_t frame_width, uint16_t frame_height, uint8_t blk_width,

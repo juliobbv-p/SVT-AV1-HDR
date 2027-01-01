@@ -35,6 +35,7 @@
 #include "rc_process.h"
 
 #include "pack_unpack_c.h"
+#include "inter_prediction.h"
 #include "deblocking_filter.h"
 
 void svt_aom_update_intrabc_reference(PictureControlSet* pcs, uint32_t sb_origin_x, uint32_t sb_origin_y) {
@@ -1166,42 +1167,7 @@ void pad_ref_and_set_flags(PictureControlSet* pcs, SequenceControlSet* scs) {
                                        (ref_pic_16bit_ptr->border + ss_y) >> ss_y);
 
         // Unpack ref samples (to be used @ MD)
-        svt_aom_un_pack2d(
-            ((uint16_t*)ref_pic_16bit_ptr->y_buffer) -
-                (ref_pic_16bit_ptr->border + ref_pic_16bit_ptr->border * ref_pic_16bit_ptr->y_stride),
-            ref_pic_16bit_ptr->y_stride,
-            ref_pic_ptr->y_buffer - (ref_pic_ptr->border + ref_pic_ptr->border * ref_pic_ptr->y_stride),
-            ref_pic_ptr->y_stride,
-            ref_pic_ptr->y_buffer_bit_inc - (ref_pic_ptr->border + ref_pic_ptr->border * ref_pic_ptr->y_stride_bit_inc),
-            ref_pic_ptr->y_stride_bit_inc,
-            ref_pic_16bit_ptr->width + (ref_pic_ptr->border << 1),
-            ref_pic_16bit_ptr->height + (ref_pic_ptr->border << 1));
-        svt_aom_un_pack2d(
-            ((uint16_t*)ref_pic_16bit_ptr->u_buffer) -
-                ((ref_pic_16bit_ptr->border >> ss_x) +
-                 ((ref_pic_16bit_ptr->border >> ss_y) * ref_pic_16bit_ptr->u_stride)),
-            ref_pic_16bit_ptr->u_stride,
-            ref_pic_ptr->u_buffer -
-                ((ref_pic_ptr->border >> ss_x) + ((ref_pic_ptr->border >> ss_y) * ref_pic_ptr->u_stride)),
-            ref_pic_ptr->u_stride,
-            ref_pic_ptr->u_buffer_bit_inc -
-                ((ref_pic_ptr->border >> ss_x) + ((ref_pic_ptr->border >> ss_y) * ref_pic_ptr->u_stride_bit_inc)),
-            ref_pic_ptr->u_stride_bit_inc,
-            (ref_pic_16bit_ptr->width + ss_x + (ref_pic_ptr->border << 1)) >> ss_x,
-            (ref_pic_16bit_ptr->height + ss_y + (ref_pic_ptr->border << 1)) >> ss_y);
-        svt_aom_un_pack2d(
-            ((uint16_t*)ref_pic_16bit_ptr->v_buffer) -
-                ((ref_pic_16bit_ptr->border >> ss_x) +
-                 ((ref_pic_16bit_ptr->border >> ss_y) * ref_pic_16bit_ptr->v_stride)),
-            ref_pic_16bit_ptr->v_stride,
-            ref_pic_ptr->v_buffer -
-                ((ref_pic_ptr->border >> ss_x) + ((ref_pic_ptr->border >> ss_y) * ref_pic_ptr->v_stride)),
-            ref_pic_ptr->v_stride,
-            ref_pic_ptr->v_buffer_bit_inc -
-                ((ref_pic_ptr->border >> ss_x) + ((ref_pic_ptr->border >> ss_y) * ref_pic_ptr->v_stride_bit_inc)),
-            ref_pic_ptr->v_stride_bit_inc,
-            (ref_pic_16bit_ptr->width + ss_x + (ref_pic_ptr->border << 1)) >> ss_x,
-            (ref_pic_16bit_ptr->height + ss_y + (ref_pic_ptr->border << 1)) >> ss_y);
+        svt_aom_store_reference_picture(ref_pic_ptr, ref_pic_16bit_ptr, ss_x, ss_y);
     }
     if ((SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline)) && (!is_16bit)) {
         // Y samples
@@ -3192,6 +3158,12 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                     ed_ctx->md_ctx->sb_origin_x     = sb_origin_x;
                     ed_ctx->md_ctx->sb_origin_y     = sb_origin_y;
                     ed_ctx->sb_index                = sb_index;
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+                    PredCmpCache* cache = &ed_ctx->md_ctx->pred_cmp_cache;
+                    cache->entry_count  = 0;
+                    cache->used_pairs   = 0;
+                    memset(cache->bucket_head, 0, sizeof(cache->bucket_head));
+#endif
                     if (pcs->cdf_ctrl.enabled) {
                         if (scs->pic_based_rate_est && scs->enc_dec_segment_row_count_array == 1 &&
                             scs->enc_dec_segment_col_count_array == 1) {
@@ -3311,13 +3283,7 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         }
                         set_blocks_to_be_tested(scs, pcs, md_ctx, md_ctx->mds, 0);
                         svt_aom_init_sb_data(scs, pcs, md_ctx);
-                        svt_aom_pick_partition_pd0(scs,
-                                                   pcs,
-                                                   ed_ctx->md_ctx,
-                                                   md_ctx->mds,
-                                                   md_ctx->pc_tree,
-                                                   md_ctx->sb_origin_y >> 2,
-                                                   md_ctx->sb_origin_x >> 2);
+                        svt_aom_pick_partition_pd0(pcs, md_ctx);
                         // Re-build mdc_blk_ptr for the 2nd PD Pass [PD_PASS_1]
                         // Reset neighbor information to current SB @ position (0,0)
                         if (!ed_ctx->md_ctx->skip_intra) {
@@ -3474,9 +3440,7 @@ EbErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         }
                         if (use_sb_dlf) {
                             svt_av1_loop_filter_init(pcs);
-                            svt_av1_pick_filter_level(ppcs->enhanced_pic, pcs);
-                            EB_DELETE(pcs->temp_lf_recon_pic);
-                            EB_DELETE(pcs->temp_lf_recon_pic_16bit);
+                            svt_av1_pick_filter_level(pcs, NULL);
                             svt_av1_loop_filter_frame_init(&ppcs->frm_hdr, &ppcs->lf_info, 0, 3);
                         }
                     }

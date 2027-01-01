@@ -139,297 +139,46 @@ void svt_sad_loop_kernel_neon_dotprod(uint8_t* src, uint32_t src_stride, uint8_t
                                       int16_t* x_search_center, int16_t* y_search_center, uint32_t src_stride_raw,
                                       uint8_t skip_search_line, int16_t search_area_width, int16_t search_area_height) {
     *best_sad = UINT64_MAX;
-    /* Most of the time search_area_width is a multiple of 8, so specialize for this case so that we run only sad4d. */
+    if (sad_loop_fixed_neon_dotprod(src,
+                                    src_stride,
+                                    ref,
+                                    ref_stride,
+                                    block_height,
+                                    block_width,
+                                    best_sad,
+                                    x_search_center,
+                                    y_search_center,
+                                    src_stride_raw,
+                                    skip_search_line,
+                                    search_area_width,
+                                    search_area_height)) {
+        return;
+    }
     if (search_area_width % 8 == 0) {
-        switch (block_width) {
-        case 4: {
-            svt_sad_loop_kernel4xh_neon_dotprod(src,
-                                                src_stride,
-                                                ref,
-                                                ref_stride,
-                                                block_height,
-                                                best_sad,
-                                                x_search_center,
-                                                y_search_center,
-                                                src_stride_raw,
-                                                search_area_width,
-                                                search_area_height);
-            break;
-        }
-        case 6: {
-            svt_sad_loop_kernel6xh_neon_dotprod(src,
-                                                src_stride,
-                                                ref,
-                                                ref_stride,
-                                                block_height,
-                                                best_sad,
-                                                x_search_center,
-                                                y_search_center,
-                                                src_stride_raw,
-                                                search_area_width,
-                                                search_area_height);
-            break;
-        }
-        case 8: {
-            svt_sad_loop_kernel8xh_neon(src,
-                                        src_stride,
-                                        ref,
-                                        ref_stride,
-                                        block_height,
-                                        best_sad,
-                                        x_search_center,
-                                        y_search_center,
-                                        src_stride_raw,
-                                        search_area_width,
-                                        search_area_height);
-            break;
-        }
-        case 12: {
-            svt_sad_loop_kernel12xh_neon_dotprod(src,
-                                                 src_stride,
-                                                 ref,
-                                                 ref_stride,
-                                                 block_height,
-                                                 best_sad,
-                                                 x_search_center,
-                                                 y_search_center,
-                                                 src_stride_raw,
-                                                 search_area_width,
-                                                 search_area_height);
-            break;
-        }
-        case 16: {
-            svt_sad_loop_kernel16xh_neon_dotprod(src,
-                                                 src_stride,
-                                                 ref,
-                                                 ref_stride,
-                                                 block_height,
-                                                 best_sad,
-                                                 x_search_center,
-                                                 y_search_center,
-                                                 src_stride_raw,
-                                                 skip_search_line,
-                                                 search_area_width,
-                                                 search_area_height);
-            break;
-        }
-        case 24: {
-            svt_sad_loop_kernel24xh_neon_dotprod(src,
-                                                 src_stride,
-                                                 ref,
-                                                 ref_stride,
-                                                 block_height,
-                                                 best_sad,
-                                                 x_search_center,
-                                                 y_search_center,
-                                                 src_stride_raw,
-                                                 search_area_width,
-                                                 search_area_height);
-            break;
-        }
-        case 32: {
-            svt_sad_loop_kernel32xh_neon_dotprod(src,
-                                                 src_stride,
-                                                 ref,
-                                                 ref_stride,
-                                                 block_height,
-                                                 best_sad,
-                                                 x_search_center,
-                                                 y_search_center,
-                                                 src_stride_raw,
-                                                 search_area_width,
-                                                 search_area_height);
-            break;
-        }
-        case 48: {
-            svt_sad_loop_kernel48xh_neon_dotprod(src,
-                                                 src_stride,
-                                                 ref,
-                                                 ref_stride,
-                                                 block_height,
-                                                 best_sad,
-                                                 x_search_center,
-                                                 y_search_center,
-                                                 src_stride_raw,
-                                                 search_area_width,
-                                                 search_area_height);
-            break;
-        }
-        case 64: {
-            svt_sad_loop_kernel64xh_neon_dotprod(src,
-                                                 src_stride,
-                                                 ref,
-                                                 ref_stride,
-                                                 block_height,
-                                                 best_sad,
-                                                 x_search_center,
-                                                 y_search_center,
-                                                 src_stride_raw,
-                                                 search_area_width,
-                                                 search_area_height);
-            break;
-        }
-        default: {
-            svt_sad_loop_kernelwxh_neon_dotprod(src,
-                                                src_stride,
-                                                ref,
-                                                ref_stride,
-                                                block_width,
-                                                block_height,
-                                                best_sad,
-                                                x_search_center,
-                                                y_search_center,
-                                                src_stride_raw,
-                                                search_area_width,
-                                                search_area_height);
-            break;
-        }
-        }
-
+        svt_sad_loop_kernelwxh_neon_dotprod(src,
+                                            src_stride,
+                                            ref,
+                                            ref_stride,
+                                            block_width,
+                                            block_height,
+                                            best_sad,
+                                            x_search_center,
+                                            y_search_center,
+                                            src_stride_raw,
+                                            search_area_width,
+                                            search_area_height);
     } else {
-        switch (block_width) {
-        case 4: {
-            svt_sad_loop_kernel4xh_neon_dotprod(src,
-                                                src_stride,
-                                                ref,
-                                                ref_stride,
-                                                block_height,
-                                                best_sad,
-                                                x_search_center,
-                                                y_search_center,
-                                                src_stride_raw,
-                                                search_area_width,
-                                                search_area_height);
-            break;
-        }
-        case 6: {
-            svt_sad_loop_kernel6xh_neon_dotprod(src,
-                                                src_stride,
-                                                ref,
-                                                ref_stride,
-                                                block_height,
-                                                best_sad,
-                                                x_search_center,
-                                                y_search_center,
-                                                src_stride_raw,
-                                                search_area_width,
-                                                search_area_height);
-            break;
-        }
-        case 8: {
-            svt_sad_loop_kernel8xh_neon(src,
-                                        src_stride,
-                                        ref,
-                                        ref_stride,
-                                        block_height,
-                                        best_sad,
-                                        x_search_center,
-                                        y_search_center,
-                                        src_stride_raw,
-                                        search_area_width,
-                                        search_area_height);
-            break;
-        }
-        case 12: {
-            svt_sad_loop_kernel12xh_neon_dotprod(src,
-                                                 src_stride,
-                                                 ref,
-                                                 ref_stride,
-                                                 block_height,
-                                                 best_sad,
-                                                 x_search_center,
-                                                 y_search_center,
-                                                 src_stride_raw,
-                                                 search_area_width,
-                                                 search_area_height);
-            break;
-        }
-        case 16: {
-            svt_sad_loop_kernel16xh_small_neon_dotprod(src,
-                                                       src_stride,
-                                                       ref,
-                                                       ref_stride,
-                                                       block_height,
-                                                       best_sad,
-                                                       x_search_center,
-                                                       y_search_center,
-                                                       src_stride_raw,
-                                                       skip_search_line,
-                                                       search_area_width,
-                                                       search_area_height);
-            break;
-        }
-        case 24: {
-            svt_sad_loop_kernel24xh_small_neon_dotprod(src,
-                                                       src_stride,
-                                                       ref,
-                                                       ref_stride,
-                                                       block_height,
-                                                       best_sad,
-                                                       x_search_center,
-                                                       y_search_center,
-                                                       src_stride_raw,
-                                                       search_area_width,
-                                                       search_area_height);
-            break;
-        }
-        case 32: {
-            svt_sad_loop_kernel32xh_small_neon_dotprod(src,
-                                                       src_stride,
-                                                       ref,
-                                                       ref_stride,
-                                                       block_height,
-                                                       best_sad,
-                                                       x_search_center,
-                                                       y_search_center,
-                                                       src_stride_raw,
-                                                       search_area_width,
-                                                       search_area_height);
-            break;
-        }
-        case 48: {
-            svt_sad_loop_kernel48xh_small_neon_dotprod(src,
-                                                       src_stride,
-                                                       ref,
-                                                       ref_stride,
-                                                       block_height,
-                                                       best_sad,
-                                                       x_search_center,
-                                                       y_search_center,
-                                                       src_stride_raw,
-                                                       search_area_width,
-                                                       search_area_height);
-            break;
-        }
-        case 64: {
-            svt_sad_loop_kernel64xh_small_neon_dotprod(src,
-                                                       src_stride,
-                                                       ref,
-                                                       ref_stride,
-                                                       block_height,
-                                                       best_sad,
-                                                       x_search_center,
-                                                       y_search_center,
-                                                       src_stride_raw,
-                                                       search_area_width,
-                                                       search_area_height);
-            break;
-        }
-        default: {
-            svt_sad_loop_kernelwxh_small_neon_dotprod(src,
-                                                      src_stride,
-                                                      ref,
-                                                      ref_stride,
-                                                      block_width,
-                                                      block_height,
-                                                      best_sad,
-                                                      x_search_center,
-                                                      y_search_center,
-                                                      src_stride_raw,
-                                                      search_area_width,
-                                                      search_area_height);
-            break;
-        }
-        }
+        svt_sad_loop_kernelwxh_small_neon_dotprod(src,
+                                                  src_stride,
+                                                  ref,
+                                                  ref_stride,
+                                                  block_width,
+                                                  block_height,
+                                                  best_sad,
+                                                  x_search_center,
+                                                  y_search_center,
+                                                  src_stride_raw,
+                                                  search_area_width,
+                                                  search_area_height);
     }
 }

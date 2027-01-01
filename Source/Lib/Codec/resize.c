@@ -1534,22 +1534,7 @@ static EbErrorType allocate_downscaled_reference_pics(EbPictureBufferDesc**    d
     ref_pic_buf_desc_init_data.border = picture_ptr_for_reference->border;
     ref_pic_buf_desc_init_data.mfmv   = pcs->scs->mfmv_enabled;
 
-    //TODO:12bit
-    if (ref_pic_buf_desc_init_data.bit_depth == EB_TEN_BIT) {
-        // Hsan: set split_mode to 0 to construct the packed reference buffer (used @ EP)
-
-        // align with svt_reference_object_ctor()
-        // Use 10bit here to use in MD
-        ref_pic_buf_desc_init_data.split_mode = true;
-        ref_pic_buf_desc_init_data.bit_depth  = EB_TEN_BIT;
-        EB_NEW(*downscaled_reference_picture_ptr, svt_picture_buffer_desc_ctor, (EbPtr)&ref_pic_buf_desc_init_data);
-    } else {
-        // Hsan: set split_mode to 0 to as 8BIT input
-        ref_pic_buf_desc_init_data.split_mode = false;
-        EB_NEW(*downscaled_reference_picture_ptr, svt_picture_buffer_desc_ctor, (EbPtr)&ref_pic_buf_desc_init_data);
-    }
-
-    return EB_ErrorNone;
+    return svt_aom_reference_picture_create(downscaled_reference_picture_ptr, &ref_pic_buf_desc_init_data);
 }
 
 /*
@@ -1773,7 +1758,7 @@ void svt_aom_scale_rec_references(PictureControlSet* pcs, EbPictureBufferDesc* i
                 EbPictureBufferDesc* down_ref_pic_ptr = down_ref_pic8bit;
 
                 if (down_ref_pic_ptr != NULL) {
-                    if (ref_pic_ptr->bit_depth != down_ref_pic_ptr->bit_depth) {
+                    if (!!ref_pic_ptr->ref16 != !!down_ref_pic_ptr->ref16) {
                         EB_DELETE(ref_object->downscaled_reference_picture[sr_denom_idx][resize_denom_idx]);
                         down_ref_pic8bit = NULL;
                         down_ref_pic_ptr = NULL;
@@ -1796,16 +1781,24 @@ void svt_aom_scale_rec_references(PictureControlSet* pcs, EbPictureBufferDesc* i
 
                 if (do_resize) {
                     // downsample input padded picture buffer
-                    svt_aom_resize_frame(ref_object->reference_picture,
-                                         down_ref_pic8bit,
-                                         down_ref_pic8bit->bit_depth,
+                    EbPictureBufferDesc* src = ref_object->reference_picture;
+                    EbPictureBufferDesc* dst = down_ref_pic8bit;
+                    if (src->ref16) {
+                        src = src->ref16;
+                        dst = dst->ref16;
+                    }
+                    svt_aom_resize_frame(src,
+                                         dst,
+                                         dst->bit_depth,
                                          num_planes,
                                          ss_x,
                                          ss_y,
-                                         down_ref_pic8bit->packed_flag,
-                                         PICTURE_BUFFER_DESC_FULL_MASK, // buffer_enable_mask
-                                         0); // is_2bcompress
-
+                                         dst->packed_flag,
+                                         PICTURE_BUFFER_DESC_FULL_MASK,
+                                         0);
+                    if (down_ref_pic8bit->ref16) {
+                        svt_aom_store_reference_picture(down_ref_pic8bit, dst, ss_x, ss_y);
+                    }
                     ref_object->downscaled_picture_number[sr_denom_idx][resize_denom_idx] = ref_picture_number;
                 }
 

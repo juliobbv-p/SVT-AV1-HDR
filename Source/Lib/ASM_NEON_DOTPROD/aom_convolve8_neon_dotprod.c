@@ -231,7 +231,8 @@ static inline void convolve8_horiz_4tap_neon_dotprod(const uint8_t* src, ptrdiff
 void svt_aom_convolve8_horiz_neon_dotprod(const uint8_t* src, ptrdiff_t src_stride, uint8_t* dst, ptrdiff_t dst_stride,
                                           const int16_t* filter_x, int x_step_q4, const int16_t* filter_y,
                                           int y_step_q4, int w, int h) {
-    assert((intptr_t)dst % 4 == 0);
+    // The last eight pixels of a shared half-pel predictor can start at an odd address.
+    assert(w >= 8 || (intptr_t)dst % 4 == 0);
     assert(dst_stride % 4 == 0);
 
     (void)x_step_q4;

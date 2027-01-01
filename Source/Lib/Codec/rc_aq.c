@@ -347,7 +347,7 @@ static INLINE int is_in_cr_band(uint32_t b64_idx, uint32_t sb_start, uint32_t sb
 // Returns true if the SB is eligible for cyclic-refresh boost:
 // 8x8 ME distortion below `dist_reject_thresh` AND ME MV within ±1 full pel.
 static INLINE int is_cr_motion_static(PictureParentControlSet* ppcs, uint32_t b64_idx, uint64_t dist_reject_thresh) {
-    Mv mv = ppcs->pa_me_data->me_results[b64_idx]->me_mv_array[0];
+    Mv mv = svt_aom_me_sb(ppcs->pa_me_data, b64_idx).me_mv_array[0];
     return ppcs->me_8x8_distortion[b64_idx] < dist_reject_thresh && ABS(mv.x) <= 1 && ABS(mv.y) <= 1;
 }
 

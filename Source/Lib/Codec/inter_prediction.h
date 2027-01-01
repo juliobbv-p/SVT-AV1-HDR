@@ -64,43 +64,16 @@ typedef struct PadBlock {
 #define INTERINTRA_WEDGE_SIGN 0
 #define MAX_INTERINTRA_SB_SQUARE 32 * 32
 
-typedef uint8_t* WedgeMasksType[MAX_WEDGE_TYPES];
-
-// Angles are with respect to horizontal anti-clockwise
-typedef enum WedgeDirectionType {
-    WEDGE_HORIZONTAL = 0,
-    WEDGE_VERTICAL   = 1,
-    WEDGE_OBLIQUE27  = 2,
-    WEDGE_OBLIQUE63  = 3,
-    WEDGE_OBLIQUE117 = 4,
-    WEDGE_OBLIQUE153 = 5,
-    WEDGE_DIRECTIONS
-} WedgeDirectionType;
-
 static const InterpFilterParams av1_interp_filter_params_list[SWITCHABLE_FILTERS + 1] = {
     {(const int16_t*)sub_pel_filters_8, SUBPEL_TAPS, SUBPEL_SHIFTS, EIGHTTAP_REGULAR},
     {(const int16_t*)sub_pel_filters_8smooth, SUBPEL_TAPS, SUBPEL_SHIFTS, EIGHTTAP_SMOOTH},
     {(const int16_t*)sub_pel_filters_8sharp, SUBPEL_TAPS, SUBPEL_SHIFTS, MULTITAP_SHARP},
     {(const int16_t*)bilinear_filters, SUBPEL_TAPS, SUBPEL_SHIFTS, BILINEAR}};
 
-// 3-tuple: {direction, x_offset, y_offset}
-typedef struct WedgeCodeType {
-    WedgeDirectionType direction;
-    int32_t            x_offset;
-    int32_t            y_offset;
-} WedgeCodeType;
-
-typedef struct WedgeParamsType {
-    int32_t              bits;
-    const WedgeCodeType* codebook;
-    uint8_t*             signflip;
-    WedgeMasksType*      masks;
-} WedgeParamsType;
-
 void svt_inter_predictor_pd0(const uint8_t* src, int32_t src_stride, uint8_t* dst, int32_t dst_stride, int32_t w,
                              int32_t h, SubpelParams* subpel_params, ConvolveParams* conv_params);
-void svt_inter_predictor_light_pd1(uint8_t* src, uint8_t* src_2b, int32_t src_stride, uint8_t* dst, int32_t dst_stride,
-                                   int32_t w, int32_t h, InterpFilters interp_filters, SubpelParams* subpel_params,
+void svt_inter_predictor_light_pd1(uint8_t* src, int32_t src_stride, uint8_t* dst, int32_t dst_stride, int32_t w,
+                                   int32_t h, InterpFilters interp_filters, SubpelParams* subpel_params,
                                    ConvolveParams* conv_params, int32_t bd);
 void svt_inter_predictor(const uint8_t* src, int32_t src_stride, uint8_t* dst, int32_t dst_stride,
                          const SubpelParams* subpel_params, const ScaleFactors* sf, int32_t w, int32_t h,
@@ -171,14 +144,35 @@ static INLINE int valid_ref_frame_size(int ref_width, int ref_height, int this_w
         this_height <= 16 * ref_height;
 }
 
-#if (defined(ARCH_AARCH64) || defined(ARCH_X86_64)) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-bool svt_aom_try_highbd_fullpel_split(const uint8_t* src, const uint8_t* src_2b, int src_stride, uint16_t* dst,
-                                      int dst_stride, int w, int h, const SubpelParams* subpel, ConvolveParams* params,
-                                      int bd);
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+bool svt_aom_highbd_10_convolve_2d_sr_dual_neon(const uint16_t* src, int src_stride, uint16_t* dst, int dst_stride,
+                                                uint16_t* cmp, int cmp_stride, int w, int h,
+                                                const InterpFilterParams* filter_params_x,
+                                                const InterpFilterParams* filter_params_y, const int subpel_x_qn,
+                                                const int subpel_y_qn);
+bool svt_aom_highbd_10_convolve_y_sr_dual_neon(const uint16_t* src, int src_stride, uint16_t* dst, int dst_stride,
+                                               uint16_t* cmp, int cmp_stride, int w, int h,
+                                               const InterpFilterParams* filter_params_y, const int subpel_y_qn);
+void svt_aom_highbd_10_convolve_x_sr_dual_neon(const uint16_t* src, int src_stride, uint16_t* dst, int dst_stride,
+                                               uint16_t* cmp, int cmp_stride, int w, int h,
+                                               const InterpFilterParams* filter_params_x, const int subpel_x_qn);
+bool svt_aom_highbd_dual_pred_supported(void);
+bool svt_aom_inter_predictor_light_pd1_dual(const uint16_t* src, int src_stride, uint16_t* dst, uint16_t* cmp, int w,
+                                            int h, InterpFilters interp_filters, const SubpelParams* subpel_params);
+void svt_aom_inter_predictor_light_pd1_packed(const uint16_t* src16, int32_t src_stride, uint16_t* dst,
+                                              int32_t dst_stride, int32_t w, int32_t h, InterpFilters interp_filters,
+                                              SubpelParams* subpel_params, ConvolveParams* conv_params);
+void svt_aom_highbd_10_fullpel_avg_neon(const uint16_t* src0, int stride0, const uint16_t* src1, int stride1,
+                                        uint16_t* dst, int dst_stride, int w, int h);
+void svt_aom_highbd_10_comp_avg_cached_neon(const uint16_t* cmp0, const uint16_t* cmp1, int stride0, int stride1,
+                                            uint16_t* dst, int dst_stride, int w, int h);
+void svt_aom_highbd_10_sr_horiz_rows_neon(const uint16_t* src, int src_stride, uint16_t* im, int im_stride, int w,
+                                          int rows, const InterpFilterParams* filter_params_x, int subpel_x_qn);
+void svt_aom_highbd_10_sr_vert_from_horiz_neon(const uint16_t* im, int im_stride, uint16_t* dst, int dst_stride, int w,
+                                               int h, const InterpFilterParams* filter_params_y, int subpel_y_qn);
+void svt_aom_highbd_10_sr_round_from_horiz_neon(const uint16_t* im, int im_stride, uint16_t* dst, int dst_stride, int w,
+                                                int h);
 #endif
-
-void svt_aom_pack_block(uint8_t* in8_bit_buffer, uint32_t in8_stride, uint8_t* inn_bit_buffer, uint32_t inn_stride,
-                        uint16_t* out16_bit_buffer, uint32_t out_stride, uint32_t width, uint32_t height);
 
 void highbd_convolve_2d_for_intrabc(const uint16_t* src, int src_stride, uint16_t* dst, int dst_stride, int w, int h,
                                     int subpel_x_q4, int subpel_y_q4, ConvolveParams* conv_params, int bd);
@@ -192,7 +186,9 @@ extern AomConvolveFn svt_aom_convolve[/*sub_x*/ 2][/*sub_y*/ 2][/*bi*/ 2];
 
 int svt_aom_is_interintra_wedge_used(BlockSize bsize);
 
-int32_t svt_aom_get_wedge_bits_lookup(BlockSize bsize);
+uint8_t* const* svt_aom_get_ii_masks(BlockSize bsize);
+
+uint8_t* const* svt_aom_get_ii_wedge_masks(BlockSize bsize);
 
 const uint8_t* svt_aom_get_contiguous_soft_mask(int wedge_index, int wedge_sign, BlockSize bsize);
 

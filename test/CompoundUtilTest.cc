@@ -14,7 +14,7 @@
  * @file CompoundUtilTest.cc
  *
  * @brief Unit test for util functions in wedge prediction:
- * - av1_build_compound_diffwtd_mask_{, d16}avx2
+ * - svt_aom_diffwtd_masks and av1_build_compound_diffwtd_mask_d16_avx2
  * - svt_aom_blend_a64_mask_avx2/svt_aom_lowbd_blend_a64_d16_mask_avx2
  * - svt_aom_blend_a64_mask_sse4_1
  * -
@@ -604,174 +604,27 @@ INSTANTIATE_HBD_BLEND_TEST(NEON, HbdCompBlendVMaskTest,
 
 #endif  // CONFIG_ENABLE_HIGH_BIT_DEPTH
 
-using BuildCompDiffwtdMaskedFunc =
-    decltype(&svt_av1_build_compound_diffwtd_mask_c);
-using BuildCompDiffwtdMaskParam =
-    std::tuple<BlockSize, BuildCompDiffwtdMaskedFunc>;
-
-class BuildCompDiffwtdMaskTest
-    : public ::testing::TestWithParam<BuildCompDiffwtdMaskParam> {
-  public:
-    void run_test(const DIFFWTD_MASK_TYPE type) {
-        const int block_size = TEST_GET_PARAM(0);
-        const auto test_impl = TEST_GET_PARAM(1);
-        const int width = block_size_wide[block_size];
-        const int height = block_size_high[block_size];
-        alignas(16) std::array<uint8_t, MAX_SB_SQUARE> mask_ref;
-        alignas(16) std::array<uint8_t, MAX_SB_SQUARE> mask_test;
-        alignas(16) std::array<uint8_t, MAX_SB_SQUARE> src0;
-        alignas(16) std::array<uint8_t, MAX_SB_SQUARE> src1;
-        const int run_times = 100;
-        for (int i = 0; i < run_times; ++i) {
-            for (int j = 0; j < width * height; j++) {
-                src0[j] = rnd_.random();
-                src1[j] = rnd_.random();
-            }
-
-            svt_av1_build_compound_diffwtd_mask_c(mask_ref.data(),
-                                                  type,
-                                                  src0.data(),
-                                                  width,
-                                                  src1.data(),
-                                                  width,
-                                                  height,
-                                                  width);
-
-            test_impl(mask_test.data(),
-                      type,
-                      src0.data(),
-                      width,
-                      src1.data(),
-                      width,
-                      height,
-                      width);
-            for (int r = 0; r < height; ++r) {
-                for (int c = 0; c < width; ++c) {
-                    ASSERT_EQ(mask_ref[c + r * width], mask_test[c + r * width])
-                        << "[" << r << "," << c << "] " << i << " @ " << width
-                        << "x" << height << " inv " << type;
-                }
-            }
+TEST(BuildCompDiffwtdMaskTest, MatchTest) {
+    // Check both mask polarities for every possible signed difference.
+    for (int bd : {8, 10}) {
+        const int max_sample = (1 << bd) - 1;
+        const int n = 2 * (max_sample + 1);
+        std::array<int16_t, 2048> diff;
+        std::array<uint8_t, 4096> masks;
+        for (int i = 0; i < n; ++i) {
+            diff[i] = (i % (max_sample + 1)) * (i <= max_sample ? 1 : -1);
+        }
+        svt_aom_diffwtd_masks(masks.data(), diff.data(), n, bd == 10);
+        for (int i = 0; i < n; ++i) {
+            const int pred0 = std::max(0, -diff[i]);
+            const int pred1 = std::max(0, int(diff[i]));
+            const int magnitude = std::abs(pred0 - pred1) / (1 << (bd - 8));
+            const int alpha = std::min(64, 38 + magnitude / 16);
+            ASSERT_EQ(alpha, masks[DIFFWTD_38 * n + i]);
+            ASSERT_EQ(64 - alpha, masks[DIFFWTD_38_INV * n + i]);
         }
     }
-
-  private:
-    SVTRandom rnd_{0, 255};
-};
-
-TEST_P(BuildCompDiffwtdMaskTest, MatchTest) {
-    run_test(DIFFWTD_38);
-    run_test(DIFFWTD_38_INV);
 }
-
-#ifdef ARCH_X86_64
-INSTANTIATE_TEST_SUITE_P(
-    SSE4_1, BuildCompDiffwtdMaskTest,
-    ::testing::Combine(
-        ::testing::Range(BLOCK_4X4, BLOCK_SIZES_ALL),
-        ::testing::Values(svt_av1_build_compound_diffwtd_mask_sse4_1)));
-
-INSTANTIATE_TEST_SUITE_P(
-    AVX2, BuildCompDiffwtdMaskTest,
-    ::testing::Combine(
-        ::testing::Range(BLOCK_4X4, BLOCK_SIZES_ALL),
-        ::testing::Values(svt_av1_build_compound_diffwtd_mask_avx2)));
-#endif  // ARCH_X86_64
-
-#ifdef ARCH_AARCH64
-INSTANTIATE_TEST_SUITE_P(
-    NEON, BuildCompDiffwtdMaskTest,
-    ::testing::Combine(
-        ::testing::Range(BLOCK_4X4, BLOCK_SIZES_ALL),
-        ::testing::Values(svt_av1_build_compound_diffwtd_mask_neon)));
-#endif  // ARCH_AARCH64
-
-using BuildCompDiffwtdMaskedHighbdFunc =
-    decltype(&svt_av1_build_compound_diffwtd_mask_highbd_c);
-using BuildCompDiffwtdMaskHighbdParam =
-    std::tuple<BlockSize, BuildCompDiffwtdMaskedHighbdFunc>;
-
-class BuildCompDiffwtdMaskHighbdTest
-    : public ::testing::TestWithParam<BuildCompDiffwtdMaskHighbdParam> {
-  public:
-    void run_test(const DIFFWTD_MASK_TYPE type, int bd) {
-        const int block_size = TEST_GET_PARAM(0);
-        const auto test_impl = TEST_GET_PARAM(1);
-        const int width = block_size_wide[block_size];
-        const int height = block_size_high[block_size];
-        alignas(16) std::array<uint8_t, MAX_SB_SQUARE> mask_ref;
-        alignas(16) std::array<uint8_t, MAX_SB_SQUARE> mask_test;
-        alignas(16) std::array<uint16_t, MAX_SB_SQUARE> src0;
-        alignas(16) std::array<uint16_t, MAX_SB_SQUARE> src1;
-        const int run_times = 100;
-        for (int i = 0; i < run_times; ++i) {
-            for (int j = 0; j < width * height; j++) {
-                src0[j] = rnd_.random();
-                src1[j] = rnd_.random();
-            }
-
-            svt_av1_build_compound_diffwtd_mask_highbd_c(
-                mask_ref.data(),
-                type,
-                reinterpret_cast<uint8_t *>(src0.data()),
-                width,
-                reinterpret_cast<uint8_t *>(src1.data()),
-                width,
-                height,
-                width,
-                bd);
-
-            test_impl(mask_test.data(),
-                      type,
-                      reinterpret_cast<uint8_t *>(src0.data()),
-                      width,
-                      reinterpret_cast<uint8_t *>(src1.data()),
-                      width,
-                      height,
-                      width,
-                      bd);
-            for (int r = 0; r < height; ++r) {
-                for (int c = 0; c < width; ++c) {
-                    ASSERT_EQ(mask_ref[c + r * width], mask_test[c + r * width])
-                        << "[" << r << "," << c << "] " << i << " @ " << width
-                        << "x" << height << " inv " << type;
-                }
-            }
-        }
-    }
-
-  private:
-    SVTRandom rnd_{0, 255};
-};
-
-TEST_P(BuildCompDiffwtdMaskHighbdTest, MatchTest) {
-    run_test(DIFFWTD_38, 8);
-    run_test(DIFFWTD_38_INV, 8);
-    run_test(DIFFWTD_38, 10);
-    run_test(DIFFWTD_38_INV, 10);
-}
-
-#ifdef ARCH_X86_64
-INSTANTIATE_TEST_SUITE_P(
-    SSSE3, BuildCompDiffwtdMaskHighbdTest,
-    ::testing::Combine(
-        ::testing::Range(BLOCK_4X4, BLOCK_SIZES_ALL),
-        ::testing::Values(svt_av1_build_compound_diffwtd_mask_highbd_ssse3)));
-
-INSTANTIATE_TEST_SUITE_P(
-    AVX2, BuildCompDiffwtdMaskHighbdTest,
-    ::testing::Combine(
-        ::testing::Range(BLOCK_4X4, BLOCK_SIZES_ALL),
-        ::testing::Values(svt_av1_build_compound_diffwtd_mask_highbd_avx2)));
-#endif  // ARCH_X86_64
-
-#ifdef ARCH_AARCH64
-INSTANTIATE_TEST_SUITE_P(
-    NEON, BuildCompDiffwtdMaskHighbdTest,
-    ::testing::Combine(
-        ::testing::Range(BLOCK_4X4, BLOCK_SIZES_ALL),
-        ::testing::Values(svt_av1_build_compound_diffwtd_mask_highbd_neon)));
-#endif  // ARCH_AARCH64
 
 // test svt_av1_build_compound_diffwtd_mask_d16_avx2
 using BuildCompDiffwtdMaskD16Func =

@@ -1396,6 +1396,7 @@ static int create_ref_buf_descs(EbEncHandle* enc_handle_ptr) {
 void init_fn_ptr(void);
 void svt_av1_init_wedge_masks(void);
 void init_ii_masks(void);
+void svt_aom_init_dr_edge_params(void);
 void svt_aom_init_iscan(void);
 void svt_aom_build_tx_org(void);
 
@@ -1418,6 +1419,7 @@ static ONCE_ROUTINE(init_global_tables) {
     init_ii_masks();
 #endif
     svt_av1_crc32c_table_init();
+    svt_aom_init_dr_edge_params();
     ONCE_ROUTINE_EPILOG;
 }
 
@@ -4443,9 +4445,6 @@ static void set_param_based_on_input(SequenceControlSet* scs) {
         scs->enable_dec_order = 0;
     }
 #endif
-    // 1: Use boundary pixels in restoration filter search.
-    // 0: Do not use boundary pixels in the restoration filter search.
-    scs->use_boundaries_in_rest_search = 0;
 
     svt_aom_set_mfmv_config(scs, scs->static_config.enc_mode);
 

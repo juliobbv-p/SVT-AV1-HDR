@@ -77,6 +77,8 @@ typedef struct {
     int w, h;
     int32_t
         bias_fp; // Bias towards fpel at the MD subpel-search: apply a penalty to the cost of fractional positions during the subpel-search each time we check against a full-pel MV
+    bool                      constant_reference;
+    struct SubpelFilterCache* horiz_cache;
 } SUBPEL_SEARCH_VAR_PARAMS;
 
 // This struct holds subpixel motion search parameters that should be constant

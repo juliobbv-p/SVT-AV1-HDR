@@ -188,54 +188,6 @@ static inline unsigned int sad16xh_neon_dotprod(const uint8_t* src_ptr, int src_
     return vaddvq_u32(vaddq_u32(sum[0], sum[1]));
 }
 
-static inline void svt_sad_loop_kernel16xh_neon_dotprod(uint8_t* src, uint32_t src_stride, uint8_t* ref,
-                                                        uint32_t ref_stride, uint32_t block_height, uint64_t* best_sad,
-                                                        int16_t* x_search_center, int16_t* y_search_center,
-                                                        uint32_t src_stride_raw, uint8_t skip_search_line,
-                                                        int16_t search_area_width, int16_t search_area_height) {
-    int16_t y_search_start = 0;
-    int16_t y_search_step  = 1;
-
-    if (block_height <= 16 && skip_search_line) {
-        ref += src_stride_raw;
-        src_stride_raw *= 2;
-        y_search_start = 1;
-        y_search_step  = 2;
-    }
-
-    for (int16_t y_search_index = y_search_start; y_search_index < search_area_height;
-         y_search_index += y_search_step) {
-        for (int16_t x_search_index = 0; x_search_index < search_area_width; x_search_index += 8) {
-            /* SADs of 8 positions along the width, top half first: if none of the 8 partial SADs is below the best
-             * so far, no full SAD can be, so the bottom half is skipped (the result is unchanged). */
-            const uint32_t h0     = block_height >= 4 ? block_height >> 1 : block_height;
-            uint32x4_t     sad4_0 = sad16xhx4d_neon_dotprod(src, src_stride, ref + x_search_index, ref_stride, h0);
-            uint32x4_t     sad4_1 = sad16xhx4d_neon_dotprod(src, src_stride, ref + x_search_index + 4, ref_stride, h0);
-            if (vminvq_u32(vminq_u32(sad4_0, sad4_1)) >= *best_sad) {
-                continue;
-            }
-            if (h0 < block_height) {
-                sad4_0 = vaddq_u32(sad4_0,
-                                   sad16xhx4d_neon_dotprod(src + h0 * src_stride,
-                                                           src_stride,
-                                                           ref + x_search_index + h0 * ref_stride,
-                                                           ref_stride,
-                                                           block_height - h0));
-                sad4_1 = vaddq_u32(sad4_1,
-                                   sad16xhx4d_neon_dotprod(src + h0 * src_stride,
-                                                           src_stride,
-                                                           ref + x_search_index + 4 + h0 * ref_stride,
-                                                           ref_stride,
-                                                           block_height - h0));
-            }
-            update_best_sad_u32(sad4_0, best_sad, x_search_center, y_search_center, x_search_index, y_search_index);
-            update_best_sad_u32(sad4_1, best_sad, x_search_center, y_search_center, x_search_index + 4, y_search_index);
-        }
-
-        ref += src_stride_raw;
-    }
-}
-
 static inline void svt_sad_loop_kernel16xh_small_neon_dotprod(uint8_t* src, uint32_t src_stride, uint8_t* ref,
                                                               uint32_t ref_stride, uint32_t block_height,
                                                               uint64_t* best_sad, int16_t* x_search_center,
@@ -271,43 +223,6 @@ static inline void svt_sad_loop_kernel16xh_small_neon_dotprod(uint8_t* src, uint
     }
 }
 
-static inline void svt_sad_loop_kernel32xh_neon_dotprod(uint8_t* src, uint32_t src_stride, uint8_t* ref,
-                                                        uint32_t ref_stride, uint32_t block_height, uint64_t* best_sad,
-                                                        int16_t* x_search_center, int16_t* y_search_center,
-                                                        uint32_t src_stride_raw, int16_t search_area_width,
-                                                        int16_t search_area_height) {
-    for (int16_t y_search_index = 0; y_search_index < search_area_height; y_search_index++) {
-        for (int16_t x_search_index = 0; x_search_index < search_area_width; x_search_index += 8) {
-            /* SADs of 8 positions along the width, top half first: if none of the 8 partial SADs is below the best
-             * so far, no full SAD can be, so the bottom half is skipped (the result is unchanged). */
-            const uint32_t h0     = block_height >= 4 ? block_height >> 1 : block_height;
-            uint32x4_t     sad4_0 = sad32xhx4d_neon_dotprod(src, src_stride, ref + x_search_index, ref_stride, h0);
-            uint32x4_t     sad4_1 = sad32xhx4d_neon_dotprod(src, src_stride, ref + x_search_index + 4, ref_stride, h0);
-            if (vminvq_u32(vminq_u32(sad4_0, sad4_1)) >= *best_sad) {
-                continue;
-            }
-            if (h0 < block_height) {
-                sad4_0 = vaddq_u32(sad4_0,
-                                   sad32xhx4d_neon_dotprod(src + h0 * src_stride,
-                                                           src_stride,
-                                                           ref + x_search_index + h0 * ref_stride,
-                                                           ref_stride,
-                                                           block_height - h0));
-                sad4_1 = vaddq_u32(sad4_1,
-                                   sad32xhx4d_neon_dotprod(src + h0 * src_stride,
-                                                           src_stride,
-                                                           ref + x_search_index + 4 + h0 * ref_stride,
-                                                           ref_stride,
-                                                           block_height - h0));
-            }
-            update_best_sad_u32(sad4_0, best_sad, x_search_center, y_search_center, x_search_index, y_search_index);
-            update_best_sad_u32(sad4_1, best_sad, x_search_center, y_search_center, x_search_index + 4, y_search_index);
-        }
-
-        ref += src_stride_raw;
-    }
-}
-
 static inline void svt_sad_loop_kernel32xh_small_neon_dotprod(uint8_t* src, uint32_t src_stride, uint8_t* ref,
                                                               uint32_t ref_stride, uint32_t block_height,
                                                               uint64_t* best_sad, int16_t* x_search_center,
@@ -325,26 +240,6 @@ static inline void svt_sad_loop_kernel32xh_small_neon_dotprod(uint8_t* src, uint
             /* Get the SAD of 1 search space aligned along the width and store it in 'temp_sad'. */
             uint64_t temp_sad = sad32xh_neon_dotprod(src, src_stride, ref + x_search_index, ref_stride, block_height);
             update_best_sad(temp_sad, best_sad, x_search_center, y_search_center, x_search_index, y_search_index);
-        }
-
-        ref += src_stride_raw;
-    }
-}
-
-static inline void svt_sad_loop_kernel64xh_neon_dotprod(uint8_t* src, uint32_t src_stride, uint8_t* ref,
-                                                        uint32_t ref_stride, uint32_t block_height, uint64_t* best_sad,
-                                                        int16_t* x_search_center, int16_t* y_search_center,
-                                                        uint32_t src_stride_raw, int16_t search_area_width,
-                                                        int16_t search_area_height) {
-    for (int16_t y_search_index = 0; y_search_index < search_area_height; y_search_index++) {
-        for (int16_t x_search_index = 0; x_search_index < search_area_width; x_search_index += 8) {
-            /* Get the SAD of 4 search spaces aligned along the width and store it in 'sad4'. */
-            uint32x4_t sad4_0 = sad64xhx4d_neon_dotprod(
-                src, src_stride, ref + x_search_index, ref_stride, block_height);
-            uint32x4_t sad4_1 = sad64xhx4d_neon_dotprod(
-                src, src_stride, ref + x_search_index + 4, ref_stride, block_height);
-            update_best_sad_u32(sad4_0, best_sad, x_search_center, y_search_center, x_search_index, y_search_index);
-            update_best_sad_u32(sad4_1, best_sad, x_search_center, y_search_center, x_search_index + 4, y_search_index);
         }
 
         ref += src_stride_raw;
@@ -848,6 +743,143 @@ static inline uint32_t sad_anywxh_neon_dotprod(const uint8_t* src, uint32_t src_
 
     sum_u32 = vpadalq_u16(sum_u32, sum_u16);
     return sum + vaddvq_u32(sum_u32);
+}
+
+static AOM_FORCE_INLINE uint32x4x2_t sad_eight_neon_dotprod(const uint8_t* src, uint32_t ss, const uint8_t* ref,
+                                                            uint32_t rs, int width, uint32_t height, bool extract) {
+    uint32x4_t sum[8] = {0};
+    for (uint32_t y = 0; y < height; ++y) {
+        for (int x = 0; x < width; x += 16) {
+            const uint8x16_t v = vld1q_u8(src + y * ss + x);
+            if (extract && x + 16 < width) {
+                // Use exact-width loads for the last group to avoid reading past the right border.
+                const uint8x16_t left  = vld1q_u8(ref + y * rs + x);
+                const uint8x16_t right = vld1q_u8(ref + y * rs + x + 16);
+                sad16_neon_dotprod(v, left, &sum[0]);
+                sad16_neon_dotprod(v, vextq_u8(left, right, 1), &sum[1]);
+                sad16_neon_dotprod(v, vextq_u8(left, right, 2), &sum[2]);
+                sad16_neon_dotprod(v, vextq_u8(left, right, 3), &sum[3]);
+                sad16_neon_dotprod(v, vextq_u8(left, right, 4), &sum[4]);
+                sad16_neon_dotprod(v, vextq_u8(left, right, 5), &sum[5]);
+                sad16_neon_dotprod(v, vextq_u8(left, right, 6), &sum[6]);
+                sad16_neon_dotprod(v, vextq_u8(left, right, 7), &sum[7]);
+            } else {
+                for (int k = 0; k < 8; ++k) {
+                    sad16_neon_dotprod(v, vld1q_u8(ref + y * rs + x + k), &sum[k]);
+                }
+            }
+        }
+    }
+    return (uint32x4x2_t){{horizontal_add_4d_u32x4(sum), horizontal_add_4d_u32x4(sum + 4)}};
+}
+
+// Keep the horizontal offset in the low bits to break ties in raster order.
+static AOM_FORCE_INLINE void sad_loop_eight_neon_dotprod(const uint8_t* src, uint32_t ss, const uint8_t* ref,
+                                                         uint32_t rs, uint32_t height, int width, uint64_t* best_sad,
+                                                         int16_t* best_x, int16_t* best_y, uint32_t raw_stride,
+                                                         uint8_t skip_line, int16_t sw, int16_t sh, bool extract) {
+    uint32_t       best = UINT32_MAX;
+    const uint32_t top  = height >= 4 ? height / 2 : height;
+    const int      skip = width == 16 && height <= 16 && skip_line;
+    // Start one above the center SAD so an earlier position can win a tie.
+    if (sw * sh >= 32 && !skip) {
+        const uint8_t* center     = ref + (sh >> 1) * raw_stride + (sw >> 1);
+        uint32x4_t     initial[2] = {0};
+        for (uint32_t y = 0; y < height; ++y) {
+            for (int x = 0; x < width; x += 16) {
+                sad16_neon_dotprod(vld1q_u8(src + y * ss + x), vld1q_u8(center + y * rs + x), &initial[(x / 16) & 1]);
+            }
+        }
+        best = 1 + vaddvq_u32(vaddq_u32(initial[0], initial[1]));
+    }
+    for (int y = skip; y < sh; y += skip + 1) {
+        for (int x = 0; x < sw; x += 8) {
+            const uint8_t* p   = ref + y * raw_stride + x;
+            uint32x4x2_t   sad = sad_eight_neon_dotprod(src, ss, p, rs, width, top, extract);
+            if (!vmaxvq_u32(vcltq_u32(vminq_u32(sad.val[0], sad.val[1]), vdupq_n_u32(best)))) {
+                continue;
+            }
+            if (top < height) {
+                const uint32x4x2_t rest = sad_eight_neon_dotprod(
+                    src + top * ss, ss, p + top * rs, rs, width, height - top, extract);
+                sad.val[0] = vaddq_u32(sad.val[0], rest.val[0]);
+                sad.val[1] = vaddq_u32(sad.val[1], rest.val[1]);
+            }
+            const uint32x4_t lo  = vsliq_n_u32(((uint32x4_t){0, 1, 2, 3}), sad.val[0], 3);
+            const uint32x4_t hi  = vsliq_n_u32(((uint32x4_t){4, 5, 6, 7}), sad.val[1], 3);
+            const uint32_t   key = vminvq_u32(vminq_u32(lo, hi));
+            if ((key >> 3) < best) {
+                best      = key >> 3;
+                *best_sad = best;
+                *best_x   = (int16_t)(x + (key & 7));
+                *best_y   = (int16_t)y;
+                if (best == 0) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+static inline bool sad_loop_fixed_neon_dotprod(uint8_t* src, uint32_t ss, uint8_t* ref, uint32_t rs, uint32_t height,
+                                               uint32_t width, uint64_t* sad, int16_t* x, int16_t* y, uint32_t stride,
+                                               uint8_t skip, int16_t sw, int16_t sh) {
+    const bool groups = !(sw & 7);
+    switch (width) {
+    case 4:
+        svt_sad_loop_kernel4xh_neon_dotprod(src, ss, ref, rs, height, sad, x, y, stride, sw, sh);
+        return true;
+    case 6:
+        svt_sad_loop_kernel6xh_neon_dotprod(src, ss, ref, rs, height, sad, x, y, stride, sw, sh);
+        return true;
+    case 8:
+        svt_sad_loop_kernel8xh_neon(src, ss, ref, rs, height, sad, x, y, stride, sw, sh);
+        return true;
+    case 12:
+        svt_sad_loop_kernel12xh_neon_dotprod(src, ss, ref, rs, height, sad, x, y, stride, sw, sh);
+        return true;
+    case 16:
+        if (groups) {
+            sad_loop_eight_neon_dotprod(src, ss, ref, rs, height, 16, sad, x, y, stride, skip, sw, sh, false);
+        } else {
+            svt_sad_loop_kernel16xh_small_neon_dotprod(src, ss, ref, rs, height, sad, x, y, stride, skip, sw, sh);
+        }
+        return true;
+    case 24:
+        if (groups) {
+            svt_sad_loop_kernel24xh_neon_dotprod(src, ss, ref, rs, height, sad, x, y, stride, sw, sh);
+        } else {
+            svt_sad_loop_kernel24xh_small_neon_dotprod(src, ss, ref, rs, height, sad, x, y, stride, sw, sh);
+        }
+        return true;
+    case 32:
+        if (groups) {
+            if (height <= 16) {
+                sad_loop_eight_neon_dotprod(src, ss, ref, rs, height, 32, sad, x, y, stride, skip, sw, sh, true);
+            } else {
+                sad_loop_eight_neon_dotprod(src, ss, ref, rs, height, 32, sad, x, y, stride, skip, sw, sh, false);
+            }
+        } else {
+            svt_sad_loop_kernel32xh_small_neon_dotprod(src, ss, ref, rs, height, sad, x, y, stride, sw, sh);
+        }
+        return true;
+    case 48:
+        if (groups) {
+            svt_sad_loop_kernel48xh_neon_dotprod(src, ss, ref, rs, height, sad, x, y, stride, sw, sh);
+        } else {
+            svt_sad_loop_kernel48xh_small_neon_dotprod(src, ss, ref, rs, height, sad, x, y, stride, sw, sh);
+        }
+        return true;
+    case 64:
+        if (groups) {
+            sad_loop_eight_neon_dotprod(src, ss, ref, rs, height, 64, sad, x, y, stride, skip, sw, sh, false);
+        } else {
+            svt_sad_loop_kernel64xh_small_neon_dotprod(src, ss, ref, rs, height, sad, x, y, stride, sw, sh);
+        }
+        return true;
+    default:
+        return false;
+    }
 }
 
 #endif // COMPUTE_SAD_NEON_DOTPROD_H

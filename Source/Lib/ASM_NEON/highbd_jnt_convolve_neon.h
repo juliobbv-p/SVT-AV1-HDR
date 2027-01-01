@@ -21,132 +21,94 @@
 #include "definitions.h"
 #include "mem_neon.h"
 
-#define ROUND_SHIFT 2 * FILTER_BITS - ROUND0_BITS - COMPOUND_ROUND1_BITS
+#define ROUND_SHIFT (2 * FILTER_BITS - ROUND0_BITS - COMPOUND_ROUND1_BITS)
+
+#define HBD10_CMP_OFFSET (3 << (10 + ROUND_SHIFT - 1))
+
+static inline int highbd_compound_offset(int bd) {
+    return 3 << (bd + ROUND_SHIFT - 1);
+}
+
+// The positive weights sum to 1 << DIST_PRECISION_BITS.
+static AOM_FORCE_INLINE uint16x4_t highbd_weighted_avg_4(uint16x4_t a, uint16x4_t b, const ConvolveParams* weights) {
+    const uint32x4_t fwd = vmull_n_u16(b, weights->fwd_offset);
+    return vshrn_n_u32(vmlal_n_u16(fwd, a, weights->bck_offset), DIST_PRECISION_BITS);
+}
+
+// Halve before adding to avoid overflow. Saturating subtraction clips at zero.
+static AOM_FORCE_INLINE uint16x4_t highbd_blend_4(uint16x4_t a, uint16x4_t b, int bd, const ConvolveParams* weights) {
+    uint16x4_t avg;
+    if (weights) {
+        avg = highbd_weighted_avg_4(a, b, weights);
+    } else {
+        avg = vhadd_u16(a, b);
+    }
+    const uint16x4_t off = vdup_n_u16(highbd_compound_offset(bd) - (1 << (ROUND_SHIFT - 1)));
+    return vmin_u16(vshr_n_u16(vqsub_u16(avg, off), ROUND_SHIFT), vdup_n_u16((1 << bd) - 1));
+}
+
+static AOM_FORCE_INLINE uint16x4_t highbd_avg_4(uint16x4_t a, const uint16_t* b, int bd) {
+    return highbd_blend_4(a, vld1_u16(b), bd, NULL);
+}
+
+static AOM_FORCE_INLINE uint16x8_t highbd_blend_8(uint16x8_t a, uint16x8_t b, int bd, const ConvolveParams* weights) {
+    uint16x8_t avg;
+    if (weights) {
+        avg = vcombine_u16(highbd_weighted_avg_4(vget_low_u16(a), vget_low_u16(b), weights),
+                           highbd_weighted_avg_4(vget_high_u16(a), vget_high_u16(b), weights));
+    } else {
+        avg = vhaddq_u16(a, b);
+    }
+    const uint16x8_t off = vdupq_n_u16(highbd_compound_offset(bd) - (1 << (ROUND_SHIFT - 1)));
+    return vminq_u16(vshrq_n_u16(vqsubq_u16(avg, off), ROUND_SHIFT), vdupq_n_u16((1 << bd) - 1));
+}
+
+static AOM_FORCE_INLINE uint16x8_t highbd_avg_8(uint16x8_t a, const uint16_t* b, int bd) {
+    return highbd_blend_8(a, vld1q_u16(b), bd, NULL);
+}
+
+// Promote a full-pel predictor to compound precision in registers.
+static AOM_FORCE_INLINE void highbd_compound_avg(const uint16_t* src, int ss, const uint16_t* ref, int rs,
+                                                 uint16_t* dst, int ds, int w, int h, int bd, bool fullpel,
+                                                 const ConvolveParams* weights) {
+    for (int y = 0; y < h; y++) {
+        if (w == 4) {
+            uint16x4_t v = vld1_u16(src + y * ss);
+            if (fullpel) {
+                v = vadd_u16(vshl_n_u16(v, ROUND_SHIFT), vdup_n_u16(highbd_compound_offset(bd)));
+            }
+            vst1_u16(dst + y * ds, ref ? highbd_blend_4(v, vld1_u16(ref + y * rs), bd, weights) : v);
+        } else {
+            for (int x = 0; x < w; x += 8) {
+                uint16x8_t v = vld1q_u16(src + y * ss + x);
+                if (fullpel) {
+                    v = vaddq_u16(vshlq_n_u16(v, ROUND_SHIFT), vdupq_n_u16(highbd_compound_offset(bd)));
+                }
+                vst1q_u16(dst + y * ds + x, ref ? highbd_blend_8(v, vld1q_u16(ref + y * rs + x), bd, weights) : v);
+            }
+        }
+    }
+}
 
 static inline void highbd_comp_avg_neon(const uint16_t* src_ptr, int src_stride, uint16_t* dst_ptr, int dst_stride,
-                                        int w, int h, ConvolveParams* conv_params, const int bd) {
-    const int offset_bits = bd + 2 * FILTER_BITS - ROUND0_BITS;
-    const int offset = (1 << (offset_bits - COMPOUND_ROUND1_BITS)) + (1 << (offset_bits - COMPOUND_ROUND1_BITS - 1));
-
-    CONV_BUF_TYPE*   ref_ptr    = conv_params->dst;
-    const int        ref_stride = conv_params->dst_stride;
-    const uint16x4_t offset_vec = vdup_n_u16((uint16_t)offset);
-    const uint16x8_t max        = vdupq_n_u16((1 << bd) - 1);
-
-    if (w == 4) {
-        do {
-            const uint16x4_t src = vld1_u16(src_ptr);
-            const uint16x4_t ref = vld1_u16(ref_ptr);
-
-            uint16x4_t avg = vhadd_u16(src, ref);
-            int32x4_t  d0  = vreinterpretq_s32_u32(vsubl_u16(avg, offset_vec));
-
-            uint16x4_t d0_u16 = vqrshrun_n_s32(d0, ROUND_SHIFT);
-            d0_u16            = vmin_u16(d0_u16, vget_low_u16(max));
-
-            vst1_u16(dst_ptr, d0_u16);
-
-            src_ptr += src_stride;
-            ref_ptr += ref_stride;
-            dst_ptr += dst_stride;
-        } while (--h != 0);
-    } else {
-        do {
-            int             width = w;
-            const uint16_t* src   = src_ptr;
-            const uint16_t* ref   = ref_ptr;
-            uint16_t*       dst   = dst_ptr;
-            do {
-                const uint16x8_t s = vld1q_u16(src);
-                const uint16x8_t r = vld1q_u16(ref);
-
-                uint16x8_t avg   = vhaddq_u16(s, r);
-                int32x4_t  d0_lo = vreinterpretq_s32_u32(vsubl_u16(vget_low_u16(avg), offset_vec));
-                int32x4_t  d0_hi = vreinterpretq_s32_u32(vsubl_u16(vget_high_u16(avg), offset_vec));
-
-                uint16x8_t d0 = vcombine_u16(vqrshrun_n_s32(d0_lo, ROUND_SHIFT), vqrshrun_n_s32(d0_hi, ROUND_SHIFT));
-                d0            = vminq_u16(d0, max);
-                vst1q_u16(dst, d0);
-
-                src += 8;
-                ref += 8;
-                dst += 8;
-                width -= 8;
-            } while (width != 0);
-
-            src_ptr += src_stride;
-            ref_ptr += ref_stride;
-            dst_ptr += dst_stride;
-        } while (--h != 0);
-    }
+                                        int w, int h, ConvolveParams* conv_params, int bd) {
+    highbd_compound_avg(
+        src_ptr, src_stride, conv_params->dst, conv_params->dst_stride, dst_ptr, dst_stride, w, h, bd, false, NULL);
 }
 
 static inline void highbd_jnt_comp_avg_neon(const uint16_t* src_ptr, int src_stride, uint16_t* dst_ptr, int dst_stride,
                                             int w, int h, ConvolveParams* conv_params, const int bd) {
-    const int offset_bits = bd + 2 * FILTER_BITS - ROUND0_BITS;
-    const int offset = (1 << (offset_bits - COMPOUND_ROUND1_BITS)) + (1 << (offset_bits - COMPOUND_ROUND1_BITS - 1));
-
-    CONV_BUF_TYPE*   ref_ptr    = conv_params->dst;
-    const int        ref_stride = conv_params->dst_stride;
-    const uint32x4_t offset_vec = vdupq_n_u32(offset);
-    const uint16x8_t max        = vdupq_n_u16((1 << bd) - 1);
-    uint16x4_t       fwd_offset = vdup_n_u16(conv_params->fwd_offset);
-    uint16x4_t       bck_offset = vdup_n_u16(conv_params->bck_offset);
-
-    // Weighted averaging
-    if (w == 4) {
-        do {
-            const uint16x4_t src = vld1_u16(src_ptr);
-            const uint16x4_t ref = vld1_u16(ref_ptr);
-
-            uint32x4_t wtd_avg = vmull_u16(ref, fwd_offset);
-            wtd_avg            = vmlal_u16(wtd_avg, src, bck_offset);
-            wtd_avg            = vshrq_n_u32(wtd_avg, DIST_PRECISION_BITS);
-            int32x4_t d0       = vreinterpretq_s32_u32(vsubq_u32(wtd_avg, offset_vec));
-
-            uint16x4_t d0_u16 = vqrshrun_n_s32(d0, ROUND_SHIFT);
-            d0_u16            = vmin_u16(d0_u16, vget_low_u16(max));
-
-            vst1_u16(dst_ptr, d0_u16);
-
-            src_ptr += src_stride;
-            dst_ptr += dst_stride;
-            ref_ptr += ref_stride;
-        } while (--h != 0);
-    } else {
-        do {
-            int             width = w;
-            const uint16_t* src   = src_ptr;
-            const uint16_t* ref   = ref_ptr;
-            uint16_t*       dst   = dst_ptr;
-            do {
-                const uint16x8_t s = vld1q_u16(src);
-                const uint16x8_t r = vld1q_u16(ref);
-
-                uint32x4_t wtd_avg0 = vmull_u16(vget_low_u16(r), fwd_offset);
-                wtd_avg0            = vmlal_u16(wtd_avg0, vget_low_u16(s), bck_offset);
-                wtd_avg0            = vshrq_n_u32(wtd_avg0, DIST_PRECISION_BITS);
-                int32x4_t d0        = vreinterpretq_s32_u32(vsubq_u32(wtd_avg0, offset_vec));
-
-                uint32x4_t wtd_avg1 = vmull_u16(vget_high_u16(r), fwd_offset);
-                wtd_avg1            = vmlal_u16(wtd_avg1, vget_high_u16(s), bck_offset);
-                wtd_avg1            = vshrq_n_u32(wtd_avg1, DIST_PRECISION_BITS);
-                int32x4_t d1        = vreinterpretq_s32_u32(vsubq_u32(wtd_avg1, offset_vec));
-
-                uint16x8_t d01 = vcombine_u16(vqrshrun_n_s32(d0, ROUND_SHIFT), vqrshrun_n_s32(d1, ROUND_SHIFT));
-                d01            = vminq_u16(d01, max);
-                vst1q_u16(dst, d01);
-
-                src += 8;
-                ref += 8;
-                dst += 8;
-                width -= 8;
-            } while (width != 0);
-            src_ptr += src_stride;
-            dst_ptr += dst_stride;
-            ref_ptr += ref_stride;
-        } while (--h != 0);
-    }
+    highbd_compound_avg(src_ptr,
+                        src_stride,
+                        conv_params->dst,
+                        conv_params->dst_stride,
+                        dst_ptr,
+                        dst_stride,
+                        w,
+                        h,
+                        bd,
+                        false,
+                        conv_params);
 }
 
 #endif // HIGHBD_JNT_CONVOLVE_NEON_H_

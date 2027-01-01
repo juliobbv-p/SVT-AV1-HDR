@@ -2377,12 +2377,7 @@ void svt_aom_dr_predictor(uint8_t* dst, ptrdiff_t stride, TxSize tx_size, const 
 }
 
 void filter_intra_edge_corner(uint8_t* p_above, uint8_t* p_left) {
-    const int32_t kernel[3] = {5, 6, 5};
-
-    int32_t s   = (p_left[0] * kernel[0]) + (p_above[-1] * kernel[1]) + (p_above[0] * kernel[2]);
-    s           = (s + 8) >> 4;
-    p_above[-1] = (uint8_t)s;
-    p_left[-1]  = (uint8_t)s;
+    p_above[-1] = p_left[-1] = (uint8_t)svt_aom_filtered_intra_corner(p_left[0], p_above[-1], p_above[0]);
 }
 
 // Directional prediction, zone 1: 0 < angle < 90
@@ -2501,70 +2496,7 @@ void svt_av1_filter_intra_edge_high_c(uint16_t* p, int32_t sz, int32_t strength)
         p[i] = (uint16_t)s;
     }
 }
-
-void filter_intra_edge_corner_high(uint16_t* p_above, uint16_t* p_left) {
-    const int32_t kernel[3] = {5, 6, 5};
-
-    int32_t s   = (p_left[0] * kernel[0]) + (p_above[-1] * kernel[1]) + (p_above[0] * kernel[2]);
-    s           = (s + 8) >> 4;
-    p_above[-1] = (uint16_t)s;
-    p_left[-1]  = (uint16_t)s;
-}
 #endif
-
-/*static INLINE*/ BlockSize svt_aom_scale_chroma_bsize(BlockSize bsize, int32_t subsampling_x, int32_t subsampling_y) {
-    BlockSize bs = bsize;
-    switch (bsize) {
-    case BLOCK_4X4:
-        if (subsampling_x == 1 && subsampling_y == 1) {
-            bs = BLOCK_8X8;
-        } else if (subsampling_x == 1) {
-            bs = BLOCK_8X4;
-        } else if (subsampling_y == 1) {
-            bs = BLOCK_4X8;
-        }
-        break;
-    case BLOCK_4X8:
-        if (subsampling_x == 1 && subsampling_y == 1) {
-            bs = BLOCK_8X8;
-        } else if (subsampling_x == 1) {
-            bs = BLOCK_8X8;
-        } else if (subsampling_y == 1) {
-            bs = BLOCK_4X8;
-        }
-        break;
-    case BLOCK_8X4:
-        if (subsampling_x == 1 && subsampling_y == 1) {
-            bs = BLOCK_8X8;
-        } else if (subsampling_x == 1) {
-            bs = BLOCK_8X4;
-        } else if (subsampling_y == 1) {
-            bs = BLOCK_8X8;
-        }
-        break;
-    case BLOCK_4X16:
-        if (subsampling_x == 1 && subsampling_y == 1) {
-            bs = BLOCK_8X16;
-        } else if (subsampling_x == 1) {
-            bs = BLOCK_8X16;
-        } else if (subsampling_y == 1) {
-            bs = BLOCK_4X16;
-        }
-        break;
-    case BLOCK_16X4:
-        if (subsampling_x == 1 && subsampling_y == 1) {
-            bs = BLOCK_16X8;
-        } else if (subsampling_x == 1) {
-            bs = BLOCK_16X4;
-        } else if (subsampling_y == 1) {
-            bs = BLOCK_16X8;
-        }
-        break;
-    default:
-        break;
-    }
-    return bs;
-}
 
 ////////////########...........Recurssive intra prediction starting...........#########
 

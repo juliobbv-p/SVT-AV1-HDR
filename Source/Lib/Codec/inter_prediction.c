@@ -23,16 +23,9 @@
 #define SCALE_SUBPEL_MASK (SCALE_SUBPEL_SHIFTS - 1)
 #define SCALE_EXTRA_BITS (SCALE_SUBPEL_BITS - SUBPEL_BITS)
 
-void svt_aom_pack_block(uint8_t* in8_bit_buffer, uint32_t in8_stride, uint8_t* inn_bit_buffer, uint32_t inn_stride,
-                        uint16_t* out16_bit_buffer, uint32_t out_stride, uint32_t width, uint32_t height) {
-    svt_aom_pack2d_src(
-        in8_bit_buffer, in8_stride, inn_bit_buffer, inn_stride, out16_bit_buffer, out_stride, width, height);
-}
-
-const int             div_mult[32] = {0,    16384, 8192, 5461, 4096, 3276, 2730, 2340, 2048, 1820, 1638,
-                                      1489, 1365,  1260, 1170, 1092, 1024, 963,  910,  862,  819,  780,
-                                      744,  712,   682,  655,  630,  606,  585,  564,  546,  528};
-static WedgeMasksType wedge_masks[BLOCK_SIZES_ALL][2];
+const int div_mult[32] = {0,    16384, 8192, 5461, 4096, 3276, 2730, 2340, 2048, 1820, 1638,
+                          1489, 1365,  1260, 1170, 1092, 1024, 963,  910,  862,  819,  780,
+                          744,  712,   682,  655,  630,  606,  585,  564,  546,  528};
 
 int svt_aom_is_masked_compound_type(COMPOUND_TYPE type) {
     return (type == COMPOUND_WEDGE || type == COMPOUND_DIFFWTD);
@@ -68,107 +61,6 @@ void svt_aom_subtract_block_c(int rows, int cols, int16_t* diff, ptrdiff_t diff_
     }
 }
 
-static void diffwtd_mask(uint8_t* mask, int which_inverse, int mask_base, const uint8_t* src0, int src0_stride,
-                         const uint8_t* src1, int src1_stride, int h, int w) {
-    for (int i = 0; i < h; ++i) {
-        for (int j = 0; j < w; ++j) {
-            int diff        = abs((int)src0[i * src0_stride + j] - (int)src1[i * src1_stride + j]);
-            int m           = clamp(mask_base + (diff / DIFF_FACTOR), 0, AOM_BLEND_A64_MAX_ALPHA);
-            mask[i * w + j] = which_inverse ? AOM_BLEND_A64_MAX_ALPHA - m : m;
-        }
-    }
-}
-
-static AOM_FORCE_INLINE void diffwtd_mask_highbd(uint8_t* mask, int which_inverse, int mask_base, const uint16_t* src0,
-                                                 int src0_stride, const uint16_t* src1, int src1_stride, int h, int w,
-                                                 const unsigned int bd) {
-    assert(bd >= 8);
-    if (bd == 8) {
-        if (which_inverse) {
-            for (int i = 0; i < h; ++i) {
-                for (int j = 0; j < w; ++j) {
-                    int          diff = abs((int)src0[j] - (int)src1[j]) / DIFF_FACTOR;
-                    unsigned int m    = negative_to_zero(mask_base + diff);
-                    m                 = AOMMIN(m, AOM_BLEND_A64_MAX_ALPHA);
-                    mask[j]           = AOM_BLEND_A64_MAX_ALPHA - m;
-                }
-                src0 += src0_stride;
-                src1 += src1_stride;
-                mask += w;
-            }
-        } else {
-            for (int i = 0; i < h; ++i) {
-                for (int j = 0; j < w; ++j) {
-                    int          diff = abs((int)src0[j] - (int)src1[j]) / DIFF_FACTOR;
-                    unsigned int m    = negative_to_zero(mask_base + diff);
-                    m                 = AOMMIN(m, AOM_BLEND_A64_MAX_ALPHA);
-                    mask[j]           = m;
-                }
-                src0 += src0_stride;
-                src1 += src1_stride;
-                mask += w;
-            }
-        }
-    } else {
-        const unsigned int bd_shift = bd - 8;
-        if (which_inverse) {
-            for (int i = 0; i < h; ++i) {
-                for (int j = 0; j < w; ++j) {
-                    int          diff = (abs((int)src0[j] - (int)src1[j]) >> bd_shift) / DIFF_FACTOR;
-                    unsigned int m    = negative_to_zero(mask_base + diff);
-                    m                 = AOMMIN(m, AOM_BLEND_A64_MAX_ALPHA);
-                    mask[j]           = AOM_BLEND_A64_MAX_ALPHA - m;
-                }
-                src0 += src0_stride;
-                src1 += src1_stride;
-                mask += w;
-            }
-        } else {
-            for (int i = 0; i < h; ++i) {
-                for (int j = 0; j < w; ++j) {
-                    int          diff = (abs((int)src0[j] - (int)src1[j]) >> bd_shift) / DIFF_FACTOR;
-                    unsigned int m    = negative_to_zero(mask_base + diff);
-                    m                 = AOMMIN(m, AOM_BLEND_A64_MAX_ALPHA);
-                    mask[j]           = m;
-                }
-                src0 += src0_stride;
-                src1 += src1_stride;
-                mask += w;
-            }
-        }
-    }
-}
-
-void svt_av1_build_compound_diffwtd_mask_highbd_c(uint8_t* mask, DIFFWTD_MASK_TYPE mask_type, const uint8_t* src0,
-                                                  int src0_stride, const uint8_t* src1, int src1_stride, int h, int w,
-                                                  int bd) {
-    switch (mask_type) {
-    case DIFFWTD_38:
-        diffwtd_mask_highbd(mask, 0, 38, (uint16_t*)src0, src0_stride, (uint16_t*)src1, src1_stride, h, w, bd);
-        break;
-    case DIFFWTD_38_INV:
-        diffwtd_mask_highbd(mask, 1, 38, (uint16_t*)src0, src0_stride, (uint16_t*)src1, src1_stride, h, w, bd);
-        break;
-    default:
-        assert(0);
-    }
-}
-
-void svt_av1_build_compound_diffwtd_mask_c(uint8_t* mask, DIFFWTD_MASK_TYPE mask_type, const uint8_t* src0,
-                                           int src0_stride, const uint8_t* src1, int src1_stride, int h, int w) {
-    switch (mask_type) {
-    case DIFFWTD_38:
-        diffwtd_mask(mask, 0, 38, src0, src0_stride, src1, src1_stride, h, w);
-        break;
-    case DIFFWTD_38_INV:
-        diffwtd_mask(mask, 1, 38, src0, src0_stride, src1, src1_stride, h, w);
-        break;
-    default:
-        assert(0);
-    }
-}
-
-// Note: Expect val to be in q4 precision
 static INLINE int32_t scaled_x(int32_t val, const ScaleFactors* sf) {
     const int     off  = (sf->x_scale_fp - (1 << REF_SCALE_SHIFT)) * (1 << (SUBPEL_BITS - 1));
     const int64_t tval = (int64_t)val * sf->x_scale_fp + off;
@@ -1197,7 +1089,6 @@ DECLARE_ALIGNED(256, const InterpKernel, sub_pel_filters_4smooth[SUBPEL_SHIFTS])
                                                                                     {0, 0, 4, 40, 62, 22, 0, 0},
                                                                                     {0, 0, 4, 36, 62, 26, 0, 0},
                                                                                     {0, 0, 2, 34, 62, 30, 0, 0}};
-BlockSize svt_aom_scale_chroma_bsize(BlockSize bsize, int32_t subsampling_x, int32_t subsampling_y);
 
 void convolve_2d_for_intrabc(const uint8_t* src, int src_stride, uint8_t* dst, int dst_stride, int w, int h,
                              int subpel_x_q4, int subpel_y_q4, ConvolveParams* conv_params) {
@@ -1287,139 +1178,79 @@ void svt_inter_predictor_pd0(const uint8_t* src, int32_t src_stride, uint8_t* ds
     }
 }
 
-#if (defined(ARCH_AARCH64) || defined(ARCH_X86_64)) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-bool svt_aom_try_highbd_fullpel_split(const uint8_t* src, const uint8_t* src_2b, int src_stride, uint16_t* dst,
-                                      int dst_stride, int w, int h, const SubpelParams* subpel, ConvolveParams* params,
-                                      int bd) {
-    // Match the unscaled copy dispatch; keep --asm restrictions and uncommon
-    // round configurations on the original pack/convolve path.
-#if defined(ARCH_X86_64)
-    if (svt_av1_highbd_jnt_convolve_2d_copy != svt_av1_highbd_jnt_convolve_2d_copy_avx2) {
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+bool svt_aom_highbd_dual_pred_supported(void) {
+    return svt_av1_highbd_jnt_convolve_2d_copy == svt_av1_highbd_jnt_convolve_2d_copy_neon &&
+        svt_aom_convolveHbd[1][1][0] == svt_av1_highbd_convolve_2d_sr_neon &&
+        svt_aom_convolveHbd[0][1][0] == svt_av1_highbd_convolve_y_sr_neon &&
+        svt_aom_convolveHbd[1][0][0] == svt_av1_highbd_convolve_x_sr_neon &&
+        svt_aom_convolveHbd[1][0][1] == svt_av1_highbd_jnt_convolve_x_neon;
+}
+
+void svt_aom_inter_predictor_light_pd1_packed(const uint16_t* src16, int32_t src_stride, uint16_t* dst,
+                                              int32_t dst_stride, int32_t w, int32_t h, InterpFilters interp_filters,
+                                              SubpelParams* subpel_params, ConvolveParams* conv_params) {
+    InterpFilterParams filter_params_x, filter_params_y;
+    av1_get_convolve_filter_params(interp_filters, &filter_params_x, &filter_params_y, w, h);
+    SubpelParams sp = *subpel_params;
+    revert_scale_extra_bits(&sp);
+    svt_aom_convolveHbd[sp.subpel_x != 0][sp.subpel_y != 0][conv_params->is_compound]((uint16_t*)src16,
+                                                                                      src_stride,
+                                                                                      dst,
+                                                                                      dst_stride,
+                                                                                      w,
+                                                                                      h,
+                                                                                      &filter_params_x,
+                                                                                      &filter_params_y,
+                                                                                      sp.subpel_x,
+                                                                                      sp.subpel_y,
+                                                                                      conv_params,
+                                                                                      EB_TEN_BIT);
+}
+
+// Round the two vertical outputs separately to avoid double rounding the final pixels.
+bool svt_aom_inter_predictor_light_pd1_dual(const uint16_t* src, int src_stride, uint16_t* dst, uint16_t* cmp, int w,
+                                            int h, InterpFilters interp_filters, const SubpelParams* subpel_params) {
+    assert(!has_scale(subpel_params->xs, subpel_params->ys));
+    assert(subpel_params->subpel_x || subpel_params->subpel_y);
+    if (w < 4 || h < 4 || (h & 3) || (w != 4 && (w & 7))) {
         return false;
     }
-#else
-    if (svt_av1_highbd_jnt_convolve_2d_copy != svt_av1_highbd_jnt_convolve_2d_copy_neon) {
+    InterpFilterParams filter_params_x, filter_params_y;
+    av1_get_convolve_filter_params(interp_filters, &filter_params_x, &filter_params_y, w, h);
+    if (filter_params_x.taps != SUBPEL_TAPS || filter_params_y.taps != SUBPEL_TAPS) {
         return false;
     }
-#endif
-    if (bd != EB_TEN_BIT || !src_2b || subpel->subpel_x || subpel->subpel_y || has_scale(subpel->xs, subpel->ys) ||
-        !(w == 2 || w == 4 || (w > 0 && !(w & 7))) || h <= 0) {
-        return false;
+    SubpelParams sp = *subpel_params;
+    revert_scale_extra_bits(&sp);
+    if (sp.subpel_x && sp.subpel_y) {
+        return svt_aom_highbd_10_convolve_2d_sr_dual_neon(
+            src, src_stride, dst, w, cmp, w, w, h, &filter_params_x, &filter_params_y, sp.subpel_x, sp.subpel_y);
     }
-    if (params->is_compound && (params->round_0 != ROUND0_BITS || params->round_1 != COMPOUND_ROUND1_BITS)) {
-        return false;
+    if (sp.subpel_y) {
+        return svt_aom_highbd_10_convolve_y_sr_dual_neon(
+            src, src_stride, dst, w, cmp, w, w, h, &filter_params_y, sp.subpel_y);
     }
-    if (params->do_average && params->use_jnt_comp_avg &&
-        (params->fwd_offset < 0 || params->bck_offset < 0 || params->fwd_offset + params->bck_offset != 16)) {
-        return false;
-    }
-#if defined(ARCH_X86_64)
-#if EN_AVX512_SUPPORT
-    if (w >= 32 && svt_pack2d_16_bit_src_mul4 == svt_enc_msb_pack2d_avx512) {
-        svt_aom_highbd_10_fullpel_split_avx512(src, src_stride, src_2b, src_stride, dst, dst_stride, w, h, params);
-        return true;
-    }
-#endif
-    svt_aom_highbd_10_fullpel_split_avx2(src, src_stride, src_2b, src_stride, dst, dst_stride, w, h, params);
-#else
-    svt_aom_highbd_10_fullpel_split_neon(src, src_stride, src_2b, src_stride, dst, dst_stride, w, h, params);
-#endif
+    svt_aom_highbd_10_convolve_x_sr_dual_neon(src, src_stride, dst, w, cmp, w, w, h, &filter_params_x, sp.subpel_x);
     return true;
 }
 #endif
 
-void svt_inter_predictor_light_pd1(uint8_t* src, uint8_t* src_2b, int32_t src_stride, uint8_t* dst, int32_t dst_stride,
-                                   int32_t w, int32_t h, InterpFilters interp_filters, SubpelParams* subpel_params,
+void svt_inter_predictor_light_pd1(uint8_t* src, int32_t src_stride, uint8_t* dst, int32_t dst_stride, int32_t w,
+                                   int32_t h, InterpFilters interp_filters, SubpelParams* subpel_params,
                                    ConvolveParams* conv_params, int32_t bd) {
-#if (defined(ARCH_AARCH64) || defined(ARCH_X86_64)) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-    if (svt_aom_try_highbd_fullpel_split(
-            src, src_2b, src_stride, (uint16_t*)dst, dst_stride, w, h, subpel_params, conv_params, bd)) {
-        return;
-    }
-#endif
-
     InterpFilterParams filter_params_x, filter_params_y;
     av1_get_convolve_filter_params(interp_filters, &filter_params_x, &filter_params_y, w, h);
     const int32_t is_scaled = has_scale(subpel_params->xs, subpel_params->ys);
 
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     if (bd > EB_EIGHT_BIT) {
-        // for super-res, the reference frame block might be 2x than predictor in maximum
-        // for reference scaling, it might be 4x since both width and height is scaled 2x
-        // should pack enough buffer for scaled reference
-        DECLARE_ALIGNED(16, uint16_t, src16[PACKED_BUFFER_SIZE * 4]);
-        int32_t src_stride16;
-        // pack the reference into temp 16bit buffer
-        uint8_t  offset_x       = INTERPOLATION_OFFSET;
-        uint8_t  offset_y       = INTERPOLATION_OFFSET;
-        uint32_t packed_extra_x = 2 * offset_x;
-#if defined(ARCH_AARCH64) || defined(ARCH_X86_64)
-        const bool compound = conv_params->is_compound;
-#if defined(ARCH_X86_64)
-        const aom_highbd_convolve_fn_t filter = svt_aom_convolveHbd[1][1][compound];
-        const bool                     compact_filter =
-#if EN_AVX512_SUPPORT
-            filter == (compound ? svt_av1_highbd_jnt_convolve_2d_avx512 : svt_av1_highbd_convolve_2d_sr_avx512) ||
-#endif
-            filter == (compound ? svt_av1_highbd_jnt_convolve_2d_avx2 : svt_av1_highbd_convolve_2d_sr_avx2);
-        // The AVX2 horizontal load uses three left and five right samples.
-        const int left_border = 3;
-#else
-        const bool compact_filter = svt_aom_convolveHbd[1][1][compound] ==
-            (compound ? svt_av1_highbd_jnt_convolve_2d_neon : svt_av1_highbd_convolve_2d_sr_neon);
-        const int left_border = 4;
-#endif
-        const bool use_compact = compact_filter && !is_scaled && bd == EB_TEN_BIT && w >= 8 && !(w & 7) && h >= 4 &&
-            !(h & 3) && filter_params_x.taps == SUBPEL_TAPS && filter_params_y.taps == SUBPEL_TAPS &&
-            (subpel_params->subpel_x >> SCALE_EXTRA_BITS) && (subpel_params->subpel_y >> SCALE_EXTRA_BITS);
-        if (use_compact) {
-            offset_x       = left_border;
-            offset_y       = 4;
-            packed_extra_x = 8;
-        }
-#endif
-        uint32_t width_scale  = 1;
-        uint32_t height_scale = 1;
-        if (is_scaled) {
-            width_scale  = subpel_params->xs != SCALE_SUBPEL_SHIFTS ? 2 : 1;
-            height_scale = subpel_params->ys != SCALE_SUBPEL_SHIFTS ? 2 : 1;
-        }
-        // optimize stride from MAX_SB_SIZE to bwidth to minimum the block buffer size
-        src_stride16 = w * width_scale + packed_extra_x;
-        // 16-byte align of src16
-        if (src_stride16 % 8) {
-            src_stride16 = ALIGN_POWER_OF_TWO(src_stride16, 3);
-        }
-
-#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-        if (use_compact) {
-            svt_enc_msb_pack2d_neon(src - offset_x - offset_y * src_stride,
-                                    src_stride,
-                                    src_2b - offset_x - offset_y * src_stride,
-                                    src16,
-                                    src_stride,
-                                    src_stride16,
-                                    w + 2 * offset_x,
-                                    h + 2 * offset_y);
-        } else {
-#endif
-            svt_aom_pack_block(src - offset_x - (offset_y * src_stride),
-                               src_stride,
-                               src_2b - offset_x - (offset_y * src_stride),
-                               src_stride,
-                               src16,
-                               src_stride16,
-                               w * width_scale + packed_extra_x,
-                               h * height_scale + (offset_y << 1));
-#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
-        }
-#endif
-        uint16_t* src_10b = src16 + offset_x + (offset_y * src_stride16);
+        uint16_t* src_10b = (uint16_t*)src;
         uint16_t* dst16   = (uint16_t*)dst;
 
         if (is_scaled) {
             svt_av1_highbd_convolve_2d_scale(src_10b,
-                                             src_stride16,
+                                             src_stride,
                                              dst16,
                                              dst_stride,
                                              w,
@@ -1436,7 +1267,7 @@ void svt_inter_predictor_light_pd1(uint8_t* src, uint8_t* src_2b, int32_t src_st
             SubpelParams sp = *subpel_params;
             revert_scale_extra_bits(&sp);
             svt_aom_convolveHbd[sp.subpel_x != 0][sp.subpel_y != 0][conv_params->is_compound](src_10b,
-                                                                                              src_stride16,
+                                                                                              src_stride,
                                                                                               dst16,
                                                                                               dst_stride,
                                                                                               w,
@@ -1451,7 +1282,6 @@ void svt_inter_predictor_light_pd1(uint8_t* src, uint8_t* src_2b, int32_t src_st
     } else
 #else
     UNUSED(bd);
-    UNUSED(src_2b);
 #endif
     {
         if (is_scaled) {
@@ -1614,10 +1444,23 @@ void svt_highbd_inter_predictor(const uint16_t* src, int32_t src_stride, uint16_
     }
 }
 
-#define USE_PRECOMPUTED_WEDGE_SIGN 1
-#define USE_PRECOMPUTED_WEDGE_MASK 1
+// Angles are measured counterclockwise from horizontal.
+typedef enum WedgeDirectionType {
+    WEDGE_HORIZONTAL = 0,
+    WEDGE_VERTICAL   = 1,
+    WEDGE_OBLIQUE27  = 2,
+    WEDGE_OBLIQUE63  = 3,
+    WEDGE_OBLIQUE117 = 4,
+    WEDGE_OBLIQUE153 = 5,
+} WedgeDirectionType;
 
-#if USE_PRECOMPUTED_WEDGE_MASK
+// Each entry gives the direction and the horizontal and vertical offsets.
+typedef struct WedgeCodeType {
+    WedgeDirectionType direction;
+    int32_t            x_offset;
+    int32_t            y_offset;
+} WedgeCodeType;
+
 static const uint8_t wedge_primary_oblique_odd[MASK_PRIMARY_SIZE] = {
     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
     0,  0,  0,  0,  0,  0,  1,  2,  6,  18, 37, 53, 60, 63, 64, 64, 64, 64, 64, 64, 64, 64,
@@ -1632,405 +1475,6 @@ static const uint8_t wedge_primary_vertical[MASK_PRIMARY_SIZE] = {
     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
     0,  0,  0,  0,  0,  0,  0,  2,  7,  21, 43, 57, 62, 64, 64, 64, 64, 64, 64, 64, 64, 64,
     64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
-};
-
-DECLARE_ALIGNED(16, static uint8_t, wedge_signflip_lookup[BLOCK_SIZES_ALL][MAX_WEDGE_TYPES]) = {
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        0,
-        1,
-    },
-    {
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        0,
-        1,
-    },
-    {
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        0,
-        1,
-    },
-    {
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        0,
-        1,
-    },
-    {
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        0,
-        1,
-    },
-    {
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        0,
-        1,
-    },
-    {
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        0,
-        1,
-    },
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        0,
-        1,
-        0,
-        1,
-        1,
-        1,
-        0,
-        1,
-    },
-    {
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        1,
-        1,
-        1,
-        1,
-        0,
-        1,
-        0,
-        1,
-        0,
-        1,
-    },
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
-    {
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    }, // not used
 };
 
 static const WedgeCodeType wedge_codebook_16_hgtw[16] = {
@@ -2090,233 +1534,107 @@ static const WedgeCodeType wedge_codebook_16_heqw[16] = {
     {WEDGE_OBLIQUE117, 6, 4},
 };
 
-static const WedgeParamsType wedge_params_lookup[BLOCK_SIZES_ALL] = {
-    {0, NULL, NULL, NULL},
-    {0, NULL, NULL, NULL},
-    {0, NULL, NULL, NULL},
-    {4, wedge_codebook_16_heqw, wedge_signflip_lookup[BLOCK_8X8], wedge_masks[BLOCK_8X8]},
-    {4, wedge_codebook_16_hgtw, wedge_signflip_lookup[BLOCK_8X16], wedge_masks[BLOCK_8X16]},
-    {4, wedge_codebook_16_hltw, wedge_signflip_lookup[BLOCK_16X8], wedge_masks[BLOCK_16X8]},
-    {4, wedge_codebook_16_heqw, wedge_signflip_lookup[BLOCK_16X16], wedge_masks[BLOCK_16X16]},
-    {4, wedge_codebook_16_hgtw, wedge_signflip_lookup[BLOCK_16X32], wedge_masks[BLOCK_16X32]},
-    {4, wedge_codebook_16_hltw, wedge_signflip_lookup[BLOCK_32X16], wedge_masks[BLOCK_32X16]},
-    {4, wedge_codebook_16_heqw, wedge_signflip_lookup[BLOCK_32X32], wedge_masks[BLOCK_32X32]},
-    {0, NULL, NULL, NULL},
-    {0, NULL, NULL, NULL},
-    {0, NULL, NULL, NULL},
-    {0, NULL, NULL, NULL},
-    {0, NULL, NULL, NULL},
-    {0, NULL, NULL, NULL},
-    {0, NULL, NULL, NULL},
-    {0, NULL, NULL, NULL},
-    {4, wedge_codebook_16_hgtw, wedge_signflip_lookup[BLOCK_8X32], wedge_masks[BLOCK_8X32]},
-    {4, wedge_codebook_16_hltw, wedge_signflip_lookup[BLOCK_32X8], wedge_masks[BLOCK_32X8]},
-    {0, NULL, NULL, NULL},
-    {0, NULL, NULL, NULL},
+// Each flag complements the corresponding mask in the 16-entry codebook.
+static const struct {
+    const WedgeCodeType* codebook;
+    uint8_t              signflip[MAX_WEDGE_TYPES];
+} wedge_params[BLOCK_SIZES_ALL] = {
+    [BLOCK_8X8]   = {wedge_codebook_16_heqw, {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1}},
+    [BLOCK_8X16]  = {wedge_codebook_16_hgtw, {1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1}},
+    [BLOCK_16X8]  = {wedge_codebook_16_hltw, {1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1}},
+    [BLOCK_16X16] = {wedge_codebook_16_heqw, {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1}},
+    [BLOCK_16X32] = {wedge_codebook_16_hgtw, {1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1}},
+    [BLOCK_32X16] = {wedge_codebook_16_hltw, {1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1}},
+    [BLOCK_32X32] = {wedge_codebook_16_heqw, {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1}},
+    [BLOCK_8X32]  = {wedge_codebook_16_hgtw, {1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1}},
+    [BLOCK_32X8]  = {wedge_codebook_16_hltw, {1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1}},
 };
 
+// Include 4:1 wedges and the smaller chroma blocks used by smooth inter-intra.
+enum {
+    II_LUMA_PIXELS = 8 * 8 + 2 * 8 * 16 + 16 * 16 + 2 * 16 * 32 + 32 * 32,
+    WEDGE_PIXELS   = II_LUMA_PIXELS + 2 * 8 * 32,
+    II_PIXELS      = II_LUMA_PIXELS + 4 * 4 + 2 * 4 * 8,
+};
+
+static uint8_t* wedge_masks[BLOCK_SIZES_ALL][2][MAX_WEDGE_TYPES];
+
 int svt_aom_is_interintra_wedge_used(BlockSize bsize) {
-    return wedge_params_lookup[bsize].bits > 0;
-}
-
-int32_t svt_aom_get_wedge_bits_lookup(BlockSize bsize) {
-    return wedge_params_lookup[bsize].bits;
-}
-
-const uint8_t* svt_aom_get_contiguous_soft_mask(int wedge_index, int wedge_sign, BlockSize bsize) {
-    // masks is a WedgeMasksType* (array of uint8_t*), so this is a pointer; cppcheck misreads the typedef
-    // cppcheck-suppress CastIntegerToAddressAtReturn
-    return wedge_params_lookup[bsize].masks[wedge_sign][wedge_index];
-}
-
-static void aom_convolve_copy_c(const uint8_t* src, ptrdiff_t src_stride, uint8_t* dst, ptrdiff_t dst_stride,
-                                const int16_t* filter_x, int filter_x_stride, const int16_t* filter_y,
-                                int filter_y_stride, int w, int h) {
-    (void)filter_x;
-    (void)filter_x_stride;
-    (void)filter_y;
-    (void)filter_y_stride;
-
-    for (int r = h; r > 0; --r) {
-        svt_memcpy(dst, src, w);
-        src += src_stride;
-        dst += dst_stride;
-    }
-}
-
-static void shift_copy(const uint8_t* src, uint8_t* dst, int shift, int width) {
-    if (shift >= 0) {
-        svt_memcpy(dst + shift, src, width - shift);
-        memset(dst, src[0], shift);
-    } else {
-        shift = -shift;
-        svt_memcpy(dst, src + shift, width - shift);
-        memset(dst + width - shift, src[width - 1], shift);
-    }
+    return wedge_params[bsize].codebook != NULL;
 }
 
 int svt_aom_get_wedge_params_bits(BlockSize bsize) {
-    return wedge_params_lookup[bsize].bits;
+    return svt_aom_is_interintra_wedge_used(bsize) ? 4 : 0;
 }
 
-#endif // USE_PRECOMPUTED_WEDGE_MASK
-
-// [negative][direction]
-DECLARE_ALIGNED(16, static uint8_t, wedge_mask_obl[2][WEDGE_DIRECTIONS][MASK_PRIMARY_SIZE * MASK_PRIMARY_SIZE]);
-
-// 4 * MAX_WEDGE_SQUARE is an easy to compute and fairly tight upper bound
-// on the sum of all mask sizes up to an including MAX_WEDGE_SQUARE.
-DECLARE_ALIGNED(16, static uint8_t, wedge_mask_buf[2 * MAX_WEDGE_TYPES * 4 * MAX_WEDGE_SQUARE]);
-
-static void init_wedge_primary_masks() {
-    const int w      = MASK_PRIMARY_SIZE;
-    const int h      = MASK_PRIMARY_SIZE;
-    const int stride = MASK_PRIMARY_STRIDE;
-    // Note: index [0] stores the primary, and [1] its complement.
-#if USE_PRECOMPUTED_WEDGE_MASK
-    // Generate prototype by shifting the primary
-    int shift = h / 4;
-    for (int i = 0; i < h; i += 2) {
-        shift_copy(
-            wedge_primary_oblique_even, &wedge_mask_obl[0][WEDGE_OBLIQUE63][i * stride], shift, MASK_PRIMARY_SIZE);
-        shift--;
-        shift_copy(
-            wedge_primary_oblique_odd, &wedge_mask_obl[0][WEDGE_OBLIQUE63][(i + 1) * stride], shift, MASK_PRIMARY_SIZE);
-        svt_memcpy(&wedge_mask_obl[0][WEDGE_VERTICAL][i * stride],
-                   wedge_primary_vertical,
-                   MASK_PRIMARY_SIZE * sizeof(wedge_primary_vertical[0]));
-        svt_memcpy(&wedge_mask_obl[0][WEDGE_VERTICAL][(i + 1) * stride],
-                   wedge_primary_vertical,
-                   MASK_PRIMARY_SIZE * sizeof(wedge_primary_vertical[0]));
-    }
-#else
-    static const double smoother_param = 2.85;
-    const int           a[2]           = {2, 1};
-    const double        asqrt          = sqrt(a[0] * a[0] + a[1] * a[1]);
-    for (int i = 0; i < h; i++) {
-        for (int j = 0; j < w; ++j) {
-            int       x                                        = (2 * j + 1 - w);
-            int       y                                        = (2 * i + 1 - h);
-            double    d                                        = (a[0] * x + a[1] * y) / asqrt;
-            const int msk                                      = (int)rint((1.0 + tanh(d / smoother_param)) * 32);
-            wedge_mask_obl[0][WEDGE_OBLIQUE63][i * stride + j] = msk;
-            const int mskx                                     = (int)rint((1.0 + tanh(x / smoother_param)) * 32);
-            wedge_mask_obl[0][WEDGE_VERTICAL][i * stride + j]  = mskx;
-        }
-    }
-#endif // USE_PRECOMPUTED_WEDGE_MASK
-    for (int i = 0; i < h; ++i) {
-        for (int j = 0; j < w; ++j) {
-            const int msk                                      = wedge_mask_obl[0][WEDGE_OBLIQUE63][i * stride + j];
-            wedge_mask_obl[0][WEDGE_OBLIQUE27][j * stride + i] = msk;
-            wedge_mask_obl[0][WEDGE_OBLIQUE117][i * stride + w - 1 - j] =
-                wedge_mask_obl[0][WEDGE_OBLIQUE153][(w - 1 - j) * stride + i] = (1 << WEDGE_WEIGHT_BITS) - msk;
-            wedge_mask_obl[1][WEDGE_OBLIQUE63][i * stride + j] = wedge_mask_obl[1][WEDGE_OBLIQUE27][j * stride + i] =
-                (1 << WEDGE_WEIGHT_BITS) - msk;
-            wedge_mask_obl[1][WEDGE_OBLIQUE117][i * stride + w - 1 - j] =
-                wedge_mask_obl[1][WEDGE_OBLIQUE153][(w - 1 - j) * stride + i] = msk;
-            const int mskx                                      = wedge_mask_obl[0][WEDGE_VERTICAL][i * stride + j];
-            wedge_mask_obl[0][WEDGE_HORIZONTAL][j * stride + i] = mskx;
-            wedge_mask_obl[1][WEDGE_VERTICAL][i * stride + j]   = wedge_mask_obl[1][WEDGE_HORIZONTAL][j * stride + i] =
-                (1 << WEDGE_WEIGHT_BITS) - mskx;
-        }
-    }
+uint8_t* const* svt_aom_get_ii_wedge_masks(BlockSize bsize) {
+    assert(svt_aom_is_interintra_wedge_used(bsize));
+    return wedge_masks[bsize][INTERINTRA_WEDGE_SIGN];
 }
 
-#if !USE_PRECOMPUTED_WEDGE_SIGN
-// If the signs for the wedges for various BLOCK_SIZES are
-// inconsistent flip the sign flag. Do it only once for every
-// wedge codebook.
-static void init_wedge_signs() {
-    memset(wedge_signflip_lookup, 0, sizeof(wedge_signflip_lookup));
+const uint8_t* svt_aom_get_contiguous_soft_mask(int wedge_index, int wedge_sign, BlockSize bsize) {
+    return wedge_masks[bsize][wedge_sign][wedge_index];
+}
+
+#define MAX_MASK_VALUE (1 << WEDGE_WEIGHT_BITS)
+
+// The 63-degree wedge moves left by one sample every two rows.
+static inline int wedge_oblique(int x, int y) {
+    const uint8_t* row   = (y & 1) ? wedge_primary_oblique_odd : wedge_primary_oblique_even;
+    const int      shift = MASK_PRIMARY_SIZE / 4 - ((y + 1) >> 1);
+    return row[clamp(x - shift, 0, MASK_PRIMARY_SIZE - 1)];
+}
+
+static inline int wedge_weight(WedgeDirectionType direction, int x, int y) {
+    switch (direction) {
+    case WEDGE_HORIZONTAL:
+        return wedge_primary_vertical[y];
+    case WEDGE_VERTICAL:
+        return wedge_primary_vertical[x];
+    case WEDGE_OBLIQUE27:
+        return wedge_oblique(y, x);
+    case WEDGE_OBLIQUE63:
+        return wedge_oblique(x, y);
+    case WEDGE_OBLIQUE117:
+        return MAX_MASK_VALUE - wedge_oblique(MASK_PRIMARY_SIZE - 1 - x, y);
+    case WEDGE_OBLIQUE153:
+        return MAX_MASK_VALUE - wedge_oblique(MASK_PRIMARY_SIZE - 1 - y, x);
+    }
+    assert(0);
+    return 0;
+}
+
+void svt_av1_init_wedge_masks(void) {
+    DECLARE_ALIGNED(16, static uint8_t, buf[2 * MAX_WEDGE_TYPES * WEDGE_PIXELS]);
+    uint8_t* dst = buf;
     for (BlockSize bsize = BLOCK_4X4; bsize < BLOCK_SIZES_ALL; ++bsize) {
-        const int               bw           = block_size_wide[bsize];
-        const int               bh           = block_size_high[bsize];
-        const wedge_params_type wedge_params = wedge_params_lookup[bsize];
-        const int               wbits        = wedge_params.bits;
-        const int               wtypes       = 1 << wbits;
-
-        if (wbits) {
-            for (int w = 0; w < wtypes; ++w) {
-                // Get the mask primary, i.e. index [0]
-                const uint8_t* mask = get_wedge_mask_inplace(w, 0, bsize);
-                int            avg  = 0;
-                for (int i = 0; i < bw; ++i) {
-                    avg += mask[i];
-                }
-                for (int i = 1; i < bh; ++i) {
-                    avg += mask[i * MASK_PRIMARY_STRIDE];
-                }
-                avg = (avg + (bw + bh - 1) / 2) / (bw + bh - 1);
-                // Default sign of this wedge is 1 if the average < 32, 0 otherwise.
-                // If default sign is 1:
-                //   If sign requested is 0, we need to flip the sign and return
-                //   the complement i.e. index [1] instead. If sign requested is 1
-                //   we need to flip the sign and return index [0] instead.
-                // If default sign is 0:
-                //   If sign requested is 0, we need to return index [0] the primary
-                //   if sign requested is 1, we need to return the complement index [1]
-                //   instead.
-                wedge_params.signflip[w] = (avg < 32);
-            }
-        }
-    }
-}
-#endif // !USE_PRECOMPUTED_WEDGE_SIGN
-
-static const uint8_t* get_wedge_mask_inplace(int wedge_index, int neg, BlockSize bsize) {
-    const int bh = block_size_high[bsize];
-    const int bw = block_size_wide[bsize];
-
-    assert(wedge_index >= 0 && wedge_index < (1 << svt_aom_get_wedge_bits_lookup(bsize)));
-    const WedgeCodeType* a = wedge_params_lookup[bsize].codebook + wedge_index;
-    int                  woff, hoff;
-    const uint8_t        wsignflip = wedge_params_lookup[bsize].signflip[wedge_index];
-
-    woff = (a->x_offset * bw) >> 3;
-    hoff = (a->y_offset * bh) >> 3;
-    return wedge_mask_obl[neg ^ wsignflip][a->direction] + MASK_PRIMARY_STRIDE * (MASK_PRIMARY_SIZE / 2 - hoff) +
-        MASK_PRIMARY_SIZE / 2 - woff;
-}
-
-static void init_wedge_masks() {
-    uint8_t* dst = wedge_mask_buf;
-    memset(wedge_masks, 0, sizeof(wedge_masks));
-    for (BlockSize bsize = BLOCK_4X4; bsize < BLOCK_SIZES_ALL; ++bsize) {
-        const int              bw           = block_size_wide[bsize];
-        const int              bh           = block_size_high[bsize];
-        const WedgeParamsType* wedge_params = &wedge_params_lookup[bsize];
-        const int              wbits        = wedge_params->bits;
-        const int              wtypes       = 1 << wbits;
-        if (wbits == 0) {
+        if (!svt_aom_is_interintra_wedge_used(bsize)) {
             continue;
         }
-        for (int w = 0; w < wtypes; ++w) {
-            const uint8_t* mask;
-            mask = get_wedge_mask_inplace(w, 0, bsize);
-            aom_convolve_copy_c(mask, MASK_PRIMARY_STRIDE, dst, bw, NULL, 0, NULL, 0, bw, bh);
-            // masks[k][w] is a uint8_t* (WedgeMasksType); cppcheck misreads the typedef
-            // cppcheck-suppress AssignmentAddressToInteger
-            wedge_params->masks[0][w] = dst;
-            dst += bw * bh;
-
-            mask = get_wedge_mask_inplace(w, 1, bsize);
-            aom_convolve_copy_c(mask, MASK_PRIMARY_STRIDE, dst, bw, NULL, 0, NULL, 0, bw, bh);
-            // cppcheck-suppress AssignmentAddressToInteger
-            wedge_params->masks[1][w] = dst;
-            dst += bw * bh;
+        const int w = block_size_wide[bsize];
+        const int h = block_size_high[bsize];
+        for (int k = 0; k < MAX_WEDGE_TYPES; ++k) {
+            const WedgeCodeType* code = &wedge_params[bsize].codebook[k];
+            const int            flip = wedge_params[bsize].signflip[k];
+            const int            x0   = MASK_PRIMARY_SIZE / 2 - ((code->x_offset * w) >> 3);
+            const int            y0   = MASK_PRIMARY_SIZE / 2 - ((code->y_offset * h) >> 3);
+            assert((size_t)(dst - buf) + 2 * w * h <= sizeof(buf));
+            // Store both signs at block stride.
+            wedge_masks[bsize][0][k] = dst;
+            wedge_masks[bsize][1][k] = dst + w * h;
+            uint8_t* mask            = wedge_masks[bsize][flip][k];
+            uint8_t* inverse         = wedge_masks[bsize][!flip][k];
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    const int m        = wedge_weight(code->direction, x0 + x, y0 + y);
+                    mask[y * w + x]    = m;
+                    inverse[y * w + x] = MAX_MASK_VALUE - m;
+                }
+            }
+            dst += 2 * w * h;
         }
-        assert(sizeof(wedge_mask_buf) >= (size_t)(dst - wedge_mask_buf));
     }
-}
-
-// Equation of line: f(x, y) = a[0]*(x - a[2]*w/8) + a[1]*(y - a[3]*h/8) = 0
-void svt_av1_init_wedge_masks(void) {
-    init_wedge_primary_masks();
-#if !USE_PRECOMPUTED_WEDGE_SIGN
-    init_wedge_signs();
-#endif // !USE_PRECOMPUTED_WEDGE_SIGN
-    init_wedge_masks();
+    assert(dst == buf + sizeof(buf));
 }
 
 int svt_aom_is_masked_compound_type(COMPOUND_TYPE type);
@@ -2379,28 +1697,26 @@ static void build_smooth_interintra_mask(uint8_t* mask, int stride, BlockSize pl
     }
 }
 
-// ii_masks stores the actual masks. We use smooth_ii_masks to access ii_masks so that we can index the array
-// directly with the bsize (BlockSize that would be passed when doing the prediction) without using the extra memory
-// to store empty, unused masks for the BLOCK_SIZES that don't allow inter-intra
-static uint8_t  ii_masks[BLOCK_32X32 - BLOCK_4X4 + 1][INTERINTRA_MODES][MAX_INTERINTRA_SB_SQUARE];
 static uint8_t* smooth_ii_masks[BLOCK_SIZES_ALL][INTERINTRA_MODES];
 
-// Initialize the masks used for inter-intra compound blending. Inter-intra is allowed for 8x8-32x32 blocks, but
-// masks must be generated down to 4x4 because of chroma. The stride of each mask is the block width.
 void init_ii_masks(void) {
-    memset(smooth_ii_masks, 0 /*NULL*/, sizeof(smooth_ii_masks));
+    DECLARE_ALIGNED(16, static uint8_t, buf[INTERINTRA_MODES * II_PIXELS]);
+    uint8_t* dst = buf;
     for (BlockSize bsize = BLOCK_4X4; bsize <= BLOCK_32X32; ++bsize) {
-        const int bw = block_size_wide[bsize];
-        for (InterIntraMode ii_mode = II_DC_PRED; ii_mode < INTERINTRA_MODES; ii_mode++) {
-            build_smooth_interintra_mask(ii_masks[bsize - BLOCK_4X4][ii_mode], bw, bsize, ii_mode);
-            smooth_ii_masks[bsize][ii_mode] = ii_masks[bsize - BLOCK_4X4][ii_mode];
+        const int w = block_size_wide[bsize];
+        const int h = block_size_high[bsize];
+        for (InterIntraMode mode = II_DC_PRED; mode < INTERINTRA_MODES; mode++) {
+            assert((size_t)(dst - buf) + w * h <= sizeof(buf));
+            build_smooth_interintra_mask(dst, w, bsize, mode);
+            smooth_ii_masks[bsize][mode] = dst;
+            dst += w * h;
         }
     }
+    assert(dst == buf + sizeof(buf));
 }
 
-// mask stride is block width
-static uint8_t* get_ii_mask(BlockSize bsize, InterIntraMode ii_mode) {
-    return smooth_ii_masks[bsize][ii_mode];
+uint8_t* const* svt_aom_get_ii_masks(BlockSize bsize) {
+    return smooth_ii_masks[bsize];
 }
 
 void svt_aom_combine_interintra_highbd(InterIntraMode mode, uint8_t use_wedge_interintra, uint8_t wedge_index,
@@ -2432,7 +1748,7 @@ void svt_aom_combine_interintra_highbd(InterIntraMode mode, uint8_t use_wedge_in
         return;
     }
 
-    uint8_t* mask = get_ii_mask(plane_bsize, mode);
+    uint8_t* mask = smooth_ii_masks[plane_bsize][mode];
     svt_aom_highbd_blend_a64_mask(
         comppred8, compstride, intrapred8, intrastride, interpred8, interstride, mask, bw, bw, bh, 0, 0, bd);
 }
@@ -2532,8 +1848,6 @@ int svt_av1_skip_u4x4_pred_in_obmc(BlockSize bsize, int dir, int subsampling_x, 
 }
 #endif
 
-#define MAX_MASK_VALUE (1 << WEDGE_WEIGHT_BITS)
-
 /**
  * Computes SSE of a compound predictor constructed from 2 fundamental
  * predictors p0 and p1 using blending with mask.
@@ -2599,7 +1913,7 @@ void svt_aom_combine_interintra(InterIntraMode mode, int8_t use_wedge_interintra
         }
         return;
     } else {
-        uint8_t* mask = get_ii_mask(plane_bsize, mode);
+        uint8_t* mask = smooth_ii_masks[plane_bsize][mode];
         svt_aom_blend_a64_mask(
             comppred, compstride, intrapred, intrastride, interpred, interstride, mask, bw, bw, bh, 0, 0);
     }

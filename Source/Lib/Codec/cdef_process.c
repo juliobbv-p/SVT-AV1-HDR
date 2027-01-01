@@ -35,7 +35,14 @@ static void set_unscaled_input_16bit(PictureControlSet* pcs) {
     EbPictureBufferDesc* output_pic = pcs->input_frame16bit;
     uint16_t             ss_x       = pcs->ppcs->scs->subsampling_x;
     uint16_t             ss_y       = pcs->ppcs->scs->subsampling_y;
-    svt_aom_copy_buffer_info(input_pic, pcs->input_frame16bit);
+    // The packed source is reusable only if the strides match before copying the descriptor.
+    const bool reuse_packed = input_pic->bit_depth != EB_EIGHT_BIT && input_pic == pcs->ppcs->enhanced_pic &&
+        pcs->hbd_md == EB_10_BIT_MD && output_pic->y_stride == input_pic->y_stride &&
+        output_pic->u_stride == input_pic->u_stride && output_pic->v_stride == input_pic->v_stride;
+    svt_aom_copy_buffer_info(input_pic, output_pic);
+    if (reuse_packed) {
+        return;
+    }
     if (input_pic->bit_depth == EB_EIGHT_BIT) {
         svt_aom_convert_pic_8bit_to_16bit(input_pic, output_pic, ss_x, ss_y);
     } else {
@@ -813,6 +820,19 @@ static void finalize_cdef_strengths(PictureParentControlSet* ppcs, bool cdef_ena
 /******************************************************
  * CDEF Kernel
  ******************************************************/
+// Leave room in the queue for the last search task of each picture in flight.
+static int cdef_band_count(const PictureControlSet* pcs) {
+    const SequenceControlSet* scs       = pcs->scs;
+    const int                 max_bands = AOMMIN(MAX_CDEF_BANDS, scs->cdef_process_init_count);
+    if (!SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline) || !pcs->ppcs->is_ref || scs->lp < 3 ||
+        scs->static_config.avif || pcs->row_based_cdef_search || pcs->ppcs->av1_cm->mi_rows < 8 * MI_SIZE_64X64 ||
+        !pcs->ppcs->cdef_level) {
+        return 1;
+    }
+    const int slots = scs->dlf_fifo_init_count / scs->picture_control_set_pool_init_count_child;
+    return AOMMAX(1, AOMMIN(max_bands, AOMMIN(slots, pcs->cdef_segments_total_count)));
+}
+
 EbErrorType svt_aom_cdef_kernel_iter(void* context) {
     CdefContext*     context_ptr = (CdefContext*)context;
     EbObjectWrapper* dlf_results_wrapper;
@@ -825,17 +845,29 @@ EbErrorType svt_aom_cdef_kernel_iter(void* context) {
     Av1Common*               cm          = ppcs->av1_cm;
     FrameHeader*             frm_hdr     = &ppcs->frm_hdr;
 
-    const bool is_16bit     = SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline);
-    const bool cdef_enabled = scs->seq_header.cdef_level && ppcs->cdef_level;
-    const bool search_cdef  = cdef_enabled && svt_aom_cdef_requires_search(&ppcs->cdef_search_ctrls);
-    if (search_cdef) {
-        cdef_seg_search(context_ptr, pcs, scs, dlf_results->segment_index);
-    }
-
-    svt_block_on_mutex(pcs->cdef_search_mutex);
-
-    pcs->tot_seg_searched_cdef++;
-    if (pcs->tot_seg_searched_cdef == pcs->cdef_segments_total_count) {
+    const bool     is_16bit     = SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline);
+    const bool     cdef_enabled = scs->seq_header.cdef_level && ppcs->cdef_level;
+    const bool     search_cdef  = cdef_enabled && svt_aom_cdef_requires_search(&ppcs->cdef_search_ctrls);
+    const uint32_t segments     = pcs->cdef_segments_total_count;
+    const int      bands        = cdef_band_count(pcs);
+    bool           filter       = dlf_results->segment_index >= segments;
+    int            band         = filter ? (int)(dlf_results->segment_index - segments) : 0;
+    if (!filter) {
+        if (search_cdef) {
+            cdef_seg_search(context_ptr, pcs, scs, dlf_results->segment_index);
+        }
+        svt_block_on_mutex(pcs->cdef_search_mutex);
+        const uint32_t count = ++pcs->tot_seg_searched_cdef;
+        if (count < (unsigned)bands) {
+            pcs->cdef_tasks[count - 1] = dlf_results_wrapper;
+        }
+        svt_release_mutex(pcs->cdef_search_mutex);
+        if (count != segments) {
+            if (count >= (unsigned)bands) {
+                svt_release_object(dlf_results_wrapper);
+            }
+            return EB_ErrorNone;
+        }
         pcs->cdef_dist_dev = -1;
         if (cdef_enabled) {
             finish_cdef_search(pcs);
@@ -858,73 +890,92 @@ EbErrorType svt_aom_cdef_kernel_iter(void* context) {
             pcs->cdef_dist_dev = 0;
         } else if (ppcs->enable_restoration || ppcs->is_ref || scs->static_config.recon_enabled ||
                    scs->static_config.stat_report) {
-            svt_av1_cdef_frame(scs, pcs);
+            filter = true;
+            svt_av1_prepare_cdef_frame(scs, pcs, bands);
         }
-
-        //restoration prep
-        bool is_lr = SVT_EFFECTIVE_RESTORATION(ppcs->enable_restoration) && frm_hdr->allow_intrabc == 0;
-        if (is_lr) {
-            svt_av1_loop_restoration_save_boundary_lines(cm->frame_to_show, cm, 1);
-            if (is_16bit) {
-                set_unscaled_input_16bit(pcs);
+        pcs->tot_seg_searched_cdef = 0;
+        for (int n = bands - 1; n > 0; --n) {
+            EbObjectWrapper* task = pcs->cdef_tasks[n - 1];
+            if (filter) {
+                DlfResults* apply    = task->object_ptr;
+                apply->segment_index = segments + n;
+                svt_post_full_object(task);
+            } else {
+                svt_release_object(task);
             }
-        }
-
-        // ------- start: Normative upscaling - super-resolution tool
-        if (frm_hdr->allow_intrabc == 0 && pcs->ppcs->frame_superres_enabled) {
-            svt_av1_superres_upscale_frame(cm, pcs, scs);
-        }
-        if (scs->static_config.resize_mode != RESIZE_NONE) {
-            EbPictureBufferDesc* recon = NULL;
-            svt_aom_get_recon_pic(pcs, &recon, is_16bit);
-            recon->width  = pcs->ppcs->render_width;
-            recon->height = pcs->ppcs->render_height;
-            if (is_lr) {
-                EbPictureBufferDesc* input_pic = is_16bit ? pcs->input_frame16bit : pcs->ppcs->enhanced_unscaled_pic;
-
-                svt_aom_assert_err(pcs->scaled_input_pic == NULL, "pcs_ptr->scaled_input_pic is not desctoried!");
-                EbPictureBufferDesc* scaled_input_pic = NULL;
-                // downscale input picture if recon is resized
-                bool is_resized = recon->width != input_pic->width || recon->height != input_pic->height;
-                if (is_resized) {
-                    superres_params_type spr_params = {recon->width, recon->height, 0};
-                    svt_aom_downscaled_source_buffer_desc_ctor(&scaled_input_pic, input_pic, spr_params);
-                    svt_aom_resize_frame(input_pic,
-                                         scaled_input_pic,
-                                         scs->static_config.encoder_bit_depth,
-                                         av1_num_planes(&scs->seq_header.color_config),
-                                         scs->subsampling_x,
-                                         scs->subsampling_y,
-                                         input_pic->packed_flag,
-                                         PICTURE_BUFFER_DESC_FULL_MASK,
-                                         0); // is_2bcompress
-                    pcs->scaled_input_pic = scaled_input_pic;
-                }
-            }
-        }
-        // ------- end: Normative upscaling - super-resolution tool
-
-        pcs->rest_segments_column_count = is_lr ? scs->rest_segment_column_count : 1;
-        pcs->rest_segments_row_count    = is_lr ? scs->rest_segment_row_count : 1;
-        pcs->rest_segments_total_count  = (uint16_t)(pcs->rest_segments_column_count * pcs->rest_segments_row_count);
-        pcs->tot_seg_searched_rest      = 0;
-        pcs->ppcs->av1_cm->use_boundaries_in_rest_search = scs->use_boundaries_in_rest_search;
-        pcs->rest_extend_flag[0]                         = false;
-        pcs->rest_extend_flag[1]                         = false;
-        pcs->rest_extend_flag[2]                         = false;
-
-        for (uint32_t segment_index = 0; segment_index < pcs->rest_segments_total_count; ++segment_index) {
-            EbObjectWrapper* cdef_results_wrapper;
-            svt_get_empty_object(context_ptr->cdef_output_fifo_ptr, &cdef_results_wrapper);
-            CdefResults* cdef_results   = cdef_results_wrapper->object_ptr;
-            cdef_results->pcs_wrapper   = dlf_results->pcs_wrapper;
-            cdef_results->segment_index = segment_index;
-            svt_post_full_object(cdef_results_wrapper);
         }
     }
-    svt_release_mutex(pcs->cdef_search_mutex);
+    if (filter) {
+        svt_av1_cdef_frame(scs, pcs, bands, band);
+        if (bands > 1) {
+            svt_block_on_mutex(pcs->cdef_search_mutex);
+            const bool last = ++pcs->tot_seg_searched_cdef == (unsigned)bands;
+            svt_release_mutex(pcs->cdef_search_mutex);
+            if (!last) {
+                svt_release_object(dlf_results_wrapper);
+                return EB_ErrorNone;
+            }
+        }
+    }
+    //restoration prep
+    bool is_lr = SVT_EFFECTIVE_RESTORATION(ppcs->enable_restoration) && frm_hdr->allow_intrabc == 0;
+    if (is_lr) {
+        svt_av1_loop_restoration_save_boundary_lines(cm->frame_to_show, cm, 1);
+        if (is_16bit) {
+            set_unscaled_input_16bit(pcs);
+        }
+    }
 
-    // Release Dlf Results
+    // ------- start: Normative upscaling - super-resolution tool
+    if (frm_hdr->allow_intrabc == 0 && pcs->ppcs->frame_superres_enabled) {
+        svt_av1_superres_upscale_frame(cm, pcs, scs);
+    }
+    if (scs->static_config.resize_mode != RESIZE_NONE) {
+        EbPictureBufferDesc* recon = NULL;
+        svt_aom_get_recon_pic(pcs, &recon, is_16bit);
+        recon->width  = pcs->ppcs->render_width;
+        recon->height = pcs->ppcs->render_height;
+        if (is_lr) {
+            EbPictureBufferDesc* input_pic = is_16bit ? pcs->input_frame16bit : pcs->ppcs->enhanced_unscaled_pic;
+
+            svt_aom_assert_err(pcs->scaled_input_pic == NULL, "pcs_ptr->scaled_input_pic is not desctoried!");
+            EbPictureBufferDesc* scaled_input_pic = NULL;
+            // downscale input picture if recon is resized
+            bool is_resized = recon->width != input_pic->width || recon->height != input_pic->height;
+            if (is_resized) {
+                superres_params_type spr_params = {recon->width, recon->height, 0};
+                svt_aom_downscaled_source_buffer_desc_ctor(&scaled_input_pic, input_pic, spr_params);
+                svt_aom_resize_frame(input_pic,
+                                     scaled_input_pic,
+                                     scs->static_config.encoder_bit_depth,
+                                     av1_num_planes(&scs->seq_header.color_config),
+                                     scs->subsampling_x,
+                                     scs->subsampling_y,
+                                     input_pic->packed_flag,
+                                     PICTURE_BUFFER_DESC_FULL_MASK,
+                                     0); // is_2bcompress
+                pcs->scaled_input_pic = scaled_input_pic;
+            }
+        }
+    }
+    // ------- end: Normative upscaling - super-resolution tool
+
+    pcs->rest_segments_column_count = is_lr ? scs->rest_segment_column_count : 1;
+    pcs->rest_segments_row_count    = is_lr ? scs->rest_segment_row_count : 1;
+    pcs->rest_segments_total_count  = (uint16_t)(pcs->rest_segments_column_count * pcs->rest_segments_row_count);
+    pcs->tot_seg_searched_rest      = 0;
+    pcs->rest_extend_flag[0]        = false;
+    pcs->rest_extend_flag[1]        = false;
+    pcs->rest_extend_flag[2]        = false;
+
+    for (uint32_t segment_index = 0; segment_index < pcs->rest_segments_total_count; ++segment_index) {
+        EbObjectWrapper* cdef_results_wrapper;
+        svt_get_empty_object(context_ptr->cdef_output_fifo_ptr, &cdef_results_wrapper);
+        CdefResults* cdef_results   = cdef_results_wrapper->object_ptr;
+        cdef_results->pcs_wrapper   = dlf_results->pcs_wrapper;
+        cdef_results->segment_index = segment_index;
+        svt_post_full_object(cdef_results_wrapper);
+    }
     svt_release_object(dlf_results_wrapper);
 
     return EB_ErrorNone;

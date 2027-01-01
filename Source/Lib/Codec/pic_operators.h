@@ -111,68 +111,25 @@ void svt_aom_pack_2d_pic(EbPictureBufferDesc* input_picture, uint16_t* packed[3]
 void svt_aom_convert_pic_8bit_to_16bit(EbPictureBufferDesc* src_8bit, EbPictureBufferDesc* dst_16bit, uint16_t ss_x,
                                        uint16_t ss_y);
 void svt_aom_copy_buffer_info(EbPictureBufferDesc* src_ptr, EbPictureBufferDesc* dst_ptr);
-void svt_aom_yv12_copy_y_c(const Yv12BufferConfig* src_ybc, Yv12BufferConfig* dst_ybc);
-void svt_aom_yv12_copy_u_c(const Yv12BufferConfig* src_bc, Yv12BufferConfig* dst_bc);
-void svt_aom_yv12_copy_v_c(const Yv12BufferConfig* src_bc, Yv12BufferConfig* dst_bc);
 void svt_aom_pack_highbd_pic(const EbPictureBufferDesc* pic_ptr, uint16_t* buffer_16bit[3], uint32_t ss_x,
                              uint32_t ss_y);
 void svt_aom_unpack_highbd_pic(uint16_t* buffer_highbd[3], EbPictureBufferDesc* pic_ptr, uint32_t ss_x, uint32_t ss_y);
 
-static inline void svt_av1_picture_copy_y(EbPictureBufferDesc* src, uint32_t src_origin_index, EbPictureBufferDesc* dst,
-                                          uint32_t dst_origin_index, uint32_t area_width, uint32_t area_height,
-                                          bool hbd) {
+static inline void svt_av1_picture_copy_plane(Plane plane, EbPictureBufferDesc* src, uint32_t src_origin_index,
+                                              EbPictureBufferDesc* dst, uint32_t dst_origin_index, uint32_t area_width,
+                                              uint32_t area_height, bool hbd) {
     if (hbd) {
-        svt_av1_copy_wxh_16bit((uint16_t*)src->y_buffer + src_origin_index,
-                               src->y_stride,
-                               (uint16_t*)dst->y_buffer + dst_origin_index,
-                               dst->y_stride,
+        svt_av1_copy_wxh_16bit((uint16_t*)src->buffer[plane] + src_origin_index,
+                               src->stride[plane],
+                               (uint16_t*)dst->buffer[plane] + dst_origin_index,
+                               dst->stride[plane],
                                area_height,
                                area_width);
     } else {
-        svt_av1_copy_wxh_8bit(src->y_buffer + src_origin_index,
-                              src->y_stride,
-                              dst->y_buffer + dst_origin_index,
-                              dst->y_stride,
-                              area_height,
-                              area_width);
-    }
-}
-
-static inline void svt_av1_picture_copy_cb(EbPictureBufferDesc* src, uint32_t src_origin_index,
-                                           EbPictureBufferDesc* dst, uint32_t dst_origin_index, uint32_t area_width,
-                                           uint32_t area_height, bool hbd) {
-    if (hbd) {
-        svt_av1_copy_wxh_16bit((uint16_t*)src->u_buffer + src_origin_index,
-                               src->u_stride,
-                               (uint16_t*)dst->u_buffer + dst_origin_index,
-                               dst->u_stride,
-                               area_height,
-                               area_width);
-    } else {
-        svt_av1_copy_wxh_8bit(src->u_buffer + src_origin_index,
-                              src->u_stride,
-                              dst->u_buffer + dst_origin_index,
-                              dst->u_stride,
-                              area_height,
-                              area_width);
-    }
-}
-
-static inline void svt_av1_picture_copy_cr(EbPictureBufferDesc* src, uint32_t src_origin_index,
-                                           EbPictureBufferDesc* dst, uint32_t dst_origin_index, uint32_t area_width,
-                                           uint32_t area_height, bool hbd) {
-    if (hbd) {
-        svt_av1_copy_wxh_16bit((uint16_t*)src->v_buffer + src_origin_index,
-                               src->v_stride,
-                               (uint16_t*)dst->v_buffer + dst_origin_index,
-                               dst->v_stride,
-                               area_height,
-                               area_width);
-    } else {
-        svt_av1_copy_wxh_8bit(src->v_buffer + src_origin_index,
-                              src->v_stride,
-                              dst->v_buffer + dst_origin_index,
-                              dst->v_stride,
+        svt_av1_copy_wxh_8bit(src->buffer[plane] + src_origin_index,
+                              src->stride[plane],
+                              dst->buffer[plane] + dst_origin_index,
+                              dst->stride[plane],
                               area_height,
                               area_width);
     }

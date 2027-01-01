@@ -117,7 +117,6 @@ static INLINE uint16_t tile_height_in_sb(const TilesInfo* tiles, uint16_t row, i
     return (tiles->tile_row_start_mi[row + 1] - tiles->tile_row_start_mi[row]) >> sb_size_log2;
 }
 
-// CDEF publishes the complete tile syntax, REST signals filter completion
 void svt_aom_post_ec_tiles(EbFifo* fifo, EbObjectWrapper* pcs_wrapper, bool cdef_syntax_ready) {
     const PictureControlSet* pcs       = pcs_wrapper->object_ptr;
     const TilesInfo*         tiles     = &pcs->ppcs->av1_cm->tiles_info;
@@ -199,7 +198,8 @@ EbErrorType svt_aom_entropy_coding_kernel_iter(void* context) {
     }
     const uint16_t first_row     = tile->coded_rows;
     uint16_t       end_row       = tile->ready_rows ? tile->ready_rows : tile_height;
-    context_ptr->avif_row_coding = tile->ready_rows != 0;
+    const bool     split         = tile->ready_rows != 0;
+    context_ptr->avif_row_coding = split && scs->static_config.avif;
     svt_release_mutex(pcs->entropy_coding_pic_mutex);
 
     if (!svt_aom_is_pic_skipped(pcs->ppcs)) {
@@ -236,7 +236,7 @@ EbErrorType svt_aom_entropy_coding_kernel_iter(void* context) {
                                        sb_origin_y >> MI_SIZE_LOG2,
                                        sb_origin_x >> MI_SIZE_LOG2);
             }
-            if (context_ptr->avif_row_coding && y_sb_index + 1 == end_row) {
+            if (split && y_sb_index + 1 == end_row) {
                 // Drain rows published during coding before handing the tile back
                 svt_block_on_mutex(pcs->entropy_coding_pic_mutex);
                 tile->coded_rows = end_row;

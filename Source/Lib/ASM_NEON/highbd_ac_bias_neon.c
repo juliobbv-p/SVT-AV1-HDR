@@ -14,6 +14,7 @@
 
 #include "common_dsp_rtcd.h"
 #include "hadamard_path_neon.h"
+#include "psy_energy_cache.h"
 
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
 // Energy-only transform of nonnegative 10-bit pixels. The horizontal stages
@@ -109,44 +110,65 @@ static int32x4_t highbd_psy_energy_16x16_neon(const uint16_t* src, ptrdiff_t src
     return vsubq_s32(satd_energy, dc_energy);
 }
 
-uint64_t svt_psy_distortion_hbd_neon(const uint16_t* input, const uint32_t input_stride, const uint16_t* recon,
-                                     const uint32_t recon_stride, const uint32_t width, const uint32_t height) {
-    uint64_t energy_gap = 0;
+static AOM_FORCE_INLINE int tile_energy(const uint16_t* pixels, uint32_t stride, int size) {
+    return size == 8 ? highbd_psy_energy_8x8_neon(pixels, stride) : highbd_psy_energy_4x4_neon(pixels, stride);
+}
 
-    if (width % 16 == 0 && height % 16 == 0) {
-        int32x4_t energy_gap_16x16 = vdupq_n_s32(0);
-
-        for (uint32_t j = 0; j < height; j += 16) {
-            for (uint32_t i = 0; i < width; i += 16) {
-                const int32x4_t input_energy = highbd_psy_energy_16x16_neon(input + j * input_stride + i, input_stride);
-                const int32x4_t recon_energy = highbd_psy_energy_16x16_neon(recon + j * recon_stride + i, recon_stride);
-
-                energy_gap_16x16 = vabaq_s32(energy_gap_16x16, input_energy, recon_energy);
+// Cache source energy per tile while testing predictors for the same block.
+static AOM_FORCE_INLINE uint64_t energy_gap(const uint16_t* src, uint32_t src_stride, const uint16_t* recon,
+                                            uint32_t recon_stride, uint32_t width, uint32_t height, int32_t* energy,
+                                            bool reuse) {
+    const bool full_tiles = width % 16 == 0 && height % 16 == 0;
+    const int  size       = full_tiles ? 16 : (width >= 8 && height >= 8 ? 8 : 4);
+    int32x4_t  sum        = vdupq_n_s32(0);
+    uint64_t   gap        = 0;
+    for (uint32_t y = 0; y < height; y += size) {
+        for (uint32_t x = 0; x < width; x += size) {
+            const uint16_t* a = src + y * src_stride + x;
+            const uint16_t* b = recon + y * recon_stride + x;
+            if (size == 16) {
+                const int32x4_t source = reuse ? vld1q_s32(energy) : highbd_psy_energy_16x16_neon(a, src_stride);
+                if (energy && !reuse) {
+                    vst1q_s32(energy, source);
+                }
+                sum = vabaq_s32(sum, source, highbd_psy_energy_16x16_neon(b, recon_stride));
+            } else {
+                const int source = reuse ? *energy : tile_energy(a, src_stride, size);
+                if (energy && !reuse) {
+                    *energy = source;
+                }
+                gap += abs(source - tile_energy(b, recon_stride, size));
             }
-        }
-
-        energy_gap += (uint64_t)vaddlvq_s32(energy_gap_16x16);
-
-    } else if (width >= 8 && height >= 8) {
-        for (uint32_t j = 0; j < height; j += 8) {
-            for (uint32_t i = 0; i < width; i += 8) {
-                const int input_energy = highbd_psy_energy_8x8_neon(input + j * input_stride + i, input_stride);
-                const int recon_energy = highbd_psy_energy_8x8_neon(recon + j * recon_stride + i, recon_stride);
-
-                energy_gap += abs(input_energy - recon_energy);
-            }
-        }
-    } else {
-        for (uint32_t j = 0; j < height; j += 4) {
-            for (uint32_t i = 0; i < width; i += 4) {
-                const int input_energy = highbd_psy_energy_4x4_neon(input + j * input_stride + i, input_stride);
-                const int recon_energy = highbd_psy_energy_4x4_neon(recon + j * recon_stride + i, recon_stride);
-
-                energy_gap += abs(input_energy - recon_energy);
+            if (energy) {
+                energy += size == 16 ? 4 : 1;
             }
         }
     }
+    return (size == 16 ? (uint64_t)vaddlvq_s32(sum) : gap) << 2;
+}
 
-    return energy_gap << 2;
+uint64_t svt_psy_distortion_hbd_neon(const uint16_t* input, uint32_t input_stride, const uint16_t* recon,
+                                     uint32_t recon_stride, uint32_t width, uint32_t height) {
+    return energy_gap(input, input_stride, recon, recon_stride, width, height, NULL, false);
+}
+
+uint64_t svt_psy_distortion_hbd_cached_neon(const uint16_t* input, uint32_t input_stride, const uint16_t* recon,
+                                            uint32_t recon_stride, uint32_t width, uint32_t height,
+                                            PsyEnergyCache* cache) {
+    if (cache && (width > 128 || height > 128)) {
+        cache->input = NULL;
+        cache        = NULL;
+    }
+    if (!cache) {
+        return svt_psy_distortion_hbd_neon(input, input_stride, recon, recon_stride, width, height);
+    }
+    if (cache->input == input && cache->stride == input_stride && cache->width == width && cache->height == height) {
+        return energy_gap(input, input_stride, recon, recon_stride, width, height, cache->energy, true);
+    }
+    cache->input  = input;
+    cache->stride = input_stride;
+    cache->width  = width;
+    cache->height = height;
+    return energy_gap(input, input_stride, recon, recon_stride, width, height, cache->energy, false);
 }
 #endif
