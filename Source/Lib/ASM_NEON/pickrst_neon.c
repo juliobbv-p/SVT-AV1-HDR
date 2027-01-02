@@ -1258,6 +1258,11 @@ int64_t svt_av1_lowbd_pixel_proj_error_neon(const uint8_t* src8, int32_t width, 
                                             const uint8_t* dat8, int32_t dat_stride, int32_t* flt0, int32_t flt0_stride,
                                             int32_t* flt1, int32_t flt1_stride, const int32_t xq[2],
                                             const SgrParamsType* params) {
+    if (width < 8) {
+        return svt_av1_lowbd_pixel_proj_error_c(
+            src8, width, height, src_stride, dat8, dat_stride, flt0, flt0_stride, flt1, flt1_stride, xq, params);
+    }
+
     int64x2_t sse_s64 = vdupq_n_s64(0);
 
     if (params->r[0] > 0 && params->r[1] > 0) {

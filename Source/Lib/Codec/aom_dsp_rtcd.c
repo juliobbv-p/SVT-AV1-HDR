@@ -276,6 +276,9 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
     SET_SSE41_AVX2_AVX512(svt_av1_compute_stats_highbd, svt_av1_compute_stats_highbd_c, svt_av1_compute_stats_highbd_sse4_1, svt_av1_compute_stats_highbd_avx2, svt_av1_compute_stats_highbd_avx512);
 #endif
 #if CONFIG_ENABLE_SGRPROJ
+    SET_ONLY_C(svt_av1_selfguided_restoration_pair, svt_av1_selfguided_restoration_pair_c);
+    SET_ONLY_C(svt_av1_prepare_sgrproj, svt_av1_prepare_sgrproj_c);
+    SET_ONLY_C(svt_av1_proj_residual_error, svt_av1_proj_residual_error_c);
     SET_SSE41_AVX2_AVX512(svt_av1_lowbd_pixel_proj_error, svt_av1_lowbd_pixel_proj_error_c, svt_av1_lowbd_pixel_proj_error_sse4_1, svt_av1_lowbd_pixel_proj_error_avx2, svt_av1_lowbd_pixel_proj_error_avx512);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_SSE41_AVX2(svt_av1_highbd_pixel_proj_error, svt_av1_highbd_pixel_proj_error_c, svt_av1_highbd_pixel_proj_error_sse4_1, svt_av1_highbd_pixel_proj_error_avx2);
@@ -710,6 +713,9 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
     SET_NEON_SVE(svt_av1_compute_stats_highbd, svt_av1_compute_stats_highbd_c, svt_av1_compute_stats_highbd_neon, svt_av1_compute_stats_highbd_sve);
 #endif
 #if CONFIG_ENABLE_SGRPROJ
+    SET_NEON(svt_av1_selfguided_restoration_pair, svt_av1_selfguided_restoration_pair_c, svt_av1_selfguided_restoration_pair_neon);
+    SET_NEON(svt_av1_prepare_sgrproj, svt_av1_prepare_sgrproj_c, svt_av1_prepare_sgrproj_neon);
+    SET_NEON(svt_av1_proj_residual_error, svt_av1_proj_residual_error_c, svt_av1_proj_residual_error_neon);
     SET_NEON_SVE(svt_av1_lowbd_pixel_proj_error, svt_av1_lowbd_pixel_proj_error_c, svt_av1_lowbd_pixel_proj_error_neon, svt_av1_lowbd_pixel_proj_error_sve);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_NEON_SVE(svt_av1_highbd_pixel_proj_error, svt_av1_highbd_pixel_proj_error_c, svt_av1_highbd_pixel_proj_error_neon, svt_av1_highbd_pixel_proj_error_sve);
@@ -1183,6 +1189,9 @@ void svt_aom_setup_rtcd_internal(EbCpuFlags flags) {
     SET_ONLY_C(svt_av1_compute_stats_highbd, svt_av1_compute_stats_highbd_c);
 #endif
 #if CONFIG_ENABLE_SGRPROJ
+    SET_ONLY_C(svt_av1_selfguided_restoration_pair, svt_av1_selfguided_restoration_pair_c);
+    SET_ONLY_C(svt_av1_prepare_sgrproj, svt_av1_prepare_sgrproj_c);
+    SET_ONLY_C(svt_av1_proj_residual_error, svt_av1_proj_residual_error_c);
     SET_ONLY_C(svt_av1_lowbd_pixel_proj_error, svt_av1_lowbd_pixel_proj_error_c);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_ONLY_C(svt_av1_highbd_pixel_proj_error, svt_av1_highbd_pixel_proj_error_c);

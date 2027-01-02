@@ -18,6 +18,33 @@ extern "C" {
 #include "definitions.h"
 #include "pic_buffer_desc.h"
 
+typedef struct SgrprojResiduals {
+    int16_t* r0;
+    int16_t* r1;
+    int16_t* diff;
+    int      count; // Zero if the error must be computed from the filter outputs.
+    int      max_delta;
+    int      max_r1;
+} SgrprojResiduals;
+
+typedef struct SgrprojSearch {
+    const uint8_t*       src;
+    const uint8_t*       dat;
+    int                  width;
+    int                  height;
+    int                  src_stride;
+    int                  dat_stride;
+    int                  flt_stride;
+    int32_t*             flt0;
+    int32_t*             flt1;
+    const SgrParamsType* params;
+    bool                 highbd;
+    bool                 refine;
+    SgrprojResiduals     res;
+} SgrprojSearch;
+
+void svt_av1_solve_proj_subspace(double H[2][2], double C[2], int32_t* xq, const SgrParamsType* params);
+
 static INLINE uint8_t find_average(const uint8_t* src, int32_t h_start, int32_t h_end, int32_t v_start, int32_t v_end,
                                    int32_t stride) {
     uint64_t sum = 0;

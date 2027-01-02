@@ -277,6 +277,17 @@ int svt_aom_satd_c(const TranLow *coeff, int length);
 RTCD_EXTERN int(*svt_aom_satd)(const TranLow *coeff, int length);
 int64_t svt_av1_block_error_c(const TranLow *coeff, const TranLow *dqcoeff, intptr_t block_size, int64_t *ssz);
 RTCD_EXTERN int64_t(*svt_av1_block_error)(const TranLow *coeff, const TranLow *dqcoeff, intptr_t block_size, int64_t *ssz);
+void svt_av1_selfguided_restoration_pair_c(const uint8_t* dat, int width, int height, int stride, int32_t* flt0,
+                                           int32_t* flt1, int32_t* next0, int32_t* next1, int flt_stride,
+                                           int ep, int next_ep, int bit_depth, int highbd);
+RTCD_EXTERN void (*svt_av1_selfguided_restoration_pair)(const uint8_t* dat, int width, int height, int stride,
+                                                         int32_t* flt0, int32_t* flt1, int32_t* next0, int32_t* next1,
+                                                         int flt_stride, int ep, int next_ep, int bit_depth, int highbd);
+struct SgrprojSearch;
+void svt_av1_prepare_sgrproj_c(struct SgrprojSearch* search, int32_t* xq);
+RTCD_EXTERN void (*svt_av1_prepare_sgrproj)(struct SgrprojSearch* search, int32_t* xq);
+int64_t svt_av1_proj_residual_error_c(const struct SgrprojSearch* search, const int32_t* xq);
+RTCD_EXTERN int64_t (*svt_av1_proj_residual_error)(const struct SgrprojSearch* search, const int32_t* xq);
 void svt_get_proj_subspace_c(const uint8_t *src8, int width, int height, int src_stride, const uint8_t *dat8, int dat_stride, int use_highbitdepth, int32_t *flt0, int flt0_stride, int32_t *flt1, int flt1_stride, int *xq, const SgrParamsType *params);
 RTCD_EXTERN void(*svt_get_proj_subspace)(const uint8_t *src8, int width, int height, int src_stride, const uint8_t *dat8, int dat_stride, int use_highbitdepth, int32_t *flt0, int flt0_stride, int32_t *flt1, int flt1_stride, int *xq, const SgrParamsType *params);
 uint64_t svt_handle_transform16x64_c(int32_t *output);
@@ -1469,6 +1480,11 @@ unsigned int svt_aom_obmc_sub_pixel_variance128x128_neon(const uint8_t *pre, int
 #endif // CONFIG_ENABLE_OBMC
 
 uint32_t svt_nxm_sad_kernel_helper_neon(const uint8_t *src, uint32_t src_stride, const uint8_t *ref, uint32_t ref_stride, uint32_t height, uint32_t width);
+void svt_av1_selfguided_restoration_pair_neon(const uint8_t* dat, int width, int height, int stride, int32_t* flt0,
+                                              int32_t* flt1, int32_t* next0, int32_t* next1, int flt_stride,
+                                              int ep, int next_ep, int bit_depth, int highbd);
+void svt_av1_prepare_sgrproj_neon(struct SgrprojSearch* search, int32_t* xq);
+int64_t svt_av1_proj_residual_error_neon(const struct SgrprojSearch* search, const int32_t* xq);
 void svt_get_proj_subspace_neon(const uint8_t *src8, int32_t width, int32_t height, int32_t src_stride, const uint8_t *dat8, int32_t dat_stride, int32_t use_highbitdepth, int32_t *flt0, int32_t flt0_stride, int32_t *flt1, int32_t flt1_stride, int32_t *xq, const SgrParamsType *params);
 uint64_t svt_handle_transform16x64_neon(int32_t *output);
 uint64_t svt_handle_transform32x64_neon(int32_t *output);
