@@ -254,29 +254,36 @@ int64_t svt_av1_highbd_pixel_proj_error_c(const uint8_t* src8, int32_t width, in
 }
 #endif
 
-static int64_t get_pixel_proj_error(const uint8_t* src, int w, int h, int src_stride, const uint8_t* dat,
-                                    int dat_stride, bool highbd, int32_t* flt0, int32_t* flt1, int stride,
-                                    const int32_t* xqd, const SgrParamsType* params) {
-    int32_t xq[2];
-    svt_decode_xq(xqd, xq, params);
-#if CONFIG_ENABLE_HIGH_BIT_DEPTH
-    if (highbd) {
-        return svt_av1_highbd_pixel_proj_error(
-            src, w, h, src_stride, dat, dat_stride, flt0, stride, flt1, stride, xq, params);
-    }
-#else
-    UNUSED(highbd);
-#endif
-    return svt_av1_lowbd_pixel_proj_error(
-        src, w, h, src_stride, dat, dat_stride, flt0, stride, flt1, stride, xq, params);
+void svt_av1_prepare_sgrproj_c(SgrprojSearch* s, int32_t* xq) {
+    const int w = s->width, h = s->height;
+    const int stride = s->flt_stride;
+    s->res.count     = 0;
+    svt_get_proj_subspace(
+        s->src, w, h, s->src_stride, s->dat, s->dat_stride, s->highbd, s->flt0, stride, s->flt1, stride, xq, s->params);
 }
 
-static int64_t finer_search_pixel_proj_error(const uint8_t* src, int w, int h, int src_stride, const uint8_t* dat,
-                                             int dat_stride, bool highbd, int32_t* flt0, int32_t* flt1, int stride,
-                                             int32_t* xqd, bool refine, const SgrParamsType* params) {
-    int64_t best = get_pixel_proj_error(
-        src, w, h, src_stride, dat, dat_stride, highbd, flt0, flt1, stride, xqd, params);
-    if (!refine) {
+int64_t svt_av1_proj_residual_error_c(const SgrprojSearch* s, const int32_t* xq) {
+    const int w = s->width, h = s->height;
+    const int stride = s->flt_stride;
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH
+    if (s->highbd) {
+        return svt_av1_highbd_pixel_proj_error(
+            s->src, w, h, s->src_stride, s->dat, s->dat_stride, s->flt0, stride, s->flt1, stride, xq, s->params);
+    }
+#endif
+    return svt_av1_lowbd_pixel_proj_error(
+        s->src, w, h, s->src_stride, s->dat, s->dat_stride, s->flt0, stride, s->flt1, stride, xq, s->params);
+}
+
+static int64_t get_pixel_proj_error(const SgrprojSearch* s, const int32_t* xqd) {
+    int32_t xq[2];
+    svt_decode_xq(xqd, xq, s->params);
+    return svt_av1_proj_residual_error(s, xq);
+}
+
+static int64_t finer_search_pixel_proj_error(const SgrprojSearch* s, int32_t* xqd) {
+    int64_t best = get_pixel_proj_error(s, xqd);
+    if (!s->refine) {
         return best;
     }
 
@@ -284,7 +291,7 @@ static int64_t finer_search_pixel_proj_error(const uint8_t* src, int w, int h, i
     const int upper[] = {SGRPROJ_PRJ_MAX0, SGRPROJ_PRJ_MAX1};
     for (int step = 2; step; --step) {
         for (int p = 0; p < 2; ++p) {
-            if (!params->r[p]) {
+            if (!s->params->r[p]) {
                 continue;
             }
 
@@ -298,8 +305,7 @@ static int64_t finer_search_pixel_proj_error(const uint8_t* src, int w, int h, i
                         break;
                     }
                     xqd[p]            = next;
-                    const int64_t err = get_pixel_proj_error(
-                        src, w, h, src_stride, dat, dat_stride, highbd, flt0, flt1, stride, xqd, params);
+                    const int64_t err = get_pixel_proj_error(s, xqd);
                     if (err > best) {
                         xqd[p] -= delta;
                         break;
@@ -326,13 +332,8 @@ void svt_get_proj_subspace_c(const uint8_t* src8, int32_t width, int32_t height,
     int32_t       i, j;
     double        H[2][2] = {{0, 0}, {0, 0}};
     double        C[2]    = {0, 0};
-    double        det;
-    double        x[2];
-    const int32_t size = width * height;
+    const int32_t size    = width * height;
 
-    // Default
-    xq[0] = 0;
-    xq[1] = 0;
     if (!use_highbitdepth) {
         const uint8_t* src = src8;
         const uint8_t* dat = dat8;
@@ -372,41 +373,27 @@ void svt_get_proj_subspace_c(const uint8_t* src8, int32_t width, int32_t height,
     H[1][0] = H[0][1];
     C[0] /= size;
     C[1] /= size;
-    if (params->r[0] == 0) {
-        // H matrix is now only the scalar H[1][1]
-        // C vector is now only the scalar C[1]
-        det = H[1][1];
-        if (det < 1e-8) {
-            return; // ill-posed, return default values
-        }
-        x[0] = 0;
-        x[1] = C[1] / det;
+    svt_av1_solve_proj_subspace(H, C, xq, params);
+}
 
-        xq[0] = 0;
-        xq[1] = (int32_t)rint(x[1] * (1 << SGRPROJ_PRJ_BITS));
-    } else if (params->r[1] == 0) {
-        // H matrix is now only the scalar H[0][0]
-        // C vector is now only the scalar C[0]
-        det = H[0][0];
-        if (det < 1e-8) {
-            return; // ill-posed, return default values
+void svt_av1_solve_proj_subspace(double H[2][2], double C[2], int32_t* xq, const SgrParamsType* params) {
+    xq[0] = xq[1] = 0;
+    if (!params->r[0] || !params->r[1]) {
+        const int i = params->r[0] ? 0 : 1;
+        if (H[i][i] >= 1e-8) {
+            xq[i] = (int32_t)rint((C[i] / H[i][i]) * (1 << SGRPROJ_PRJ_BITS));
         }
-        x[0] = C[0] / det;
-        x[1] = 0;
-
-        xq[0] = (int32_t)rint(x[0] * (1 << SGRPROJ_PRJ_BITS));
-        xq[1] = 0;
-    } else {
-        det = (H[0][0] * H[1][1] - H[0][1] * H[1][0]);
-        if (det < 1e-8) {
-            return; // ill-posed, return default values
-        }
-        x[0] = (H[1][1] * C[0] - H[0][1] * C[1]) / det;
-        x[1] = (H[0][0] * C[1] - H[1][0] * C[0]) / det;
-
-        xq[0] = (int32_t)rint(x[0] * (1 << SGRPROJ_PRJ_BITS));
-        xq[1] = (int32_t)rint(x[1] * (1 << SGRPROJ_PRJ_BITS));
+        return;
     }
+
+    const double det = H[0][0] * H[1][1] - H[0][1] * H[1][0];
+    if (det < 1e-8) {
+        return;
+    }
+    const double x0 = (H[1][1] * C[0] - H[0][1] * C[1]) / det;
+    const double x1 = (H[0][0] * C[1] - H[1][0] * C[0]) / det;
+    xq[0]           = (int32_t)rint(x0 * (1 << SGRPROJ_PRJ_BITS));
+    xq[1]           = (int32_t)rint(x1 * (1 << SGRPROJ_PRJ_BITS));
 }
 
 static INLINE void encode_xq(int32_t* xq, int32_t* xqd, const SgrParamsType* params) {
@@ -422,31 +409,35 @@ static INLINE void encode_xq(int32_t* xq, int32_t* xqd, const SgrParamsType* par
     }
 }
 
+void svt_av1_selfguided_restoration_pair_c(const uint8_t* dat, int width, int height, int stride, int32_t* flt0,
+                                           int32_t* flt1, int32_t* next0, int32_t* next1, int flt_stride, int ep,
+                                           int next_ep, int bit_depth, int highbd) {
+    svt_av1_selfguided_restoration(dat, width, height, stride, flt0, flt1, flt_stride, ep, bit_depth, highbd);
+    svt_av1_selfguided_restoration(dat, width, height, stride, next0, next1, flt_stride, next_ep, bit_depth, highbd);
+}
+
 // Apply the self-guided filter across an entire restoration unit.
-static INLINE void apply_sgr(int32_t sgr_params_idx, const uint8_t* dat8, int32_t width, int32_t height,
-                             int32_t dat_stride, int32_t use_highbd, int32_t bit_depth, int32_t pu_width,
-                             int32_t pu_height, int32_t* flt0, int32_t* flt1, int32_t flt_stride) {
-    for (int32_t i = 0; i < height; i += pu_height) {
-        const int32_t  h        = AOMMIN(pu_height, height - i);
-        int32_t*       flt0_row = flt0 + i * flt_stride;
-        int32_t*       flt1_row = flt1 + i * flt_stride;
-        const uint8_t* dat8_row = dat8 + i * dat_stride;
-
-        // Iterate over the stripe in blocks of width pu_width
-        for (int32_t j = 0; j < width; j += pu_width) {
-            const int32_t w = AOMMIN(pu_width, width - j);
-
-            //CHKN SSE
-            svt_av1_selfguided_restoration(dat8_row + j,
-                                           w,
-                                           h,
-                                           dat_stride,
-                                           flt0_row + j,
-                                           flt1_row + j,
-                                           flt_stride,
-                                           sgr_params_idx,
-                                           bit_depth,
-                                           use_highbd);
+static INLINE void apply_sgr(const SgrprojSearch* s, int ep, int next_ep, int32_t* next, int bit_depth, int pu_width,
+                             int pu_height) {
+    const int  dat_stride = s->dat_stride;
+    const int  flt_stride = s->flt_stride;
+    const bool highbd     = s->highbd;
+    for (int y = 0; y < s->height; y += pu_height) {
+        const int h = AOMMIN(pu_height, s->height - y);
+        for (int x = 0; x < s->width; x += pu_width) {
+            const int      w      = AOMMIN(pu_width, s->width - x);
+            const uint8_t* src    = s->dat + y * dat_stride + x;
+            const int      offset = y * flt_stride + x;
+            int32_t*       flt0   = s->flt0 + offset;
+            int32_t*       flt1   = s->flt1 + offset;
+            if (next) {
+                int32_t* next0 = next + offset;
+                int32_t* next1 = next0 + RESTORATION_UNITPELS_MAX;
+                svt_av1_selfguided_restoration_pair(
+                    src, w, h, dat_stride, flt0, flt1, next0, next1, flt_stride, ep, next_ep, bit_depth, highbd);
+            } else {
+                svt_av1_selfguided_restoration(src, w, h, dat_stride, flt0, flt1, flt_stride, ep, bit_depth, highbd);
+            }
         }
     }
 }
@@ -507,57 +498,40 @@ static SgrprojInfo search_selfguided_restoration(const uint8_t* dat8, int32_t wi
     int32_t  flt_stride = ((width + 7) & ~7) + 8;
     assert(pu_width == (RESTORATION_PROC_UNIT_SIZE >> 1) || pu_width == RESTORATION_PROC_UNIT_SIZE);
     assert(pu_height == (RESTORATION_PROC_UNIT_SIZE >> 1) || pu_height == RESTORATION_PROC_UNIT_SIZE);
-    plane            = !!plane; // plane > 0 ? 1 : 0;
-    int8_t start_ep  = ctrls->start_ep[plane];
-    int8_t end_ep    = ctrls->end_ep[plane];
-    int8_t ep_inc    = ctrls->ep_inc[plane];
-    int8_t do_refine = ctrls->refine[plane];
+    plane           = !!plane; // plane > 0 ? 1 : 0;
+    int8_t start_ep = ctrls->start_ep[plane];
+    int8_t end_ep   = ctrls->end_ep[plane];
+    int8_t ep_inc   = ctrls->ep_inc[plane];
+
+    SgrprojSearch search = {
+        .src        = src8,
+        .dat        = dat8,
+        .width      = width,
+        .height     = height,
+        .src_stride = src_stride,
+        .dat_stride = dat_stride,
+        .flt_stride = flt_stride,
+        .highbd     = use_highbitdepth,
+        .refine     = ctrls->refine[plane],
+    };
+
+    // The first trial always becomes the initial best. Filter the next one into the other buffer.
+    const int second = start_ep + ep_inc;
     for (ep = start_ep; ep < end_ep; ep += ep_inc) {
-        int32_t* flt0 = trial;
-        int32_t* flt1 = trial + RESTORATION_UNITPELS_MAX;
-        int32_t  exq[2];
-        apply_sgr(ep,
-                  dat8,
-                  width,
-                  height,
-                  dat_stride,
-                  use_highbitdepth,
-                  bit_depth,
-                  pu_width,
-                  pu_height,
-                  flt0,
-                  flt1,
-                  flt_stride);
+        search.flt0   = trial;
+        search.flt1   = trial + RESTORATION_UNITPELS_MAX;
+        search.params = &svt_aom_eb_sgr_params[ep];
+        if (ep != second) {
+            int32_t* next = ep == start_ep && second < end_ep ? best : NULL;
+            apply_sgr(&search, ep, second, next, bit_depth, pu_width, pu_height);
+        }
 
-        const SgrParamsType* const params = &svt_aom_eb_sgr_params[ep];
-        svt_get_proj_subspace(src8,
-                              width,
-                              height,
-                              src_stride,
-                              dat8,
-                              dat_stride,
-                              use_highbitdepth,
-                              flt0,
-                              flt_stride,
-                              flt1,
-                              flt_stride,
-                              exq,
-                              params);
+        int32_t exq[2];
+        svt_av1_prepare_sgrproj(&search, exq);
+        encode_xq(exq, exqd, search.params);
 
-        encode_xq(exq, exqd, params);
-        const int64_t err = finer_search_pixel_proj_error(src8,
-                                                          width,
-                                                          height,
-                                                          src_stride,
-                                                          dat8,
-                                                          dat_stride,
-                                                          use_highbitdepth,
-                                                          flt0,
-                                                          flt1,
-                                                          flt_stride,
-                                                          exqd,
-                                                          do_refine,
-                                                          params);
+        // A single unrefined candidate needs no comparison.
+        const int64_t err = search.refine || second < end_ep ? finer_search_pixel_proj_error(&search, exqd) : 0;
         if (besterr == -1 || err < besterr) {
             bestep       = ep;
             besterr      = err;

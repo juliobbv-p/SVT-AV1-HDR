@@ -13,6 +13,7 @@
 #include <assert.h>
 #include <string.h>
 
+#include "aom_dsp_rtcd.h"
 #include "common_dsp_rtcd.h"
 #include "restoration.h"
 #include "definitions.h"
@@ -221,28 +222,46 @@ static AOM_FORCE_INLINE void final_filter(const uint8_t* weights, const int32_t*
     }
 }
 
-static AOM_FORCE_INLINE void sgr_filter(const uint16_t* src, int width, int height, int src_stride, int bit_depth,
-                                        int r, int strength, int32_t* dst, int dst_stride) {
-    // Include a one-pixel border and round up to a full vector.
-    enum { count = (RESTORATION_PROC_UNIT_SIZE + 8) * (RESTORATION_PROC_UNIT_SIZE + 2) };
-
-    const int stride = ((width + 7) & ~7) + 8;
-    const int rows   = (height + 1 + r) / r;
-    uint32_t  var[count], scaled[count];
-    uint8_t   a[count];
-    // The bias can overwrite each variance after its last use.
-    int32_t* b = (int32_t*)var;
-    sgr_box_rows(src, src_stride, stride, rows, bit_depth, r, var, scaled);
-    if ((stride * rows) & 8) {
-        memset(var + rows * stride, 0, 8 * sizeof(*var));
-        memset(scaled + rows * stride, 0, 8 * sizeof(*scaled));
+static AOM_FORCE_INLINE void sgr_filter(const uint16_t* src, int width, int height, int bit_depth, int idx,
+                                        const SgrParamsType* params, int32_t* dst, int dst_stride,
+                                        const SgrParamsType* next, int32_t* dst2) {
+    const int r = idx == 0 ? 2 : 1;
+    if (!params->r[idx] && (!next || !next->r[idx])) {
+        return;
     }
-    sgr_weights(var, scaled, a, b, stride * rows, strength);
-    if (r == 2) {
-        final_filter_fast(a + 1, b + 1, stride, (const int16_t*)src, src_stride, dst, dst_stride, width, height);
-    } else {
-        final_filter(
-            a + stride + 1, b + stride + 1, stride, (const int16_t*)src, src_stride, dst, dst_stride, width, height);
+
+    // Radius 2 uses only odd rows. Split radius 1 into two strips to fit the same arrays.
+    enum { step = RESTORATION_PROC_UNIT_SIZE / 2, count = (RESTORATION_PROC_UNIT_SIZE + 8) * (step + 2) };
+
+    uint32_t  var[count], scaled[count];
+    int32_t   b[count];
+    uint8_t   a[count];
+    const int stride = ((width + 7) & ~7) + 8;
+    for (int y = 0; y < height; y += step * r) {
+        const int       h      = AOMMIN(height - y, step * r);
+        const int       rows   = (h + 1 + r) / r;
+        const uint16_t* input  = src + y * SGR_STRIDE;
+        const int16_t*  pixels = (const int16_t*)input;
+        sgr_box_rows(input, SGR_STRIDE, stride, rows, bit_depth, r, var, scaled);
+        if ((stride * rows) & 8) {
+            memset(var + rows * stride, 0, 8 * sizeof(*var));
+            memset(scaled + rows * stride, 0, 8 * sizeof(*scaled));
+        }
+
+        // Both strengths use the same box sums.
+        for (int pass = 0; pass < (next ? 2 : 1); ++pass) {
+            const SgrParamsType* filter = pass ? next : params;
+            if (!filter->r[idx]) {
+                continue;
+            }
+            int32_t* out = (pass ? dst2 : dst) + y * dst_stride;
+            sgr_weights(var, scaled, a, b, stride * rows, filter->s[idx]);
+            if (r == 2) {
+                final_filter_fast(a + 1, b + 1, stride, pixels, SGR_STRIDE, out, dst_stride, width, h);
+            } else {
+                final_filter(a + stride + 1, b + stride + 1, stride, pixels, SGR_STRIDE, out, dst_stride, width, h);
+            }
+        }
     }
 }
 
@@ -269,15 +288,12 @@ static inline uint16_t* sgr_source(uint16_t* buf, const uint8_t* input, int stri
     return buf + SGR_STRIDE * SGRPROJ_BORDER_VERT + SGRPROJ_BORDER_HORZ;
 }
 
-static void sgr_filter_pair(const uint16_t* input, int width, int height, int depth, int ep, int32_t* flt0,
-                            int32_t* flt1, int stride) {
+static AOM_FORCE_INLINE void sgr_filter_pair(const uint16_t* input, int width, int height, int depth, int ep,
+                                             int32_t* flt0, int32_t* flt1, int stride, const SgrParamsType* next,
+                                             int32_t* next0, int32_t* next1) {
     const SgrParamsType* params = &svt_aom_eb_sgr_params[ep];
-    if (params->r[0]) {
-        sgr_filter(input, width, height, SGR_STRIDE, depth, 2, params->s[0], flt0, stride);
-    }
-    if (params->r[1]) {
-        sgr_filter(input, width, height, SGR_STRIDE, depth, 1, params->s[1], flt1, stride);
-    }
+    sgr_filter(input, width, height, depth, 0, params, flt0, stride, next, next0);
+    sgr_filter(input, width, height, depth, 1, params, flt1, stride, next, next1);
 }
 
 void svt_av1_selfguided_restoration_neon(const uint8_t* dat8, int32_t width, int32_t height, int32_t stride,
@@ -285,7 +301,16 @@ void svt_av1_selfguided_restoration_neon(const uint8_t* dat8, int32_t width, int
                                          int32_t bit_depth, int32_t highbd) {
     uint16_t        buf[SGR_STRIDE * SGR_ROWS];
     const uint16_t* src = sgr_source(buf, dat8, stride, width, height, highbd);
-    sgr_filter_pair(src, width, height, bit_depth, sgr_params_idx, flt0, flt1, flt_stride);
+    sgr_filter_pair(src, width, height, bit_depth, sgr_params_idx, flt0, flt1, flt_stride, NULL, NULL, NULL);
+}
+
+void svt_av1_selfguided_restoration_pair_neon(const uint8_t* dat8, int width, int height, int stride, int32_t* flt0,
+                                              int32_t* flt1, int32_t* next0, int32_t* next1, int flt_stride, int ep,
+                                              int next_ep, int bit_depth, int highbd) {
+    uint16_t        buf[SGR_STRIDE * SGR_ROWS];
+    const uint16_t* src = sgr_source(buf, dat8, stride, width, height, highbd);
+    sgr_filter_pair(
+        src, width, height, bit_depth, ep, flt0, flt1, flt_stride, &svt_aom_eb_sgr_params[next_ep], next0, next1);
 }
 
 void svt_aom_apply_selfguided_restoration_neon(const uint8_t* dat, int32_t width, int32_t height, int32_t stride,
@@ -302,7 +327,7 @@ void svt_aom_apply_selfguided_restoration_neon(const uint8_t* dat, int32_t width
     uint16_t         buf[SGR_STRIDE * SGR_ROWS];
     const uint16_t*  src = sgr_source(buf, dat, stride, width, height, highbd);
     // Only the local buffers have padding for a full vector.
-    sgr_filter_pair(src, pitch, height, bit_depth, eps, flt0, flt1, pitch);
+    sgr_filter_pair(src, pitch, height, bit_depth, eps, flt0, flt1, pitch, NULL, NULL, NULL);
     for (int y = 0; y < height; y++) {
         for (int x = 0; x < width; x += 8) {
             const int16x8_t d  = vreinterpretq_s16_u16(vld1q_u16(src + y * SGR_STRIDE + x));
